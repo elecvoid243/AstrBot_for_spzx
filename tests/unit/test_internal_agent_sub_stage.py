@@ -349,3 +349,27 @@ async def test_cancelling_prefetch_releases_typing_and_never_acquires_lock(
     event.stop_typing.assert_awaited_once()
     async with attachment_stage.manager.acquire_lock(event.unified_msg_origin):
         pass
+
+
+@pytest.mark.asyncio
+async def test_schema_mode_is_snapshotted_per_request(attachment_stage):
+    event = make_attachment_event([])
+    misc = {"tool_schema_mode": "tool_discovery"}
+    attachment_stage.config["agent_runner"] = {"config": {"misc": misc}}
+    observed = []
+
+    async def start_request(**kwargs):
+        request_config = kwargs["config"]
+        if not observed:
+            misc["tool_schema_mode"] = "skills_like"
+        observed.append(request_config.tool_schema_mode)
+
+    attachment_stage.build.side_effect = start_request
+    for _ in range(2):
+        async for _ in attachment_stage.stage.process(event, ""):
+            pass
+    del misc["tool_schema_mode"]
+    async for _ in attachment_stage.stage.process(event, ""):
+        pass
+
+    assert observed == ["tool_discovery", "skills_like", "full"]

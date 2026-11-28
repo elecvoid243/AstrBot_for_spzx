@@ -7,6 +7,7 @@ from astrbot import logger
 
 AGENT_RUNNER_TYPES = ("local", "dify", "coze", "dashscope", "deerflow")
 THIRD_PARTY_AGENT_RUNNER_TYPES = AGENT_RUNNER_TYPES[1:]
+TOOL_SCHEMA_MODES = ("skills_like", "full", "tool_discovery")
 
 IMPLEMENTED_OVERFLOW_STRATEGIES = ("llm_compress", "token_budget")
 """Compression strategies the runtime can actually execute."""

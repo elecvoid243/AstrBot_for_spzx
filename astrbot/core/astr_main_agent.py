@@ -2385,7 +2385,7 @@ async def build_main_agent(
     if req.func_tool and req.func_tool.tools:
         tool_prompt = (
             TOOL_CALL_PROMPT
-            if config.tool_schema_mode == "full"
+            if config.tool_schema_mode in ("full", "tool_discovery")
             else TOOL_CALL_PROMPT_SKILLS_LIKE_MODE
         )
 

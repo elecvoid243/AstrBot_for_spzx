@@ -11,7 +11,7 @@ from astrbot.core.config.agent_runner import (
     resolve_context_compression_config,
 )
 from astrbot.core.config.astrbot_config import AstrBotConfig
-from astrbot.core.config.default import DEFAULT_CONFIG
+from astrbot.core.config.default import CONFIG_METADATA_3, DEFAULT_CONFIG
 from astrbot.core.pipeline.process_stage.stage import AgentRequestSubStage
 from astrbot.core.utils.migra_helper import (
     _migrate_agent_runner_config,
@@ -35,6 +35,32 @@ def test_agent_runner_defaults_are_isolated_and_normalized(runner_type: str):
     }
     if runner_type != "local":
         assert "persona_id" not in second
+
+
+@pytest.mark.parametrize("saved_mode", [None, "full", "skills_like", "tool_discovery"])
+def test_tool_schema_mode_config_defaults_and_round_trips(tmp_path, saved_mode):
+    config = copy.deepcopy(DEFAULT_CONFIG)
+    misc = config["agent_runner"]["config"]["misc"]
+    if saved_mode is None:
+        del misc["tool_schema_mode"]
+    else:
+        misc["tool_schema_mode"] = saved_mode
+    path = tmp_path / "tool-mode.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+
+    loaded = AstrBotConfig(config_path=str(path))
+    loaded.save_config()
+    reloaded = AstrBotConfig(config_path=str(path))
+
+    assert reloaded["agent_runner"]["config"]["misc"]["tool_schema_mode"] == (
+        saved_mode or "full"
+    )
+    field = CONFIG_METADATA_3["ai_group"]["metadata"]["others"]["items"][
+        "agent_runner.config.misc.tool_schema_mode"
+    ]
+    assert field["type"] == "string"
+    assert field["options"] == ["skills_like", "full", "tool_discovery"]
+    assert len(field["labels"]) == len(field["options"])
 
 
 def test_switching_runner_type_discards_previous_runner_fields():

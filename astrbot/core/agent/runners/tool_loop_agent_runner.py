@@ -132,6 +132,7 @@ from ..message import (
     latest_window_state,
 )
 from ..notes_store import list_notes
+from ..plugin_tool_discovery import CALL_EXTRA_TOOL, PluginToolSearch
 from ..response import AgentResponseData, AgentStats
 from ..run_context import ContextWrapper, TContext
 from ..tool_executor import BaseFunctionToolExecutor
@@ -753,15 +754,17 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self._step_budget_notified: set[int] = set()
 
         # These two are used for tool schema mode handling
-        # We now have two modes:
+        # The mode is fixed for this request, including all tool-loop steps.
         # - "full": use full tool schema for LLM calls, default.
         # - "skills_like": use light tool schema for LLM calls, and re-query with param-only schema when needed.
         #   Light tool schema does not include tool parameters.
         #   This can reduce token usage when tools have large descriptions.
+        # - "tool_discovery": keep extra schemas out of the tool block until searched.
         # See #4681
         self.tool_schema_mode = tool_schema_mode
         self._tool_schema_param_set = None
         self._skill_like_raw_tool_set = None
+        self._plugin_tool_search: PluginToolSearch | None = None
         if tool_schema_mode == "skills_like":
             tool_set = self.req.func_tool
             if not tool_set:
@@ -771,6 +774,9 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             self._tool_schema_param_set = tool_set.get_param_only_tool_set()
             # MODIFIE the req.func_tool to use light tool schemas
             self.req.func_tool = light_set
+        elif tool_schema_mode == "tool_discovery" and self.req.func_tool:
+            self._plugin_tool_search = PluginToolSearch(self.req)
+            await self._plugin_tool_search.prepare(self.req.func_tool, self.run_context)
 
         # append existing messages in the run context
         messages = bind_checkpoint_messages(request.contexts or [])
@@ -4555,10 +4561,21 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                         )
                     continue
 
-                valid_params = {}  # 参数过滤：只传递函数实际需要的参数
-
-                # 获取实际的 handler 函数
-                if func_tool.handler:
+                if self._plugin_tool_search and func_tool_name == CALL_EXTRA_TOOL:
+                    target, arguments, error = await self._plugin_tool_search.resolve(
+                        func_tool_args, self.run_context
+                    )
+                    if error is not None:
+                        _record_snapshot_tool_execution(
+                            "denied", started_at, result_text=error, permission="deny"
+                        )
+                        await _append_tool_call_result(func_tool_id, error)
+                        continue
+                    assert target is not None and arguments is not None
+                    func_tool = target
+                    valid_params = arguments
+                elif func_tool.handler:
+                    valid_params = {}
                     logger.debug(
                         f"工具 {func_tool_name} 期望的参数: {func_tool.parameters}",
                     )

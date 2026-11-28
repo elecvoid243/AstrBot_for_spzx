@@ -7,7 +7,7 @@ from astrbot import __version__
 from astrbot.core.computer.booters.cua_defaults import CUA_DEFAULT_CONFIG
 from astrbot.core.utils.astrbot_path import get_astrbot_data_path
 
-from .agent_runner import get_agent_runner_config_default
+from .agent_runner import TOOL_SCHEMA_MODES, get_agent_runner_config_default
 
 
 def get_local_permission_defaults(system: str | None = None) -> dict:
@@ -4522,9 +4522,13 @@ CONFIG_METADATA_3 = {
                     "agent_runner.config.misc.tool_schema_mode": {
                         "description": "工具调用模式",
                         "type": "string",
-                        "options": ["skills_like", "full"],
-                        "labels": ["Skills-like（两阶段）", "Full（完整参数）"],
-                        "hint": "skills-like 先下发工具名称与描述，再下发参数；full 一次性下发完整参数。",
+                        "options": list(TOOL_SCHEMA_MODES),
+                        "labels": [
+                            "Skills-like（两阶段）",
+                            "Full（完整参数）",
+                            "工具发现",
+                        ],
+                        "hint": "Skills-like 分两阶段提供名称、描述和参数。Full 一次提供完整定义。工具发现直接提供内置工具，插件工具可按需搜索。",
                         "condition": {
                             "agent_runner.runner_type": "local",
                         },

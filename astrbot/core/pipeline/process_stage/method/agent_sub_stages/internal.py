@@ -26,7 +26,10 @@ from astrbot.core.astr_main_agent import (
     _provider_supports_modality,
     build_main_agent,
 )
-from astrbot.core.config.agent_runner import resolve_context_compression_config
+from astrbot.core.config.agent_runner import (
+    TOOL_SCHEMA_MODES,
+    resolve_context_compression_config,
+)
 from astrbot.core.message.components import File, Image, Record, Reply, Video
 from astrbot.core.message.message_event_result import (
     MessageChain,
@@ -153,14 +156,7 @@ class InternalAgentSubStage(Stage):
             "tool_call_timeout_exclude",
             ["wait_for_subagent", "orchestrate_tasks", "ask_user_choice"],
         )
-        self.tool_schema_mode: str = misc_config.get("tool_schema_mode", "full")
         notice_cfg: dict = misc_config.get("repeated_tool_call_notice", {})
-        if self.tool_schema_mode not in ("skills_like", "full"):
-            logger.warning(
-                "Unsupported tool_schema_mode: %s, fallback to skills_like",
-                self.tool_schema_mode,
-            )
-            self.tool_schema_mode = "full"
         if isinstance(self.max_step, bool):  # workaround: #2622
             self.max_step = 128
         self.show_tool_use: bool = settings.get("show_tool_use_status", True)
@@ -217,7 +213,6 @@ class InternalAgentSubStage(Stage):
         self.main_agent_cfg = MainAgentBuildConfig(
             tool_call_timeout=self.tool_call_timeout,
             tool_call_timeout_exclude=self.tool_call_timeout_exclude,
-            tool_schema_mode=self.tool_schema_mode,
             repeated_tool_notice_enabled=notice_cfg.get("enable", True),
             repeated_tool_notice_threshold=notice_cfg.get("threshold", 3),
             sanitize_context_by_modalities=self.sanitize_context_by_modalities,
@@ -400,8 +395,21 @@ class InternalAgentSubStage(Stage):
                 runner_registered = False
                 reset_coro = None
                 try:
+                    tool_schema_mode = (
+                        current_config.get("agent_runner", {})
+                        .get("config", {})
+                        .get("misc", {})
+                        .get("tool_schema_mode", "full")
+                    )
+                    if tool_schema_mode not in TOOL_SCHEMA_MODES:
+                        logger.warning(
+                            "Unsupported tool_schema_mode: %s, falling back to full.",
+                            tool_schema_mode,
+                        )
+                        tool_schema_mode = "full"
                     build_cfg = replace(
                         main_agent_cfg,
+                        tool_schema_mode=tool_schema_mode,
                         provider_wake_prefix=provider_wake_prefix,
                         streaming_response=streaming_response,
                     )

@@ -1029,16 +1029,17 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                         use_fork_context = False
 
         if use_fork_context:
-            # Fork mode: byte-identical inheritance of the main agent's message
-            # prefix. The handoff tool call itself is not in
-            # run_context.messages yet (it is appended only after tool
-            # execution), so the snapshot ends at the current user message -
-            # exactly the prefix the provider has already seen for the main
-            # agent.
-            contexts = [msg.model_dump() for msg in run_context.messages]
-            toolset, fork_schema_mode = cls._build_fork_toolset(
+            toolset, subagent_schema_mode = cls._build_fork_toolset(
                 run_context, tool, mcp_policy=mcp_policy
             )
+            # The runner reads discovery IDs from the inherited history and
+            # keeps the host metadata out of provider serialization.
+            contexts = [
+                msg.model_dump_for_context()
+                if subagent_schema_mode == "tool_discovery"
+                else msg.model_dump()
+                for msg in run_context.messages
+            ]
             # Fork 子代理可见但被禁的工具 = 主 agent 专用工具 ∩ 继承工具集:
             # 在 fork 提示词里预告,避免子代理浪费一轮试错才发现拒绝。仅列
             # 实际存在于工具段的名字(主 agent 本就没有的工具不可见,无需提)。
@@ -1081,7 +1082,11 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             toolset = cls._build_handoff_toolset(
                 run_context, tool.agent.tools, mcp_policy=mcp_policy
             )
-            fork_schema_mode = None
+            subagent_schema_mode = (
+                "tool_discovery"
+                if getattr(main_runner, "tool_schema_mode", None) == "tool_discovery"
+                else None
+            )
             prompt_text = input_
             system_prompt = subagent_system_prompt
             fork_llm_params = {}
@@ -1331,7 +1336,20 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                     if next_event
                     else subagent_agent_context
                 ),
-                **({"tool_schema_mode": fork_schema_mode} if fork_schema_mode else {}),
+                **(
+                    {"tool_schema_mode": subagent_schema_mode}
+                    if subagent_schema_mode
+                    else {}
+                ),
+                **(
+                    {
+                        "inherited_tool_discovery_summary": main_runner.tool_discovery_summary
+                    }
+                    if use_fork_context
+                    and subagent_schema_mode == "tool_discovery"
+                    and next_event is None
+                    else {}
+                ),
                 **({"llm_params": fork_llm_params} if fork_llm_params else {}),
                 **compress_kwargs,
             )
@@ -2252,11 +2270,9 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             mcp_policy: Whether to apply the dynamic subagent MCP policy.
 
         Returns:
-            A tuple of (toolset, tool_schema_mode). tool_schema_mode is set to
-            "skills_like" when the main agent runs in that mode so the
-            subagent runner applies the same two-stage schema handling. Falls
-            back to the subagent's configured toolset when the main runner is
-            unavailable.
+            The original tool set and the schema mode used to present it to the
+            provider. Falls back to the subagent's configured toolset when the
+            main runner is unavailable.
         """
         main_runner = (run_context.context.extra or {}).get("main_agent_runner")
         if main_runner is None:
@@ -2267,10 +2283,10 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             return cls._build_handoff_toolset(
                 run_context, tool.agent.tools, mcp_policy=mcp_policy
             ), None
-        schema_mode = None
-        if getattr(main_runner, "tool_schema_mode", "full") == "skills_like":
-            schema_mode = "skills_like"
-        return main_runner.effective_raw_tool_set, schema_mode
+        schema_mode = getattr(main_runner, "tool_schema_mode", "full")
+        return main_runner.effective_raw_tool_set, (
+            schema_mode if schema_mode in ("skills_like", "tool_discovery") else None
+        )
 
     @classmethod
     async def _resolve_auto_inherit_mode(

@@ -291,11 +291,14 @@ class Context:
 
         agent_hooks = kwargs.get("agent_hooks") or BaseAgentRunHooks[AstrAgentContext]()
         agent_context = kwargs.get("agent_context")
+        tool_discovery = kwargs.get("tool_schema_mode") == "tool_discovery"
 
         context_ = []
         for msg in contexts or []:
             if isinstance(msg, Message):
-                context_.append(msg.model_dump())
+                context_.append(
+                    msg.model_dump_for_context() if tool_discovery else msg.model_dump()
+                )
             else:
                 context_.append(msg)
 
@@ -399,7 +402,9 @@ class Context:
                 if msg.internal:
                     # Kernel control text is not a conversation turn.
                     continue
-                runner_messages.append(msg.model_dump())
+                runner_messages.append(
+                    msg.model_dump_for_context() if tool_discovery else msg.model_dump()
+                )
         return llm_resp
 
     async def get_current_chat_provider_id(self, umo: str) -> str:

@@ -43,6 +43,7 @@ from astrbot.core.agent.context.repetition import (
 )
 from astrbot.core.agent.message import (
     DISCOVERED_TOOL_IDS_KEY,
+    NATIVE_TOOL_DEFINITIONS_KEY,
     AudioURLPart,
     ContentPart,
     ImageURLPart,
@@ -133,7 +134,11 @@ from ..message import (
     latest_window_state,
 )
 from ..notes_store import list_notes
-from ..plugin_tool_discovery import CALL_EXTRA_TOOL, PluginToolSearch
+from ..plugin_tool_discovery import (
+    CALL_EXTRA_TOOL,
+    SEARCH_EXTRA_TOOLS,
+    PluginToolSearch,
+)
 from ..response import AgentResponseData, AgentStats
 from ..run_context import ContextWrapper, TContext
 from ..tool_executor import BaseFunctionToolExecutor
@@ -4199,6 +4204,10 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 "Tool response has missing or duplicate call identities"
             )
         tool_call_result_blocks: list[ToolCallMessageSegment] = []
+        search = self._plugin_tool_search
+        native_search = (
+            search is not None and self.provider.supports_native_tool_search(req.model)
+        )
         logger.info(f"Agent 使用工具: {llm_response.tools_call_name}")
 
         async def _append_tool_call_result(
@@ -4207,6 +4216,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             *,
             raw_result_saved: bool = False,
             discovered_tool_ids: list[str] | None = None,
+            native_tool_definitions: list[dict] | None = None,
         ) -> None:
             """Save distinct protocol results before appending model context.
 
@@ -4215,6 +4225,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 content: Complete protocol result before follow-up notices.
                 raw_result_saved: This content represents an already saved raw result.
                 discovered_tool_ids: IDs returned by the built-in extra tool search.
+                native_tool_definitions: Definitions returned by native tool search.
             """
             execution = current_team_execution.get()
             if isinstance(content, str):
@@ -4232,6 +4243,8 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             )
             if discovered_tool_ids:
                 block.discovered_tool_ids = discovered_tool_ids
+            if native_search and func_tool_name == SEARCH_EXTRA_TOOLS:
+                block.native_tool_definitions = native_tool_definitions or []
             block.created_at = time.time()
             record_id = (
                 call_state["record_id"] + ":protocol"
@@ -4251,6 +4264,10 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 protocol_result = block.model_dump(mode="json")
                 if discovered_tool_ids:
                     protocol_result[DISCOVERED_TOOL_IDS_KEY] = discovered_tool_ids
+                if block.native_tool_definitions is not None:
+                    protocol_result[NATIVE_TOOL_DEFINITIONS_KEY] = (
+                        block.native_tool_definitions
+                    )
                 call_state["protocol_results"].append(protocol_result)
                 if not raw_result_saved:
                     call_state["process_records"].append(
@@ -4378,6 +4395,11 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 call_state
                 and call_state.get("recovery", {}).get("debug_write_approval")
             )
+            native_target = (
+                search.native_tools.get(func_tool_name)
+                if native_search and search
+                else None
+            )
             retry_prefix: list[dict] | None = None
             if call_state is not None and call_state["status"] in {
                 "started",
@@ -4385,6 +4407,11 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             }:
                 available = self.effective_raw_tool_set
                 tool = available.get_tool(func_tool_name) if available else None
+                if tool is None and native_target and search is not None:
+                    tool, _, _ = await search.resolve(
+                        {"tool_id": native_target[0], "arguments": func_tool_args},
+                        self.run_context,
+                    )
                 if (
                     func_tool_name in denied_tools
                     or not await self._reconcile_tool_call(call_state, tool)
@@ -4559,11 +4586,11 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                     available_tools = req.func_tool.names()
 
                 #  Some API may return None for tools with no parameters
-                if func_tool_args is None:
+                if func_tool_args is None and not native_target:
                     func_tool_args = {}
                 logger.info(f"使用工具：{func_tool_name}，参数：{func_tool_args}")
 
-                if not func_tool:
+                if not func_tool and not native_target:
                     logger.warning(f"未找到指定的工具: {func_tool_name}，将跳过。")
                     await _append_tool_call_result(
                         func_tool_id,
@@ -4584,9 +4611,15 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                         )
                     continue
 
-                if self._plugin_tool_search and func_tool_name == CALL_EXTRA_TOOL:
-                    target, arguments, error = await self._plugin_tool_search.resolve(
-                        func_tool_args, self.run_context
+                if search is not None and (
+                    func_tool_name == CALL_EXTRA_TOOL
+                    or (native_target and func_tool is None)
+                ):
+                    target, arguments, error = await search.resolve(
+                        {"tool_id": native_target[0], "arguments": func_tool_args}
+                        if native_target and func_tool is None
+                        else func_tool_args,
+                        self.run_context,
                     )
                     if error is not None:
                         _record_snapshot_tool_execution(
@@ -4597,7 +4630,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                     assert target is not None and arguments is not None
                     func_tool = target
                     valid_params = arguments
-                elif func_tool.handler:
+                elif func_tool is not None and func_tool.handler:
                     valid_params = {}
                     logger.debug(
                         f"工具 {func_tool_name} 期望的参数: {func_tool.parameters}",
@@ -4623,6 +4656,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                     # 如果没有 handler（如 MCP 工具），使用所有参数
                     valid_params = func_tool_args
 
+                assert func_tool is not None
                 execution = current_team_execution.get()
                 if execution and execution.admit_work:
                     await execution.admit_work()
@@ -4935,6 +4969,11 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                                 and not res.isError
                                 else None
                             )
+                            native_definitions = (
+                                (res.meta or {}).get(NATIVE_TOOL_DEFINITIONS_KEY)
+                                if native_search and discovered_tool_ids
+                                else None
+                            )
                             # The preview describes the complete tool output,
                             # before any overflow materialization shortens it.
                             snapshot_result_chunks.append(inline_result)
@@ -4963,6 +5002,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                                 inline_result,
                                 raw_result_saved=True,
                                 discovered_tool_ids=discovered_tool_ids,
+                                native_tool_definitions=native_definitions,
                             )
 
                     elif resp is None:

@@ -193,6 +193,7 @@ class CheckpointData(BaseModel):
 
 CHECKPOINT_ROLE = "_checkpoint"
 DISCOVERED_TOOL_IDS_KEY = "_discovered_tool_ids"
+NATIVE_TOOL_DEFINITIONS_KEY = "_native_tool_definitions"
 
 
 class WindowState(BaseModel):
@@ -252,6 +253,11 @@ class Message(BaseModel):
         default_factory=list, alias=DISCOVERED_TOOL_IDS_KEY, exclude=True
     )
     """Extra tool IDs emitted by the built-in search for this tool result."""
+    native_tool_definitions: list[dict[str, Any]] | None = Field(
+        default=None, alias=NATIVE_TOOL_DEFINITIONS_KEY, exclude=True
+    )
+    """Provider-neutral definitions from a native search, including empty results."""
+
     window: WindowState | None = Field(default=None, alias="_window", exclude=True)
     """Context window this message belongs to; internal, never sent to providers."""
     created_at: float | None = Field(default=None, alias="_created_at", exclude=True)
@@ -275,6 +281,8 @@ class Message(BaseModel):
             data["_tool_result_unknown"] = True
         if self.role == "tool" and self.discovered_tool_ids:
             data[DISCOVERED_TOOL_IDS_KEY] = self.discovered_tool_ids.copy()
+        if self.role == "tool" and self.native_tool_definitions is not None:
+            data[NATIVE_TOOL_DEFINITIONS_KEY] = self.native_tool_definitions
         if self.window is not None:
             data["_window"] = self.window.model_dump()
         if self.created_at is not None:
@@ -415,9 +423,10 @@ def strip_tool_discovery_metadata(history: Any) -> Any:
     """
     if not isinstance(history, list):
         return history
+    host_keys = {DISCOVERED_TOOL_IDS_KEY, NATIVE_TOOL_DEFINITIONS_KEY}
     return [
-        {key: value for key, value in message.items() if key != DISCOVERED_TOOL_IDS_KEY}
-        if isinstance(message, dict) and DISCOVERED_TOOL_IDS_KEY in message
+        {key: value for key, value in message.items() if key not in host_keys}
+        if isinstance(message, dict) and host_keys.intersection(message)
         else message
         for message in history
     ]

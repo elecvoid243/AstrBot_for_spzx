@@ -1,14 +1,25 @@
 import copy
 import inspect
 import json
+import re
 from collections.abc import AsyncGenerator
 from typing import Any
 
+from openai.types import responses as response_types
 from openai.types.responses import Response
 
 import astrbot.core.message.components as Comp
 from astrbot import logger
-from astrbot.core.agent.message import ContentPart, Message
+from astrbot.core.agent.message import (
+    NATIVE_TOOL_DEFINITIONS_KEY,
+    ContentPart,
+    Message,
+)
+from astrbot.core.agent.plugin_tool_discovery import (
+    CALL_EXTRA_TOOL,
+    SEARCH_EXTRA_TOOLS,
+    PluginToolSearch,
+)
 from astrbot.core.agent.tool import ToolSet
 from astrbot.core.agent_team_execution import (
     apply_model_output_limit,
@@ -52,6 +63,28 @@ class ProviderOpenAIResponses(ProviderOpenAIOfficial):
         """
         return 0
 
+    def supports_native_tool_search(self, model: str | None = None) -> bool:
+        """Report support for client tool search on the official Responses API.
+
+        Args:
+            model: Effective request model, or None for the current model.
+
+        Returns:
+            Whether the endpoint and model provide the native protocol.
+        """
+        return (
+            self.client.base_url.host == "api.openai.com"
+            and hasattr(response_types, "ResponseToolSearchCall")
+            and bool(
+                re.fullmatch(
+                    r"gpt-(?:5\.(?:4(?:-mini|-pro)?|5)|"
+                    r"6(?:-(?:astra|sol|luna)|\.1-(?:terra|sol)|"
+                    r"\.2-(?:sol|astra)))(?:-\d{4}-\d{2}-\d{2})?",
+                    model or self.get_model(),
+                )
+            )
+        )
+
     def __init__(self, provider_config: dict, provider_settings: dict) -> None:
         """Initialize the Responses API client.
 
@@ -83,6 +116,7 @@ class ProviderOpenAIResponses(ProviderOpenAIOfficial):
     def _convert_chat_messages_to_response_input(
         self,
         messages: list[dict],
+        search: PluginToolSearch | None = None,
     ) -> list[dict]:
         """Convert AstrBot's OpenAI chat history to Responses input items.
 
@@ -91,6 +125,7 @@ class ProviderOpenAIResponses(ProviderOpenAIOfficial):
 
         Args:
             messages: AstrBot context in OpenAI Chat Completions format.
+            search: Native tool search for the effective request, if available.
 
         Returns:
             A list of Responses API input items.
@@ -102,6 +137,15 @@ class ProviderOpenAIResponses(ProviderOpenAIOfficial):
             or host == "api.deepseek.com"
         )
 
+        search_results = {
+            message.get("tool_call_id"): message[NATIVE_TOOL_DEFINITIONS_KEY]
+            for message in messages
+            if search is not None
+            and isinstance(message, dict)
+            and message.get("role") == "tool"
+            and NATIVE_TOOL_DEFINITIONS_KEY in message
+        }
+        loaded_names: set[str] = set()
         for message in messages:
             if not isinstance(message, dict):
                 continue
@@ -110,6 +154,38 @@ class ProviderOpenAIResponses(ProviderOpenAIOfficial):
             if role == "tool":
                 tool_call_id = message.get("tool_call_id")
                 if not tool_call_id:
+                    continue
+                if search is not None and tool_call_id in search_results:
+                    definitions = []
+                    for definition in search_results[tool_call_id]:
+                        name = definition["name"]
+                        candidate = search.native_tools.get(name)
+                        if (
+                            candidate is not None
+                            and candidate[0] == definition["tool_id"]
+                        ):
+                            loaded_names.add(name)
+                            definitions.append(
+                                {
+                                    "type": "function",
+                                    "name": name,
+                                    "description": (
+                                        f"{definition['description']}\n"
+                                        f"Tool ID: {definition['tool_id']}"
+                                    ),
+                                    "parameters": definition["parameters"],
+                                    "defer_loading": True,
+                                }
+                            )
+                    response_input.append(
+                        {
+                            "type": "tool_search_output",
+                            "execution": "client",
+                            "status": "completed",
+                            "call_id": tool_call_id,
+                            "tools": definitions,
+                        }
+                    )
                     continue
                 output = message.get("content", "")
                 if not isinstance(output, str):
@@ -238,6 +314,20 @@ class ProviderOpenAIResponses(ProviderOpenAIOfficial):
                         if not isinstance(function, dict) or not call_id:
                             continue
                         arguments = function.get("arguments", "{}")
+                        name = function.get("name", "")
+                        if name == SEARCH_EXTRA_TOOLS and call_id in search_results:
+                            response_input.append(
+                                {
+                                    "type": "tool_search_call",
+                                    "execution": "client",
+                                    "status": "completed",
+                                    "call_id": call_id,
+                                    "arguments": json.loads(arguments)
+                                    if isinstance(arguments, str)
+                                    else arguments,
+                                }
+                            )
+                            continue
                         if not isinstance(arguments, str):
                             arguments = json.dumps(
                                 arguments,
@@ -248,8 +338,9 @@ class ProviderOpenAIResponses(ProviderOpenAIOfficial):
                             {
                                 "type": "function_call",
                                 "call_id": call_id,
-                                "name": function.get("name", ""),
+                                "name": name,
                                 "arguments": arguments,
+                                **({"namespace": name} if name in loaded_names else {}),
                             }
                         )
 
@@ -265,6 +356,7 @@ class ProviderOpenAIResponses(ProviderOpenAIOfficial):
         tool_calls_result: ToolCallsResult | list[ToolCallsResult] | None = None,
         model: str | None = None,
         extra_user_content_parts: list[ContentPart] | None = None,
+        func_tool: ToolSet | None = None,
         **kwargs: Any,
     ) -> tuple[dict, list[dict]]:
         """Build a stateless Responses API payload and replayable context.
@@ -278,12 +370,19 @@ class ProviderOpenAIResponses(ProviderOpenAIOfficial):
             tool_calls_result: Function calls and their returned outputs.
             model: Optional per-request model override.
             extra_user_content_parts: Additional user content blocks.
+            func_tool: Effective tools for the request.
             **kwargs: Reserved provider request arguments.
 
         Returns:
             The Responses payload and its chat-format source context.
         """
-        context_query = copy.deepcopy(self._ensure_message_to_dicts(contexts))
+        model = model or self.get_model()
+        search = self._client_tool_search(func_tool, model)
+        context_query = copy.deepcopy(
+            self._ensure_message_to_dicts(
+                contexts, native_tool_search=search is not None
+            )
+        )
         if prompt is not None:
             context_query.append(
                 await self.assemble_context(
@@ -309,8 +408,10 @@ class ProviderOpenAIResponses(ProviderOpenAIOfficial):
             context_query = await self._materialize_context_image_parts(context_query)
 
         payloads: dict[str, Any] = {
-            "input": self._convert_chat_messages_to_response_input(context_query),
-            "model": model or self.get_model(),
+            "input": self._convert_chat_messages_to_response_input(
+                context_query, search
+            ),
+            "model": model,
             "store": False,
         }
         if system_prompt:
@@ -333,24 +434,61 @@ class ProviderOpenAIResponses(ProviderOpenAIOfficial):
 
         return payloads, context_query
 
+    def _client_tool_search(
+        self, tools: ToolSet | None, model: str
+    ) -> PluginToolSearch | None:
+        """Find the host search tool only for a capable endpoint and model.
+
+        Args:
+            tools: Effective tools for this request.
+            model: Effective model for this request.
+
+        Returns:
+            The host search tool if native discovery is active.
+        """
+        search = (
+            tools.get_tool(SEARCH_EXTRA_TOOLS) if isinstance(tools, ToolSet) else None
+        )
+        if isinstance(search, PluginToolSearch) and self.supports_native_tool_search(
+            model
+        ):
+            return search
+        return None
+
     def _native_tool_schema(self, tools: ToolSet | None, model: str) -> list[dict]:
         """Build Responses function tools without the Chat Completions wrapper.
 
         Args:
             tools: Functions offered by the caller, or None.
-            model: Effective model; Responses uses the same format for all models.
+            model: Effective model used to select the discovery protocol.
 
         Returns:
             Flat Responses tool definitions for delivery and usage provenance.
         """
-        return (
-            [
-                {"type": "function", **tool.get("function", {})}
-                for tool in tools.openai_schema()
-            ]
-            if tools
-            else []
-        )
+        if not tools:
+            return []
+        search = self._client_tool_search(tools, model)
+        response_tools = []
+        for tool in tools.openai_schema():
+            function = tool["function"]
+            if search is not None:
+                if function["name"] == CALL_EXTRA_TOOL:
+                    continue
+                if function["name"] == SEARCH_EXTRA_TOOLS:
+                    response_tools.append(
+                        {
+                            "type": "tool_search",
+                            "execution": "client",
+                            "description": (
+                                "Search available extra tools and load their definitions. "
+                                "Provide keywords in query or a known tool_id."
+                            ),
+                            "parameters": search.parameters,
+                        }
+                    )
+                    continue
+            response_tools.append({"type": "function", **function})
+        return response_tools
 
     async def _query(
         self,
@@ -597,6 +735,7 @@ class ProviderOpenAIResponses(ProviderOpenAIOfficial):
         Raises:
             EmptyModelOutputError: If the response contains no usable output.
             RuntimeError: If the provider reports a failed response.
+            ValueError: If a native tool call has invalid protocol arguments.
         """
         response_id = self._field(response, "id")
         status = self._field(response, "status")
@@ -620,6 +759,9 @@ class ProviderOpenAIResponses(ProviderOpenAIOfficial):
         text_parts: list[str] = []
         reasoning_parts: list[str] = []
         serialized_reasoning_items: list[dict] = []
+        search = self._client_tool_search(
+            tools, self._field(response, "model") or self.get_model()
+        )
 
         for item in self._field(response, "output", []) or []:
             item_type = self._field(item, "type")
@@ -654,20 +796,47 @@ class ProviderOpenAIResponses(ProviderOpenAIOfficial):
                 reasoning_parts.extend(item_reasoning)
                 continue
 
+            if (
+                item_type == "tool_search_call"
+                and self._field(item, "execution") == "client"
+                and search is not None
+            ):
+                arguments = self._field(item, "arguments")
+                if not isinstance(arguments, dict):
+                    raise ValueError(
+                        "A native tool search call must contain an argument object"
+                    )
+                llm_response.tools_call_args.append(arguments)
+                llm_response.tools_call_name.append(SEARCH_EXTRA_TOOLS)
+                llm_response.tools_call_ids.append(self._field(item, "call_id") or "")
+                continue
+
             if item_type == "function_call" and tools is not None:
-                arguments = self._field(item, "arguments", "{}")
+                name = str(self._field(item, "name", ""))
+                discovered_call = search is not None and name in search.native_tools
+                arguments = self._field(
+                    item, "arguments", None if discovered_call else "{}"
+                )
                 if isinstance(arguments, str):
                     try:
                         parsed_arguments = json.loads(arguments)
                     except json.JSONDecodeError as exc:
+                        if discovered_call:
+                            raise ValueError(
+                                "A discovered tool call must contain valid JSON arguments"
+                            ) from exc
                         logger.error("Failed to parse function arguments: %s", exc)
                         parsed_arguments = {}
                 else:
                     parsed_arguments = arguments
+                if discovered_call and not isinstance(parsed_arguments, dict):
+                    raise ValueError(
+                        "A discovered tool call must contain an argument object"
+                    )
                 if parsed_arguments is None:
                     parsed_arguments = {}
                 llm_response.tools_call_args.append(parsed_arguments)
-                llm_response.tools_call_name.append(str(self._field(item, "name", "")))
+                llm_response.tools_call_name.append(name)
                 llm_response.tools_call_ids.append(
                     str(self._field(item, "call_id", ""))
                 )
@@ -773,7 +942,7 @@ class ProviderOpenAIResponses(ProviderOpenAIOfficial):
         ) = result
         retry_payloads.pop("messages", None)
         retry_payloads["input"] = self._convert_chat_messages_to_response_input(
-            context_query
+            context_query, self._client_tool_search(func_tool, retry_payloads["model"])
         )
         retry_payloads["store"] = False
         return (

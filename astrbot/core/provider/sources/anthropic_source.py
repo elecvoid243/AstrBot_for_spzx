@@ -1,6 +1,7 @@
 import base64
 import builtins
 import json
+import re
 from collections.abc import AsyncGenerator
 from typing import Any, Literal
 
@@ -13,7 +14,18 @@ from anthropic.types.usage import Usage
 
 from astrbot import logger
 from astrbot.api.provider import Provider
-from astrbot.core.agent.message import AudioURLPart, ContentPart, ImageURLPart, TextPart
+from astrbot.core.agent.message import (
+    NATIVE_TOOL_DEFINITIONS_KEY,
+    AudioURLPart,
+    ContentPart,
+    ImageURLPart,
+    TextPart,
+)
+from astrbot.core.agent.plugin_tool_discovery import (
+    CALL_EXTRA_TOOL,
+    SEARCH_EXTRA_TOOLS,
+    PluginToolSearch,
+)
 from astrbot.core.agent_team_execution import (
     current_model_usage,
     resolve_model_output_limit,
@@ -194,11 +206,92 @@ class ProviderAnthropic(Provider):
                 "type": "enabled",
             }
 
-    def _prepare_payload(self, messages: list[dict]):
+    def supports_native_tool_search(self, model: str | None = None) -> bool:
+        """Report support for custom tool search on Anthropic Messages.
+
+        Args:
+            model: Effective request model, or None for the current model.
+
+        Returns:
+            Whether the endpoint, SDK and model support deferred tool references.
+        """
+        return (
+            self.client.base_url.host == "api.anthropic.com"
+            and hasattr(anthropic.types, "ToolReferenceBlockParam")
+            and bool(
+                re.fullmatch(
+                    r"claude-(?:opus-(?:4-[5-8]|5(?:-5)?)|"
+                    r"sonnet-(?:4-[56]|5(?:-5)?)|haiku-(?:4-5|5-5)|"
+                    r"(?:fable|mythos)-5(?:-[12])?)(?:-\d{8})?",
+                    model or self.get_model(),
+                )
+            )
+        )
+
+    def _client_tool_search(
+        self, tools: ToolSet | None, model: str
+    ) -> PluginToolSearch | None:
+        """Find the host search tool for a capable Messages request.
+
+        Args:
+            tools: Effective tools for this request.
+            model: Effective model for this request.
+
+        Returns:
+            The host search tool if native discovery is active.
+        """
+        search = (
+            tools.get_tool(SEARCH_EXTRA_TOOLS) if isinstance(tools, ToolSet) else None
+        )
+        if isinstance(search, PluginToolSearch) and self.supports_native_tool_search(
+            model
+        ):
+            return search
+        return None
+
+    def _messages_tool_schema(self, tools: ToolSet, model: str) -> list[dict]:
+        """Build Messages tool definitions with deferred search candidates.
+
+        Args:
+            tools: Effective tools for the request.
+            model: Effective model used to select the discovery protocol.
+
+        Returns:
+            The tool declarations to send with the Messages request.
+        """
+        tool_list = tools.anthropic_schema()
+        search = self._client_tool_search(tools, model)
+        if search is None:
+            return tool_list
+
+        tool_list = [tool for tool in tool_list if tool["name"] != CALL_EXTRA_TOOL]
+        for tool in tool_list:
+            if tool["name"] == SEARCH_EXTRA_TOOLS:
+                tool["input_schema"] = search.parameters
+                tool["description"] = (
+                    "Search available extra tools and load their definitions. "
+                    "Provide keywords in query or a known tool_id."
+                )
+        tool_list.extend(
+            {
+                "name": name,
+                "description": f"{tool.description}\nTool ID: {tool_id}",
+                "input_schema": tool.parameters,
+                "defer_loading": True,
+            }
+            for name, (tool_id, tool) in search.native_tools.items()
+        )
+        return tool_list
+
+    def _prepare_payload(
+        self, messages: list[dict], search: PluginToolSearch | None = None
+    ):
         """准备 Anthropic API 的请求 payload
 
         Args:
             messages: OpenAI 格式的消息列表，包含用户输入和系统提示等信息
+            search: Host search tool for native reference serialization.
+
         Returns:
             system_prompt: 系统提示内容
             new_messages: 处理后的消息列表，去除系统提示
@@ -263,6 +356,22 @@ class ProviderAnthropic(Provider):
                     "tool_use_id": message["tool_call_id"],
                     "content": message["content"] or "<empty response>",
                 }
+                definitions = message.get(NATIVE_TOOL_DEFINITIONS_KEY)
+                if search is not None and definitions:
+                    references = []
+                    for definition in definitions:
+                        name = definition["name"]
+                        candidate = search.native_tools.get(name)
+                        if (
+                            candidate is not None
+                            and candidate[0] == definition["tool_id"]
+                        ):
+                            references.append(
+                                {"type": "tool_reference", "tool_name": name}
+                            )
+                    tool_result_block["content"] = (
+                        references or "The matching tools are no longer available."
+                    )
                 last_message = new_messages[-1] if new_messages else None
                 last_content = (
                     last_message.get("content")
@@ -544,7 +653,9 @@ class ProviderAnthropic(Provider):
         conversation_id: str | None = None,
     ) -> LLMResponse:
         if tools:
-            if tool_list := tools.get_func_desc_anthropic_style():
+            if tool_list := self._messages_tool_schema(
+                tools, payloads.get("model", "")
+            ):
                 payloads["tools"] = tool_list
                 payloads["tool_choice"] = self._normalize_tool_choice(
                     payloads.get("tool_choice", "auto")
@@ -700,7 +811,9 @@ class ProviderAnthropic(Provider):
         conversation_id: str | None = None,
     ) -> AsyncGenerator[LLMResponse, None]:
         if tools:
-            if tool_list := tools.get_func_desc_anthropic_style():
+            if tool_list := self._messages_tool_schema(
+                tools, payloads.get("model", "")
+            ):
                 payloads["tools"] = tool_list
                 payloads["tool_choice"] = self._normalize_tool_choice(
                     payloads.get("tool_choice", "auto")
@@ -943,7 +1056,11 @@ class ProviderAnthropic(Provider):
                 audio_urls,
                 extra_user_content_parts,
             )
-        context_query = self._ensure_message_to_dicts(contexts)
+        model = model or self.get_model()
+        search = self._client_tool_search(func_tool, model)
+        context_query = self._ensure_message_to_dicts(
+            contexts, native_tool_search=search is not None
+        )
         if new_record:
             context_query.append(new_record)
 
@@ -962,9 +1079,7 @@ class ProviderAnthropic(Provider):
                 for tool_call_result in tool_calls_result:
                     context_query.extend(tool_call_result.to_openai_messages())
 
-        system_prompt, new_messages = self._prepare_payload(context_query)
-
-        model = model or self.get_model()
+        system_prompt, new_messages = self._prepare_payload(context_query, search)
 
         payloads = {"messages": new_messages, "model": model}
         if func_tool and not func_tool.empty():
@@ -1023,7 +1138,11 @@ class ProviderAnthropic(Provider):
                 audio_urls,
                 extra_user_content_parts,
             )
-        context_query = self._ensure_message_to_dicts(contexts)
+        model = model or self.get_model()
+        search = self._client_tool_search(func_tool, model)
+        context_query = self._ensure_message_to_dicts(
+            contexts, native_tool_search=search is not None
+        )
         if new_record:
             context_query.append(new_record)
         if system_prompt:
@@ -1041,9 +1160,7 @@ class ProviderAnthropic(Provider):
                 for tool_call_result in tool_calls_result:
                     context_query.extend(tool_call_result.to_openai_messages())
 
-        system_prompt, new_messages = self._prepare_payload(context_query)
-
-        model = model or self.get_model()
+        system_prompt, new_messages = self._prepare_payload(context_query, search)
 
         payloads = {"messages": new_messages, "model": model}
         if func_tool and not func_tool.empty():

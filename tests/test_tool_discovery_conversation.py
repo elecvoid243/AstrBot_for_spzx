@@ -317,7 +317,16 @@ async def test_client_replaced_history_does_not_transfer_discoveries(
     assert calendar_tools.calls == [18]
 
 
-async def run_turn(calendar, provider, history, prompt, *, mode="tool_discovery"):
+async def run_turn(
+    calendar,
+    provider,
+    history,
+    prompt,
+    *,
+    mode="tool_discovery",
+    streaming=False,
+    model=None,
+):
     runner = ToolLoopAgentRunner()
     await runner.reset(
         provider=provider,
@@ -325,6 +334,7 @@ async def run_turn(calendar, provider, history, prompt, *, mode="tool_discovery"
             prompt=prompt,
             system_prompt="You help with calendars.",
             contexts=history,
+            model=model,
             func_tool=calendar.manager.get_full_tool_set(
                 for_discovery=mode == "tool_discovery"
             ),
@@ -333,6 +343,7 @@ async def run_turn(calendar, provider, history, prompt, *, mode="tool_discovery"
         tool_executor=FunctionToolExecutor(),
         agent_hooks=BaseAgentRunHooks(),
         tool_schema_mode=mode,
+        streaming=streaming,
     )
     async for _ in runner.step_until_done(10):
         pass

@@ -1423,6 +1423,7 @@ class ProviderOpenAIOfficial(Provider):
             tool_calls_result,
             model=model,
             extra_user_content_parts=extra_user_content_parts,
+            func_tool=func_tool,
             **kwargs,
         )
         if func_tool and not func_tool.empty():
@@ -1516,6 +1517,7 @@ class ProviderOpenAIOfficial(Provider):
             system_prompt,
             tool_calls_result,
             model=model,
+            func_tool=func_tool,
             **kwargs,
         )
         if func_tool and not func_tool.empty():

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from dataclasses import dataclass
+from hashlib import sha256
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
@@ -17,7 +19,7 @@ from astrbot.core.provider.entities import ProviderRequest
 from astrbot.core.provider.func_tool_manager import _PermissionGuardedTool
 
 from .mcp_client import MCPTool
-from .message import DISCOVERED_TOOL_IDS_KEY
+from .message import DISCOVERED_TOOL_IDS_KEY, NATIVE_TOOL_DEFINITIONS_KEY
 from .run_context import ContextWrapper
 from .tool import FunctionTool, ToolSet
 
@@ -65,6 +67,7 @@ class PluginToolSearch(FunctionTool):
         self.request = request
         self.candidates: dict[str, _Candidate] = {}
         self.discovered: set[str] = set()
+        self.native_tools: dict[str, tuple[str, FunctionTool]] = {}
 
     async def prepare(self, tools: ToolSet, context: ContextWrapper) -> None:
         """Publish direct tools, discovery entry points and available source summaries.
@@ -77,6 +80,7 @@ class PluginToolSearch(FunctionTool):
         from astrbot.core.star.star import star_map
 
         visible = ToolSet()
+        candidate_names: dict[str, str] = {}
         agent_context = getattr(context.context, "context", None)
         for tool in sorted(tools, key=lambda item: item.name):
             if not tool.active:
@@ -125,6 +129,9 @@ class PluginToolSearch(FunctionTool):
                 tool = _PermissionGuardedTool(
                     tool, agent_context.get_llm_tool_manager()
                 )
+            candidate_names[tool_id] = (
+                re.sub(r"[^A-Za-z0-9_-]", "_", tool.name)[:64] or "extra_tool"
+            )
             self.candidates[tool_id] = _Candidate(
                 tool, source_id, source_name, description, module, plugin
             )
@@ -151,6 +158,25 @@ class PluginToolSearch(FunctionTool):
             )
         )
         self.request.func_tool = visible
+
+        # Native protocols require unique callable names. Keep the original name
+        # when it is unambiguous and qualify collisions using the opaque tool ID.
+        direct_names = set(visible.names())
+        name_counts = Counter(candidate_names.values())
+        taken_names = direct_names | set(name_counts)
+        for tool_id, candidate in sorted(self.candidates.items()):
+            name = candidate_names[tool_id]
+            if name in direct_names or name_counts[name] > 1:
+                digest = sha256(tool_id.encode()).hexdigest()
+                stem = name[:39]
+                name = f"{stem}_{digest[:20]}"
+                suffix = 1
+                while name in taken_names:
+                    name = f"{stem}_{digest[:20]}_{suffix}"
+                    suffix += 1
+                taken_names.add(name)
+            self.native_tools[name] = (tool_id, candidate.tool)
+
         if self.candidates:
             sources: dict[str, list[_Candidate]] = {}
             for _, candidate in sorted(self.candidates.items()):
@@ -286,6 +312,9 @@ class PluginToolSearch(FunctionTool):
                     "parameters": tool.parameters,
                 }
             )
+        native_names = {
+            tool_id: name for name, (tool_id, _) in self.native_tools.items()
+        }
         return CallToolResult(
             content=[
                 TextContent(
@@ -293,7 +322,13 @@ class PluginToolSearch(FunctionTool):
                     text=json.dumps({"tools": definitions}, ensure_ascii=False),
                 )
             ],
-            _meta={DISCOVERED_TOOL_IDS_KEY: matches},
+            _meta={
+                DISCOVERED_TOOL_IDS_KEY: matches,
+                NATIVE_TOOL_DEFINITIONS_KEY: [
+                    {**definition, "name": native_names[definition["tool_id"]]}
+                    for definition in definitions
+                ],
+            },
         )
 
     async def _search_keywords(self, query: str, context: ContextWrapper) -> list[str]:

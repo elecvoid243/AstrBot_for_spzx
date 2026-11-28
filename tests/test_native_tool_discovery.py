@@ -1,0 +1,596 @@
+import json
+
+import httpx
+import pytest
+
+from astrbot.core.agent.message import dump_messages_with_checkpoints
+from astrbot.core.provider.sources.anthropic_source import ProviderAnthropic
+from astrbot.core.provider.sources.openai_responses_source import (
+    ProviderOpenAIResponses,
+)
+from tests.test_anthropic_source import sdk_httpx
+from tests.test_plugin_tool_discovery import add_mcp_source as add_mcp_source
+from tests.test_plugin_tool_discovery import calendar_tools as calendar_tools
+from tests.test_tool_discovery_conversation import run_turn
+
+CALENDAR_NAME = "calendar_availability"
+
+
+@pytest.fixture
+def responses_server(monkeypatch):
+    def configure(replies, *, model="gpt-5.4", api_base="https://api.openai.com/v1"):
+        requests = []
+
+        def respond(request):
+            body = json.loads(request.content)
+            requests.append(body)
+            item = next(replies)
+            if callable(item):
+                item = item(body)
+            index = len(requests)
+            item = item or {
+                "type": "message",
+                "id": f"msg_{index}",
+                "status": "completed",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": "Done", "annotations": []}],
+            }
+            response = {
+                "id": f"resp_{index}",
+                "object": "response",
+                "created_at": 1,
+                "status": "completed",
+                "model": body["model"],
+                "output": [item],
+                "parallel_tool_calls": True,
+                "tool_choice": "auto",
+                "tools": [],
+            }
+            if not body.get("stream"):
+                return httpx.Response(200, json=response)
+            return event_stream(
+                [
+                    {
+                        "type": "response.output_item.done",
+                        "sequence_number": 0,
+                        "output_index": 0,
+                        "item": item,
+                    },
+                    {
+                        "type": "response.completed",
+                        "sequence_number": 1,
+                        "response": response,
+                    },
+                ]
+            )
+
+        monkeypatch.setattr(
+            ProviderOpenAIResponses,
+            "_create_http_client",
+            lambda *_: httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+        )
+        provider = ProviderOpenAIResponses(
+            {
+                "id": "native-discovery",
+                "model": model,
+                "key": ["offline-key"],
+                "api_base": api_base,
+                "modalities": ["text", "tool_use"],
+            },
+            {},
+        )
+        return provider, requests
+
+    return configure
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_responses_search_loads_named_tool_at_end_of_replayable_history(
+    calendar_tools, responses_server, streaming
+):
+    replies = iter(
+        [
+            {
+                "type": "tool_search_call",
+                "execution": "client",
+                "status": "completed",
+                "call_id": "call_search",
+                "arguments": {"query": "availability"},
+            },
+            {
+                "type": "function_call",
+                "status": "completed",
+                "id": "fc_day18",
+                "call_id": "call_day18",
+                "namespace": CALENDAR_NAME,
+                "name": CALENDAR_NAME,
+                "arguments": '{"day":18}',
+            },
+            None,
+            {
+                "type": "function_call",
+                "status": "completed",
+                "id": "fc_day19",
+                "call_id": "call_day19",
+                "namespace": CALENDAR_NAME,
+                "name": CALENDAR_NAME,
+                "arguments": '{"day":19}',
+            },
+            None,
+        ]
+    )
+
+    provider, requests = responses_server(replies)
+    try:
+        first = await run_turn(
+            calendar_tools, provider, [], "Check day 18", streaming=streaming
+        )
+        history = json.loads(
+            json.dumps(dump_messages_with_checkpoints(first.run_context.messages[1:]))
+        )
+        await run_turn(
+            calendar_tools, provider, history, "What about day 19?", streaming=streaming
+        )
+    finally:
+        await provider.terminate()
+
+    assert requests[0]["store"] is False
+    assert all(request["stream"] == streaming for request in requests)
+    first_tools = requests[0]["tools"]
+    assert [tool["name"] for tool in first_tools if tool["type"] == "function"] == [
+        "reserved_tool"
+    ]
+    (search,) = [tool for tool in first_tools if tool["type"] == "tool_search"]
+    assert search["execution"] == "client"
+    assert search["parameters"]["properties"]["query"]["type"] == "string"
+    assert all(request["tools"] == first_tools for request in requests)
+    initial_input = requests[0]["input"]
+    assert requests[1]["input"][: len(initial_input)] == initial_input
+    search_call, search_output = requests[1]["input"][len(initial_input) :]
+    assert search_call == {
+        "type": "tool_search_call",
+        "execution": "client",
+        "status": "completed",
+        "call_id": "call_search",
+        "arguments": {"query": "availability"},
+    }
+    assert search_output == {
+        "type": "tool_search_output",
+        "execution": "client",
+        "status": "completed",
+        "call_id": "call_search",
+        "tools": [
+            {
+                "type": "function",
+                "name": CALENDAR_NAME,
+                "description": (
+                    "Find availability for a single day.\n"
+                    "Tool ID: plugin:data.plugins.discovery_calendar.main:calendar_availability"
+                ),
+                "parameters": calendar_tools.schema,
+                "defer_loading": True,
+            }
+        ],
+    }
+    assert requests[2]["input"][:-2] == requests[1]["input"]
+    call, result = requests[2]["input"][-2:]
+    assert call["type"] == "function_call"
+    assert call["name"] == call["namespace"] == CALENDAR_NAME
+    assert result == {
+        "type": "function_call_output",
+        "call_id": "call_day18",
+        "output": "Free on day 18.",
+    }
+    assert requests[3]["input"][: len(requests[2]["input"])] == requests[2]["input"]
+    assert requests[4]["input"][-1]["output"] == "Free on day 19."
+    assert calendar_tools.calls == [18, 19]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_anthropic_search_expands_references_and_replays_named_tool(
+    calendar_tools, monkeypatch, streaming
+):
+    requests = []
+    replies = iter(
+        [
+            {
+                "type": "tool_use",
+                "id": "toolu_search",
+                "name": "search_extra_tools",
+                "input": {"query": "availability"},
+            },
+            {
+                "type": "tool_use",
+                "id": "toolu_day18",
+                "name": CALENDAR_NAME,
+                "input": {"day": 18},
+            },
+            {"type": "text", "text": "Done"},
+            {
+                "type": "tool_use",
+                "id": "toolu_day19",
+                "name": CALENDAR_NAME,
+                "input": {"day": 19},
+            },
+            {"type": "text", "text": "Done"},
+        ]
+    )
+
+    def respond(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        block = next(replies)
+        stop_reason = "tool_use" if block["type"] == "tool_use" else "end_turn"
+        message = {
+            "id": f"msg_{len(requests)}",
+            "type": "message",
+            "role": "assistant",
+            "model": body["model"],
+            "content": [block],
+            "stop_reason": stop_reason,
+            "stop_sequence": None,
+            "usage": {"input_tokens": 10, "output_tokens": 3},
+        }
+        if not body.get("stream"):
+            return sdk_httpx.Response(200, json=message)
+        initial = {**message, "content": [], "stop_reason": None}
+        start, delta = (
+            (
+                {**block, "input": {}},
+                {
+                    "type": "input_json_delta",
+                    "partial_json": json.dumps(block["input"]),
+                },
+            )
+            if block["type"] == "tool_use"
+            else (
+                {"type": "text", "text": ""},
+                {"type": "text_delta", "text": block["text"]},
+            )
+        )
+        events = [
+            {"type": "message_start", "message": initial},
+            {"type": "content_block_start", "index": 0, "content_block": start},
+            {"type": "content_block_delta", "index": 0, "delta": delta},
+            {"type": "content_block_stop", "index": 0},
+            {
+                "type": "message_delta",
+                "delta": {"stop_reason": stop_reason, "stop_sequence": None},
+                "usage": {"output_tokens": 3},
+            },
+            {"type": "message_stop"},
+        ]
+        return event_stream(events, sdk_httpx.Response)
+
+    monkeypatch.setattr(
+        ProviderAnthropic,
+        "_create_http_client",
+        lambda *_: sdk_httpx.AsyncClient(transport=sdk_httpx.MockTransport(respond)),
+    )
+    provider = ProviderAnthropic(
+        {
+            "id": "native-discovery",
+            "model": "claude-sonnet-4-6",
+            "key": ["offline-key"],
+            "api_base": "https://api.anthropic.com",
+        },
+        {},
+    )
+    try:
+        first = await run_turn(
+            calendar_tools, provider, [], "Check day 18", streaming=streaming
+        )
+        history = json.loads(
+            json.dumps(dump_messages_with_checkpoints(first.run_context.messages[1:]))
+        )
+        await run_turn(
+            calendar_tools, provider, history, "What about day 19?", streaming=streaming
+        )
+    finally:
+        await provider.terminate()
+
+    assert all(request["stream"] == streaming for request in requests)
+    tools = requests[0]["tools"]
+    assert {tool["name"] for tool in tools} == {
+        "reserved_tool",
+        "search_extra_tools",
+        CALENDAR_NAME,
+    }
+    search = next(tool for tool in tools if tool["name"] == "search_extra_tools")
+    assert search.get("defer_loading") is None
+    assert search["input_schema"]["properties"]["tool_id"]["type"] == "string"
+    calendar = next(tool for tool in tools if tool["name"] == CALENDAR_NAME)
+    assert calendar["defer_loading"] is True
+    assert calendar["input_schema"] == calendar_tools.schema
+    assert all(request["tools"] == tools for request in requests)
+    messages = requests[0]["messages"]
+    assert requests[1]["messages"][: len(messages)] == messages
+    search_call, search_output = requests[1]["messages"][len(messages) :]
+    assert search_call["content"] == [
+        {
+            "type": "tool_use",
+            "id": "toolu_search",
+            "name": "search_extra_tools",
+            "input": {"query": "availability"},
+        }
+    ]
+    assert search_output["content"] == [
+        {
+            "type": "tool_result",
+            "tool_use_id": "toolu_search",
+            "content": [{"type": "tool_reference", "tool_name": CALENDAR_NAME}],
+        }
+    ]
+    call, result = requests[2]["messages"][-2:]
+    assert call["content"][0]["name"] == CALENDAR_NAME
+    assert result["content"][0]["content"] == "Free on day 18."
+    assert (
+        requests[3]["messages"][: len(requests[2]["messages"])]
+        == requests[2]["messages"]
+    )
+    assert requests[4]["messages"][-1]["content"][0]["content"] == "Free on day 19."
+    assert calendar_tools.calls == [18, 19]
+
+
+def event_stream(events, response_type=httpx.Response):
+    """Build SSE frames for the real SDK to parse.
+
+    Args:
+        events: Provider events in wire order.
+        response_type: HTTP response class used by the SDK.
+
+    Returns:
+        An HTTP response containing the serialized event stream.
+    """
+    return response_type(
+        200,
+        headers={"content-type": "text/event-stream"},
+        content="".join(
+            f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events
+        ),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("violation", ["undiscovered", "invalid", "revoked"])
+async def test_responses_named_calls_require_discovery_permission_and_valid_arguments(
+    calendar_tools, responses_server, violation
+):
+    def named_call(_body):
+        if violation == "revoked":
+            calendar_tools.profile["plugin_set"] = []
+        return {
+            "type": "function_call",
+            "status": "completed",
+            "id": "fc_rejected",
+            "call_id": "call_rejected",
+            "namespace": CALENDAR_NAME,
+            "name": CALENDAR_NAME,
+            "arguments": json.dumps({"day": 32 if violation == "invalid" else 18}),
+        }
+
+    search = {
+        "type": "tool_search_call",
+        "execution": "client",
+        "status": "completed",
+        "call_id": "call_search",
+        "arguments": {"query": "availability"},
+    }
+    replies = (
+        [named_call, None]
+        if violation == "undiscovered"
+        else [search, named_call, None]
+    )
+    provider, requests = responses_server(iter(replies))
+    try:
+        await run_turn(calendar_tools, provider, [], "Check availability")
+    finally:
+        await provider.terminate()
+
+    assert calendar_tools.calls == []
+    rejection = requests[-1]["input"][-1]
+    assert rejection["call_id"] == "call_rejected"
+    assert rejection["type"] == "function_call_output"
+    assert {
+        "undiscovered": "has not been discovered",
+        "invalid": "Invalid extra tool arguments",
+        "revoked": "Permission denied",
+    }[violation] in rejection["output"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "api_base", "override"),
+    [
+        ("gpt-5.4-nano", "https://api.openai.com/v1", None),
+        ("gpt-5.5-pro", "https://api.openai.com/v1", None),
+        ("gpt-5.4", "https://compatible.example/v1", None),
+        ("gpt-5.4", "https://api.openai.com/v1", "gpt-5.4-nano"),
+    ],
+)
+async def test_responses_falls_back_to_fixed_search_and_call_functions(
+    calendar_tools, responses_server, model, api_base, override
+):
+    def invoke(body):
+        (definition,) = json.loads(body["input"][-1]["output"])["tools"]
+        return {
+            "type": "function_call",
+            "status": "completed",
+            "id": "fc_calendar",
+            "call_id": "call_calendar",
+            "name": "call_extra_tool",
+            "arguments": json.dumps(
+                {"tool_id": definition["tool_id"], "arguments": {"day": 18}}
+            ),
+        }
+
+    replies = iter(
+        [
+            {
+                "type": "function_call",
+                "status": "completed",
+                "id": "fc_search",
+                "call_id": "call_search",
+                "name": "search_extra_tools",
+                "arguments": '{"query":"availability"}',
+            },
+            invoke,
+            None,
+        ]
+    )
+    provider, requests = responses_server(replies, model=model, api_base=api_base)
+    try:
+        await run_turn(
+            calendar_tools, provider, [], "Check availability", model=override
+        )
+    finally:
+        await provider.terminate()
+
+    assert requests[0]["model"] == (override or model)
+
+    assert {(tool["type"], tool["name"]) for tool in requests[0]["tools"]} == {
+        ("function", "search_extra_tools"),
+        ("function", "call_extra_tool"),
+        ("function", "reserved_tool"),
+    }
+    assert requests[1]["input"][-1]["type"] == "function_call_output"
+    assert requests[2]["input"][-1]["output"] == "Free on day 18."
+    assert calendar_tools.calls == [18]
+
+
+@pytest.mark.asyncio
+async def test_responses_routes_same_named_tools_by_the_id_returned_from_search(
+    calendar_tools, add_mcp_source, responses_server
+):
+    rooms = add_mcp_source("rooms", [("rooms.lookup", "Check shared availability.")])
+    offices = add_mcp_source(
+        "offices", [("rooms.lookup", "Check private availability.")]
+    )
+    office = {}
+
+    def exact_search(body):
+        first_result = next(
+            item for item in body["input"] if item["type"] == "tool_search_output"
+        )
+        found = {
+            tool["description"].splitlines()[0]: tool for tool in first_result["tools"]
+        }
+        shared_name = found["Check shared availability."]["name"]
+        office.update(found["Check private availability."])
+        assert shared_name != office["name"]
+        _, tool_id = office["description"].split("\nTool ID: ")
+        return {
+            "type": "tool_search_call",
+            "execution": "client",
+            "status": "completed",
+            "call_id": "call_exact",
+            "arguments": {"tool_id": tool_id},
+        }
+
+    def invoke(body):
+        (loaded,) = body["input"][-1]["tools"]
+        assert loaded == office
+        return {
+            "type": "function_call",
+            "status": "completed",
+            "id": "fc_office",
+            "call_id": "call_office",
+            "namespace": loaded["name"],
+            "name": loaded["name"],
+            "arguments": '{"day":19}',
+        }
+
+    provider, requests = responses_server(
+        iter(
+            [
+                {
+                    "type": "tool_search_call",
+                    "execution": "client",
+                    "status": "completed",
+                    "call_id": "call_search",
+                    "arguments": {"query": "availability"},
+                },
+                None,
+                exact_search,
+                invoke,
+                None,
+            ]
+        )
+    )
+    try:
+        first = await run_turn(calendar_tools, provider, [], "Find available offices")
+        history = dump_messages_with_checkpoints(first.run_context.messages[1:])
+        await run_turn(
+            calendar_tools,
+            provider,
+            json.loads(json.dumps(history)),
+            "Use the private office",
+        )
+    finally:
+        await provider.terminate()
+
+    earlier_input = requests[2]["input"]
+    assert requests[3]["input"][: len(earlier_input)] == earlier_input
+    assert requests[-1]["input"][-1]["output"] == "offices confirmed."
+    offices.assert_awaited_once()
+    assert offices.call_args.kwargs["tool_name"] == "rooms.lookup"
+    rooms.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "api_base"),
+    [
+        ("claude-sonnet-4-20250514", "https://api.anthropic.com"),
+        ("claude-sonnet-4-6", "https://compatible.example"),
+    ],
+)
+async def test_anthropic_keeps_function_discovery_for_unsupported_combinations(
+    calendar_tools, monkeypatch, model, api_base
+):
+    requests = []
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        return sdk_httpx.Response(
+            200,
+            json={
+                "id": "msg_done",
+                "type": "message",
+                "role": "assistant",
+                "model": model,
+                "content": [{"type": "text", "text": "Done"}],
+                "stop_reason": "end_turn",
+                "stop_sequence": None,
+                "usage": {"input_tokens": 10, "output_tokens": 3},
+            },
+        )
+
+    monkeypatch.setattr(
+        ProviderAnthropic,
+        "_create_http_client",
+        lambda *_: sdk_httpx.AsyncClient(transport=sdk_httpx.MockTransport(respond)),
+    )
+    provider = ProviderAnthropic(
+        {
+            "id": "fallback",
+            "model": model,
+            "key": ["offline-key"],
+            "api_base": api_base,
+        },
+        {},
+    )
+    try:
+        await run_turn(calendar_tools, provider, [], "Check availability")
+    finally:
+        await provider.terminate()
+
+    (request,) = requests
+    assert {tool["name"] for tool in request["tools"]} == {
+        "search_extra_tools",
+        "call_extra_tool",
+        "reserved_tool",
+    }
+    assert all("defer_loading" not in tool for tool in request["tools"])

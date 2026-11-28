@@ -6,6 +6,7 @@ from typing import Literal, TypeAlias, Union
 
 from astrbot.core.agent.message import (
     DISCOVERED_TOOL_IDS_KEY,
+    NATIVE_TOOL_DEFINITIONS_KEY,
     ContentPart,
     Message,
     is_checkpoint_message,
@@ -99,6 +100,17 @@ class Provider(AbstractProvider):
         """
         default = getattr(self, "DEFAULT_MAX_OUTPUT_TOKENS", 0)
         return default if isinstance(default, int) and default > 0 else 0
+
+    def supports_native_tool_search(self, model: str | None = None) -> bool:
+        """Report whether this adapter can load client-discovered tools.
+
+        Args:
+            model: Effective request model, or None for the current model.
+
+        Returns:
+            Whether the provider and model support native client tool search.
+        """
+        return False
 
     @abc.abstractmethod
     def get_current_key(self) -> str:
@@ -215,31 +227,42 @@ class Provider(AbstractProvider):
     def _ensure_message_to_dicts(
         self,
         messages: list[dict] | list[Message] | None,
+        *,
+        native_tool_search: bool = False,
     ) -> list[dict]:
-        """Convert a list of Message objects to a list of dictionaries."""
+        """Convert history for provider adaptation.
+
+        Args:
+            messages: Existing conversation history.
+            native_tool_search: Include host search results for native serialization.
+
+        Returns:
+            Provider-neutral message dictionaries without storage markers.
+        """
         if not messages:
             return []
+        omitted = {
+            "_compaction_id",
+            "_tool_result_unknown",
+            DISCOVERED_TOOL_IDS_KEY,
+            "_window",
+            "_internal",
+        }
+        if not native_tool_search:
+            omitted.add(NATIVE_TOOL_DEFINITIONS_KEY)
         dicts: list[dict] = []
         for message in messages:
             if is_checkpoint_message(message):
                 continue
             if isinstance(message, Message):
-                dicts.append(message.model_dump())
+                data = message.model_dump()
+                if native_tool_search and message.native_tool_definitions is not None:
+                    data[NATIVE_TOOL_DEFINITIONS_KEY] = message.native_tool_definitions
             else:
-                dicts.append(
-                    {
-                        key: value
-                        for key, value in message.items()
-                        if key
-                        not in {
-                            "_compaction_id",
-                            "_tool_result_unknown",
-                            DISCOVERED_TOOL_IDS_KEY,
-                            "_window",
-                            "_internal",
-                        }
-                    }
-                )
+                data = {
+                    key: value for key, value in message.items() if key not in omitted
+                }
+            dicts.append(data)
 
         return dicts
 

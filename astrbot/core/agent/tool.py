@@ -201,6 +201,7 @@ class ToolSet:
     """
 
     tools: list[FunctionTool] = Field(default_factory=list)
+    for_discovery: bool = False
 
     def empty(self) -> bool:
         """Check if the tool set is empty."""
@@ -209,12 +210,24 @@ class ToolSet:
     def add_tool(self, tool: FunctionTool) -> None:
         """Add a tool to the set.
 
-        If a tool with the same name already exists:
-        - Prefer the one that is active (active=True)
-        - If both have the same active state, use the new one (overwrite)
+        For duplicate names, prefer active tools and use the last registration
+        at equal priority. During discovery assembly, distinct MCP registrations
+        survive until the runner separates them from the tools sent directly.
+
+        Args:
+            tool: The tool to add to the set.
         """
         for i, existing_tool in enumerate(self.tools):
             if existing_tool.name == tool.name:
+                if self.for_discovery:
+                    from .mcp_client import MCPTool
+
+                    existing = getattr(existing_tool, "_wrapped", existing_tool)
+                    incoming = getattr(tool, "_wrapped", tool)
+                    if existing is not incoming and (
+                        isinstance(existing, MCPTool) or isinstance(incoming, MCPTool)
+                    ):
+                        continue
                 # Use getattr with a default of True for compatibility with tools
                 # that may not define an `active` attribute (e.g., mocks).
                 existing_active = bool(getattr(existing_tool, "active", True))

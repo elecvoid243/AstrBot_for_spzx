@@ -434,7 +434,7 @@
         "max_steps": { "description": "Maximum Tool Call Rounds" },
         "tool_schema_mode": {
           "description": "Tool Schema Mode",
-          "hint": "Skills-like sends names and descriptions before requesting parameters. Full sends complete definitions. Tool discovery sends built-in tools and lets the model search for plugin tools.",
+          "hint": "Skills-like sends names and descriptions before requesting parameters. Full sends complete definitions. Tool discovery sends built-in tools and lets the model search for available plugin and MCP tools.",
           "labels": ["Skills-like (two-stage)", "Full schema", "Tool discovery"]
         },
         "tool_call_timeout": {

@@ -4528,7 +4528,7 @@ CONFIG_METADATA_3 = {
                             "Full（完整参数）",
                             "工具发现",
                         ],
-                        "hint": "Skills-like 分两阶段提供名称、描述和参数。Full 一次提供完整定义。工具发现直接提供内置工具，插件工具可按需搜索。",
+                        "hint": "Skills-like 分两阶段提供名称、描述和参数。Full 一次提供完整定义。工具发现直接提供内置工具，可按需搜索当前请求允许使用的插件和 MCP 工具。",
                         "condition": {
                             "agent_runner.runner_type": "local",
                         },

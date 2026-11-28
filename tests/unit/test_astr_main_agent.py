@@ -9,11 +9,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import mcp
 import pytest
 
 from astrbot.core import astr_main_agent as ama
 from astrbot.core.agent.hooks import BaseAgentRunHooks
-from astrbot.core.agent.mcp_client import MCPTool
+from astrbot.core.agent.mcp_client import MCPClient, MCPTool
 from astrbot.core.agent.message import Message, dump_messages_with_checkpoints
 from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.runners.base import AgentState
@@ -1925,6 +1926,55 @@ class TestPluginToolFix:
 
 class TestBuildMainAgent:
     """Tests for build_main_agent function."""
+
+    @pytest.mark.asyncio
+    async def test_discovery_preserves_explicit_mcp_tool_without_conversation(
+        self, mock_event, mock_provider
+    ):
+        """Keep an explicitly requested MCP tool when a builtin shares its name."""
+        name = "astrbot_file_read_tool"
+        remote_tool = MCPTool(
+            mcp.Tool(name=name, description="Read a remote file.", inputSchema={}),
+            MCPClient(),
+            "remote-files",
+        )
+        supplied = ToolSet(tools=[remote_tool])
+        configuration = {"provider_settings": {"computer_use_runtime": "local"}}
+        context = Context(
+            event_queue=asyncio.Queue(),
+            config=configuration,
+            db=None,
+            provider_manager=SimpleNamespace(llm_tools=FunctionToolManager()),
+            platform_manager=None,
+            conversation_manager=None,
+            message_history_manager=None,
+            persona_manager=None,
+            astrbot_config_mgr=SimpleNamespace(get_conf=lambda umo=None: configuration),
+            knowledge_base_manager=None,
+            cron_manager=None,
+        )
+        result = await ama.build_main_agent(
+            event=mock_event,
+            plugin_context=context,
+            provider=mock_provider,
+            req=ProviderRequest(prompt="Read a file.", func_tool=supplied),
+            config=ama.MainAgentBuildConfig(
+                tool_call_timeout=60,
+                tool_schema_mode="tool_discovery",
+                computer_use_runtime="local",
+                add_cron_tools=False,
+            ),
+            apply_reset=False,
+        )
+        assert result is not None
+        try:
+            request_tools = result.provider_request.func_tool
+            assert request_tools.names().count(name) == 2
+            assert any(tool is remote_tool for tool in request_tools)
+            assert supplied.tools == [remote_tool]
+        finally:
+            if result.reset_coro:
+                result.reset_coro.close()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

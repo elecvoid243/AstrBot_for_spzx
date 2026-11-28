@@ -66,12 +66,15 @@ class PluginToolSearch(FunctionTool):
         self.candidates: dict[str, _Candidate] = {}
         self.discovered: set[str] = set()
 
-    async def prepare(self, tools: ToolSet, context: ContextWrapper) -> None:
-        """Publish direct tools, discovery entry points and available source summaries.
+    async def prepare(self, tools: ToolSet, context: ContextWrapper) -> str:
+        """Publish the tool definitions and describe the available extra sources.
 
         Args:
             tools: Final tool set after request and plugin filters.
             context: Current agent and caller.
+
+        Returns:
+            The system prompt suffix for sources available to the caller.
         """
         from astrbot.core.star.context import resolve_tool_plugin_module_path
         from astrbot.core.star.star import star_map
@@ -176,10 +179,11 @@ class PluginToolSearch(FunctionTool):
                 summaries.append(
                     f"- {first.source_name}: {' '.join(description.split())}"
                 )
-            self.request.system_prompt += (
+            return (
                 "\n\nAvailable extra tool sources (use search_extra_tools to find a tool):\n"
                 + "\n".join(summaries)
             )
+        return ""
 
     async def is_available(self, tool_id: str, context: ContextWrapper) -> bool:
         """Check live source, registration and caller permissions.

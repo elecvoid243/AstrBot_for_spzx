@@ -29,6 +29,7 @@ from astrbot.core.agent.message import (
     Message,
     bind_checkpoint_messages,
     dump_messages_with_checkpoints,
+    retain_discovered_tool_ids,
 )
 from astrbot.core.astr_main_agent import MainAgentBuildConfig, build_main_agent
 
@@ -151,6 +152,7 @@ class Main(star.Star):
                 spec=spec,
                 selected_range=selected,
             )
+            new_messages = retain_discovered_tool_ids(messages, new_messages)
         except Exception as e:
             logger.error(f"compact: unexpected error during compression: {e}")
             event.set_result(MessageEventResult().message(f"压缩失败:{e}"))

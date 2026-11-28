@@ -131,6 +131,7 @@ from ..message import (
     WindowState,
     bind_checkpoint_messages,
     latest_window_state,
+    retain_discovered_tool_ids,
 )
 from ..notes_store import list_notes
 from ..plugin_tool_discovery import CALL_EXTRA_TOOL, PluginToolSearch
@@ -894,8 +895,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             self._plugin_tool_search.discovered.update(
                 tool_id
                 for message in self.run_context.messages
-                if message.role == "tool" and not message.tool_result_unknown
-                for tool_id in message.discovered_tool_ids
+                for tool_id in message.recorded_discovery_ids
             )
 
     async def _save_call_checkpoint(
@@ -1453,7 +1453,11 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         result = list(messages)
         limit = self.TOOL_RESULT_PREVIEW_MAX_ESTIMATED_TOKENS
         for index, message in enumerate(messages):
-            if message.role != "tool" or message.tool_result_unknown:
+            if (
+                message.role != "tool"
+                or message.tool_result_unknown
+                or message.recorded_discovery_ids
+            ):
                 continue
             if self._tool_result_token_counter.count_tokens([message]) <= limit:
                 continue
@@ -2100,7 +2104,9 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 contexts
             )
             self._on_context_reset(truncator.discarded_prefix(contexts))
-            contexts = truncator.reset_to_latest_round(contexts)
+            contexts = retain_discovered_tool_ids(
+                contexts, truncator.reset_to_latest_round(contexts)
+            )
             self.run_context.messages = contexts
             tokens_after = self.request_context_manager.token_counter.count_tokens(
                 contexts

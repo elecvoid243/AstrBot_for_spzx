@@ -19,6 +19,7 @@ from astrbot.dashboard.services.conversation_service import ConversationService
 from tests.test_plugin_tool_discovery import RecordingProvider
 from tests.test_plugin_tool_discovery import add_mcp_source as add_mcp_source
 from tests.test_plugin_tool_discovery import calendar_tools as calendar_tools
+from tests.test_tool_loop_context_budget import CharacterTokenCounter
 
 
 @pytest_asyncio.fixture
@@ -317,7 +318,274 @@ async def test_client_replaced_history_does_not_transfer_discoveries(
     assert calendar_tools.calls == [18]
 
 
-async def run_turn(calendar, provider, history, prompt, *, mode="tool_discovery"):
+@pytest_asyncio.fixture
+async def compacted_discovery(calendar_tools, saved_discovery, temp_db):
+    manager, history, availability_id = saved_discovery
+    availability = calendar_tools.manager.get_func("calendar_availability")
+    timezone_calls = []
+
+    async def timezone(event):
+        timezone_calls.append(event)
+        return "The timezone is UTC."
+
+    calendar_tools.manager.func_list.extend(
+        [
+            FunctionTool(
+                name="calendar_room",
+                description="Find bookable meeting rooms.",
+                parameters={"type": "object", "properties": {}},
+                handler_module_path=availability.handler_module_path,
+            ),
+            FunctionTool(
+                name="calendar_timezone",
+                description="Look up the timezone.",
+                parameters={"type": "object", "properties": {}},
+                handler_module_path=availability.handler_module_path,
+                handler=timezone,
+            ),
+        ]
+    )
+    history[0]["content"] = "Check availability on day 18. " * 100
+    recent = RecordingProvider(
+        [
+            ("search_extra_tools", {"query": "bookable"}),
+            ("search_extra_tools", {"query": "timezone"}),
+            None,
+        ]
+    )
+    runner = await run_turn(calendar_tools, recent, history, "Find my timezone")
+    room_id = json.loads(recent.requests[1][1][-1]["content"])["tools"][0]["tool_id"]
+    timezone_id = json.loads(recent.requests[2][1][-1]["content"])["tools"][0][
+        "tool_id"
+    ]
+    history = dump_messages_with_checkpoints(runner.run_context.messages[1:])
+    summary = RecordingProvider([None])
+    compacting = RecordingProvider([None])
+    # The trigger includes the long old turn, while the verbatim tail is
+    # small enough to retain the timezone search and remove both older results.
+    compacting.provider_config.update(
+        max_context_tokens=8000,
+        compress_threshold_tokens=2400,
+        compaction_headroom_tokens=0,
+    )
+    runner = await run_turn(
+        calendar_tools,
+        compacting,
+        history,
+        "Continue with my calendar",
+        llm_compress_provider=summary,
+        llm_compress_keep_recent_ratio=0.02,
+        custom_token_counter=CharacterTokenCounter(),
+    )
+
+    assert summary.requests
+    delivered = json.dumps(compacting.requests[0][1])
+    assert availability.description not in delivered
+    assert "Find bookable meeting rooms." not in delivered
+    assert "Look up the timezone." in delivered
+    assert any(
+        message["role"] == "assistant"
+        and availability_id in str(message["content"])
+        and room_id in str(message["content"])
+        and timezone_id not in str(message["content"])
+        and "search_extra_tools" in str(message["content"])
+        for message in compacting.requests[0][1]
+    )
+
+    origin = calendar_tools.run_context.context.event.unified_msg_origin
+    conversation_id = await manager.new_conversation(
+        origin, content=dump_messages_with_checkpoints(runner.run_context.messages[1:])
+    )
+    saved = await ConversationManager(temp_db).get_conversation(origin, conversation_id)
+    assert saved is not None
+    return SimpleNamespace(
+        manager=manager,
+        history=json.loads(saved.history),
+        availability_id=availability_id,
+        room_id=room_id,
+        timezone_id=timezone_id,
+        timezone_calls=timezone_calls,
+    )
+
+
+@pytest.mark.asyncio
+async def test_compaction_preserves_discovery_ids_without_old_definitions(
+    calendar_tools, compacted_discovery
+):
+    saved = compacted_discovery
+    availability = calendar_tools.manager.get_func("calendar_availability")
+    availability.description = "Check the updated calendar for one day."
+    availability.parameters = {
+        **availability.parameters,
+        "description": "Latest schema",
+    }
+    call_availability = (
+        "call_extra_tool",
+        {"tool_id": saved.availability_id, "arguments": {"day": 19}},
+    )
+
+    async def resume_discovery():
+        _, messages = followup.requests[-1]
+        assert "The timezone is UTC." in json.dumps(messages)
+        assert availability.description not in json.dumps(messages)
+        return "search_extra_tools", {"tool_id": saved.availability_id}
+
+    async def call_restored_tool():
+        result = followup.requests[-1][1][-1]["content"]
+        assert json.loads(result)["tools"] == [
+            {
+                "tool_id": saved.availability_id,
+                "name": "calendar_availability",
+                "description": "Check the updated calendar for one day.",
+                "parameters": availability.parameters,
+            }
+        ]
+        return call_availability
+
+    followup = RecordingProvider(
+        [
+            ("call_extra_tool", {"tool_id": saved.timezone_id, "arguments": {}}),
+            resume_discovery,
+            call_restored_tool,
+            None,
+        ]
+    )
+
+    await run_turn(calendar_tools, followup, saved.history, "What about day 19?")
+
+    assert "Free on day 19." in followup.requests[-1][1][-1]["content"]
+    assert calendar_tools.calls == [18, 19]
+    assert len(saved.timezone_calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["independent", "disabled", "revoked", "imported"])
+async def test_compacted_tool_recovery_requires_local_discovery_and_live_permission(
+    calendar_tools, compacted_discovery, temp_db, monkeypatch, change
+):
+    saved = compacted_discovery
+    history = saved.history
+    if change in {"independent", "imported"}:
+        origin = calendar_tools.run_context.context.event.unified_msg_origin
+        conversation_id = await saved.manager.new_conversation(origin)
+        if change == "imported":
+            service = ConversationService(
+                temp_db,
+                SimpleNamespace(
+                    conversation_manager=saved.manager,
+                    platform_message_history_manager=None,
+                ),
+            )
+            await service.update_history(
+                {"user_id": origin, "cid": conversation_id, "history": history}
+            )
+        conversation = await saved.manager.get_conversation(origin, conversation_id)
+        assert conversation is not None
+        history = json.loads(conversation.history)
+    elif change == "disabled":
+        calendar_tools.manager.get_func("calendar_availability").active = False
+    else:
+
+        async def read_tool_permissions(key, default=None):
+            if key == "tool_permissions":
+                return {"_default": {"calendar_availability": "admin"}}
+            return default
+
+        monkeypatch.setattr(
+            "astrbot.core.provider.func_tool_manager.sp.global_get",
+            read_tool_permissions,
+        )
+
+    followup = RecordingProvider(
+        [
+            ("search_extra_tools", {"tool_id": saved.availability_id}),
+            (
+                "call_extra_tool",
+                {"tool_id": saved.availability_id, "arguments": {"day": 19}},
+            ),
+            None,
+        ]
+    )
+    await run_turn(calendar_tools, followup, history, "What about day 19?")
+
+    assert "No available discovered tool" in followup.requests[1][1][-1]["content"]
+    assert calendar_tools.calls == [18]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("manual", [False, True])
+async def test_repeated_compaction_keeps_ids_from_both_rounds(
+    calendar_tools, compacted_discovery, manual
+):
+    saved = compacted_discovery
+    saved.history.extend(
+        [
+            {"role": "user", "content": "More calendar history. " * 150},
+            {"role": "assistant", "content": "Done."},
+        ]
+    )
+    provider = RecordingProvider([None])
+    provider.provider_config.update(
+        max_context_tokens=8000 if manual else 2400,
+        compaction_headroom_tokens=0,
+    )
+    runner = await run_turn(
+        calendar_tools,
+        provider,
+        saved.history,
+        "Continue working on my calendar",
+        new_context=manual,
+        context_limit_reached_strategy="token_budget",
+        custom_token_counter=CharacterTokenCounter(),
+    )
+
+    messages = provider.requests[0][1]
+    delivered = json.dumps(messages)
+    assert "More calendar history." not in delivered
+    assert "Look up the timezone." not in delivered
+    found = [
+        message["content"]
+        for message in messages
+        if message["role"] == "assistant"
+        and "search_extra_tools" in str(message["content"])
+    ]
+    assert len(found) == 1
+    assert all(
+        tool_id in found[0]
+        for tool_id in (saved.availability_id, saved.room_id, saved.timezone_id)
+    )
+
+    origin = calendar_tools.run_context.context.event.unified_msg_origin
+    conversation_id = await saved.manager.new_conversation(
+        origin, content=dump_messages_with_checkpoints(runner.run_context.messages[1:])
+    )
+    conversation = await saved.manager.get_conversation(origin, conversation_id)
+    assert conversation is not None
+    followup = RecordingProvider(
+        [("search_extra_tools", {"tool_id": saved.availability_id}), None]
+    )
+    await run_turn(
+        calendar_tools,
+        followup,
+        json.loads(conversation.history),
+        "Recover the calendar tool",
+    )
+    assert (
+        json.loads(followup.requests[1][1][-1]["content"])["tools"][0]["tool_id"]
+        == saved.availability_id
+    )
+
+
+async def run_turn(
+    calendar,
+    provider,
+    history,
+    prompt,
+    *,
+    mode="tool_discovery",
+    new_context=False,
+    **options,
+):
     runner = ToolLoopAgentRunner()
     await runner.reset(
         provider=provider,
@@ -333,7 +601,10 @@ async def run_turn(calendar, provider, history, prompt, *, mode="tool_discovery"
         tool_executor=FunctionToolExecutor(),
         agent_hooks=BaseAgentRunHooks(),
         tool_schema_mode=mode,
+        **options,
     )
+    if new_context:
+        runner.request_new_context_window()
     async for _ in runner.step_until_done(10):
         pass
     return runner

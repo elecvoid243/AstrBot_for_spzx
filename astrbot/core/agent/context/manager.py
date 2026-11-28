@@ -7,7 +7,7 @@ from astrbot import logger
 from astrbot.core.exceptions import ContextCapacityError, ToolProtocolIntegrityError
 from astrbot.core.provider.modalities import sanitize_contexts_by_modalities
 
-from ..message import Message, bind_checkpoint_messages
+from ..message import Message, bind_checkpoint_messages, retain_discovered_tool_ids
 from .compaction_region import select_compaction_range
 from .compaction_spec import CompactionSpec, resolve_compaction_spec
 from .compressor import (
@@ -376,6 +376,7 @@ class ContextManager:
             surface it to the user (webchat shows a transient notice).
         """
         logger.debug("Compress triggered, starting compression...")
+        original = messages
 
         if prune_tool_results is not None:
             replacement = await prune_tool_results(messages)
@@ -437,6 +438,7 @@ class ContextManager:
                 messages = self.truncator.fix_messages(messages)
                 if messages == before:
                     break
+                messages = retain_discovered_tool_ids(original, messages)
                 passes += 1
                 tokens = self._count_request_tokens(messages, func_tool)
                 if spec.target_tokens and tokens <= spec.target_tokens:
@@ -455,6 +457,7 @@ class ContextManager:
                 messages = await self.compressor(messages)
             messages = self.truncator.fix_messages(messages)
             if messages != before:
+                messages = retain_discovered_tool_ids(original, messages)
                 passes = 1
 
         tokens = self._count_request_tokens(messages, func_tool)
@@ -478,6 +481,7 @@ class ContextManager:
                 messages = replacement
                 dropped_rounds += 1
                 messages = self.truncator.fix_messages(messages)
+                messages = retain_discovered_tool_ids(original, messages)
                 tokens = self._count_request_tokens(messages, func_tool)
             logger.info(f"Dropped {dropped_rounds} oldest round(s).")
             if tokens > spec.threshold_tokens:

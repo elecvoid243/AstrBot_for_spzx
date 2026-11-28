@@ -1,6 +1,7 @@
 # Inspired by MoonshotAI/kosong, credits to MoonshotAI/kosong authors for the original implementation.
 # License: Apache License 2.0
 
+import json
 from typing import Any, ClassVar, Literal, TypeVar, cast
 
 from pydantic import (
@@ -251,7 +252,7 @@ class Message(BaseModel):
     discovered_tool_ids: list[str] = Field(
         default_factory=list, alias=DISCOVERED_TOOL_IDS_KEY, exclude=True
     )
-    """Extra tool IDs emitted by the built-in search for this tool result."""
+    """Extra tool IDs from a trusted search result or compression notice."""
     window: WindowState | None = Field(default=None, alias="_window", exclude=True)
     """Context window this message belongs to; internal, never sent to providers."""
     created_at: float | None = Field(default=None, alias="_created_at", exclude=True)
@@ -261,6 +262,13 @@ class Message(BaseModel):
 
     _no_save: bool = PrivateAttr(default=False)
     _checkpoint_after: CheckpointData | None = PrivateAttr(default=None)
+
+    @property
+    def recorded_discovery_ids(self) -> list[str]:
+        """Return IDs recorded on a confirmed search result or compression notice."""
+        if self.role in {"tool", "assistant"} and not self.tool_result_unknown:
+            return self.discovered_tool_ids
+        return []
 
     def model_dump_for_context(self) -> dict[str, Any]:
         """Serialize a message with internal retention and recovery metadata.
@@ -273,8 +281,8 @@ class Message(BaseModel):
             data["_compaction_id"] = self.compaction_id
         if self.tool_result_unknown:
             data["_tool_result_unknown"] = True
-        if self.role == "tool" and self.discovered_tool_ids:
-            data[DISCOVERED_TOOL_IDS_KEY] = self.discovered_tool_ids.copy()
+        if discovery_ids := self.recorded_discovery_ids:
+            data[DISCOVERED_TOOL_IDS_KEY] = discovery_ids.copy()
         if self.window is not None:
             data["_window"] = self.window.model_dump()
         if self.created_at is not None:
@@ -421,6 +429,69 @@ def strip_tool_discovery_metadata(history: Any) -> Any:
         else message
         for message in history
     ]
+
+
+def retain_discovered_tool_ids(
+    original: list[Message], compacted: list[Message]
+) -> list[Message]:
+    """Preserve recovery IDs for tool definitions removed by compression.
+
+    Args:
+        original: Trusted conversation history before compression.
+        compacted: Replacement history with any surviving definitions.
+
+    Returns:
+        History with a compact recovery notice for definitions no longer present.
+    """
+    if compacted is original:
+        return compacted
+    discovered = {
+        tool_id for message in original for tool_id in message.recorded_discovery_ids
+    }
+    if not discovered:
+        return compacted
+    visible = {
+        tool_id
+        for message in compacted
+        if message.role == "tool"
+        for tool_id in message.recorded_discovery_ids
+    }
+    missing = sorted(discovered - visible)
+    notices = [
+        message
+        for message in compacted
+        if message.role == "assistant" and message.recorded_discovery_ids
+    ]
+    if not notices and not missing:
+        return compacted
+    if len(notices) == 1 and notices[0].recorded_discovery_ids == missing:
+        return compacted
+
+    retained = [message for message in compacted if message not in notices]
+    if missing:
+        # Put the notice where it cannot interrupt a paired tool batch or
+        # start the conversation with an assistant message before the user.
+        position = next(
+            (
+                index + 1
+                for index, message in enumerate(retained)
+                if message.role == "user"
+            ),
+            len(retained),
+        )
+        retained.insert(
+            position,
+            Message(
+                role="assistant",
+                content=(
+                    "Earlier tool definitions were removed during context compression. "
+                    "To recover one, pass its tool_id to search_extra_tools. "
+                    f"Previously discovered tool IDs: {json.dumps(missing, ensure_ascii=False)}"
+                ),
+                _discovered_tool_ids=missing,
+            ),
+        )
+    return retained
 
 
 def bind_checkpoint_messages(history: list[dict]) -> list[Message]:

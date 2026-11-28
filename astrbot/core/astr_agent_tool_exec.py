@@ -702,7 +702,20 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         run_context: ContextWrapper[AstrAgentContext],
         tools: list[str | FunctionTool] | None,
         mcp_policy: bool = False,
+        *,
+        for_discovery: bool = False,
     ) -> ToolSet | None:
+        """Collect the independent subagent's allowed tool registrations.
+
+        Args:
+            run_context: The calling agent and conversation.
+            tools: Selected tools, or None to include every available tool.
+            mcp_policy: Whether to apply dynamic subagent MCP configuration.
+            for_discovery: Keep same-name registrations from different MCP sources.
+
+        Returns:
+            The child tool set, or None if it has no tools.
+        """
         ctx = run_context.context.context
         event = run_context.context.event
         cfg = ctx.get_config(umo=event.unified_msg_origin)
@@ -720,17 +733,22 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             provider_settings.get("sandbox", {}).get("booter"),
             mode=mode,
         )
+        registered_tools = (
+            tool_mgr.get_full_tool_set(for_discovery=for_discovery)
+            if tools is None or mcp_policy
+            else ()
+        )
 
         # Keep persona semantics aligned with the main agent: tools=None means
         # "all tools", including runtime computer-use tools.
         if tools is None:
-            toolset = ToolSet()
+            toolset = ToolSet(for_discovery=for_discovery)
             handoff_names = {
                 tool.name
                 for tool in tool_mgr.func_list
                 if isinstance(tool, HandoffTool)
             }
-            for registered_tool in tool_mgr.get_full_tool_set():
+            for registered_tool in registered_tools:
                 if registered_tool.name in handoff_names:
                     continue
                 if registered_tool.active:
@@ -742,7 +760,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         else:
             if not tools and not mcp_policy:
                 return None
-            toolset = ToolSet()
+            toolset = ToolSet(for_discovery=for_discovery)
         for tool_name_or_obj in tools or []:
             if isinstance(tool_name_or_obj, str):
                 if not file_tool_allowed(tool_name_or_obj, mode):
@@ -768,7 +786,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         except Exception as e:
             logger.debug(f"[SubAgent] Failed to add shared context tool: {e}")
 
-        for registered_tool in tool_mgr.get_full_tool_set() if mcp_policy else []:
+        for registered_tool in registered_tools if mcp_policy else ():
             if (
                 isinstance(
                     getattr(registered_tool, "_wrapped", registered_tool), MCPTool
@@ -911,6 +929,9 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         # the preferred fallback for an unspecified subagent provider.
         main_runner = (run_context.context.extra or {}).get("main_agent_runner")
         main_provider = getattr(main_runner, "provider", None)
+        for_discovery = (
+            getattr(main_runner, "tool_schema_mode", None) == "tool_discovery"
+        )
         main_provider_id = (
             str(main_provider.provider_config.get("id") or "")
             if main_provider is not None
@@ -975,7 +996,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             }
             required_names = {
                 (t.name, getattr(t, "_wrapped", t).mcp_policy_name)
-                for t in tool_mgr.get_full_tool_set()
+                for t in tool_mgr.get_full_tool_set(for_discovery=for_discovery)
                 if isinstance(getattr(t, "_wrapped", t), MCPTool)
                 and t.active
                 and cls._matches_mcp_policy(
@@ -1074,6 +1095,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                         t.name
                         for t in (toolset.tools if toolset else [])
                         if mcp_policy
+                        and not for_discovery
                         and isinstance(getattr(t, "_wrapped", t), MCPTool)
                         and cls._matches_mcp_policy(
                             getattr(t, "_wrapped", t),
@@ -1100,13 +1122,12 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         else:
             # Build handoff toolset from registered tools plus runtime computer tools.
             toolset = cls._build_handoff_toolset(
-                run_context, tool.agent.tools, mcp_policy=mcp_policy
+                run_context,
+                tool.agent.tools,
+                mcp_policy=mcp_policy,
+                for_discovery=for_discovery,
             )
-            subagent_schema_mode = (
-                "tool_discovery"
-                if getattr(main_runner, "tool_schema_mode", None) == "tool_discovery"
-                else None
-            )
+            subagent_schema_mode = "tool_discovery" if for_discovery else None
             prompt_text = input_
             system_prompt = subagent_system_prompt
             fork_llm_params = {}
@@ -1227,7 +1248,10 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                 for t in toolset.tools
                 if isinstance(t, HandoffTool)
                 or (
+                    # Discovery authorizes MCP registrations by source. Other
+                    # modes only address tools by their exposed names.
                     mcp_policy
+                    and not for_discovery
                     and isinstance(getattr(t, "_wrapped", t), MCPTool)
                     and cls._matches_mcp_policy(
                         getattr(t, "_wrapped", t),
@@ -2304,8 +2328,10 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                 run_context, tool.agent.tools, mcp_policy=mcp_policy
             ), None
         schema_mode = getattr(main_runner, "tool_schema_mode", "full")
+        if schema_mode == "tool_discovery":
+            return main_runner.tool_discovery_raw_tool_set, schema_mode
         return main_runner.effective_raw_tool_set, (
-            schema_mode if schema_mode in ("skills_like", "tool_discovery") else None
+            schema_mode if schema_mode == "skills_like" else None
         )
 
     @classmethod

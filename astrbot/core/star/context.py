@@ -396,8 +396,7 @@ class Context:
         llm_resp = agent_runner.get_final_llm_resp()
         if not llm_resp:
             raise Exception("Agent did not produce a final LLM response")
-        if kwargs.get("runner_messages", None) is not None:
-            runner_messages = kwargs.get("runner_messages")
+        if (runner_messages := kwargs.get("runner_messages")) is not None:
             for msg in agent_runner.run_context.messages:
                 if msg.internal:
                     # Kernel control text is not a conversation turn.

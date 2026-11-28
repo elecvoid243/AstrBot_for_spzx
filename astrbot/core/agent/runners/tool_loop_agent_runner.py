@@ -766,7 +766,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self.tool_schema_mode = tool_schema_mode
         self._tool_schema_param_set = None
         self._skill_like_raw_tool_set = None
-        self._tool_discovery_raw_tool_set = None
+        self.tool_discovery_raw_tool_set = None
         self.tool_discovery_summary = ""
         self._plugin_tool_search: PluginToolSearch | None = None
         system_prompt = self.req.system_prompt
@@ -780,7 +780,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             # MODIFIE the req.func_tool to use light tool schemas
             self.req.func_tool = light_set
         elif tool_schema_mode == "tool_discovery" and self.req.func_tool:
-            self._tool_discovery_raw_tool_set = self.req.func_tool
+            self.tool_discovery_raw_tool_set = self.req.func_tool
             self._plugin_tool_search = PluginToolSearch(self.req)
             await self._plugin_tool_search.prepare(self.req.func_tool, self.run_context)
             self.tool_discovery_summary = self.req.system_prompt[len(system_prompt) :]
@@ -5569,10 +5569,12 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
 
     @property
     def effective_raw_tool_set(self) -> ToolSet | None:
-        """Return the full tool set before adapting it for the provider.
+        """Return the full-schema tool set, even in skills_like mode.
 
-        Forked subagents use the original tool registrations to build their own
-        discovery candidates or reapply the same skills-like mode.
+        In skills_like mode ``req.func_tool`` is swapped for a light schema set
+        without parameter definitions or handlers. Callers that need to inherit
+        this runner's executable tool set (e.g. subagent fork mode) should use
+        this property instead.
 
         Returns:
             The raw full-schema ToolSet, or None when not set.
@@ -5583,9 +5585,6 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             and raw_set is not None
         ):
             return raw_set
-        discovery_set = getattr(self, "_tool_discovery_raw_tool_set", None)
-        if discovery_set is not None:
-            return discovery_set
         req = getattr(self, "req", None)
         return req.func_tool if req else None
 

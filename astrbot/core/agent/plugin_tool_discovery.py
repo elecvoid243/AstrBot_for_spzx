@@ -57,6 +57,7 @@ class PluginToolSearch(FunctionTool):
             tools: Final tool set after request and plugin filters.
             context: Current agent and caller.
         """
+        from astrbot.core.star.context import resolve_tool_plugin_module_path
         from astrbot.core.star.star import star_map
 
         visible = ToolSet()
@@ -77,6 +78,8 @@ class PluginToolSearch(FunctionTool):
             module = registered.handler_module_path or getattr(
                 registered.handler, "__module__", None
             )
+            if module and module not in star_map:
+                module = resolve_tool_plugin_module_path(module)
             plugin = star_map.get(module) if module else None
             if not module or plugin is None or plugin.reserved:
                 visible.add_tool(tool)

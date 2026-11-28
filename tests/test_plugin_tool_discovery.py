@@ -12,6 +12,7 @@ from astrbot.core.astr_agent_tool_exec import FunctionToolExecutor
 from astrbot.core.provider.entities import LLMResponse, ProviderRequest
 from astrbot.core.provider.func_tool_manager import FunctionToolManager
 from astrbot.core.provider.provider import Provider
+from astrbot.core.star import context as star_context
 from astrbot.core.star.star import StarMetadata, star_map
 
 
@@ -66,6 +67,9 @@ def calendar_tools(monkeypatch):
         star_map,
         reserved_module,
         StarMetadata(name="test_builtin", module_path=reserved_module, reserved=True),
+    )
+    monkeypatch.setattr(
+        star_context, "star_registry", [star_map[module], star_map[reserved_module]]
     )
     schema = {
         "type": "object",
@@ -149,13 +153,16 @@ async def run_calendar_turn(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("legacy_registration", [False, True])
+@pytest.mark.parametrize("registration", ["current", "legacy", "legacy_submodule"])
 async def test_provider_discovers_and_executes_a_plugin_tool(
-    calendar_tools, legacy_registration
+    calendar_tools, registration
 ):
-    if legacy_registration:
+    if registration != "current":
         tool = calendar_tools.manager.get_func("calendar_availability")
-        tool.handler.__module__ = tool.handler_module_path
+        module = tool.handler_module_path
+        if registration == "legacy_submodule":
+            module = module.removesuffix(".main") + ".tools"
+        tool.handler.__module__ = module
         tool.handler_module_path = None
     provider = RecordingProvider(
         [

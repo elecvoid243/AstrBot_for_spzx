@@ -101,8 +101,15 @@ def _legacy_plugin_module_path(parts: list[str]) -> str:
     return ".".join(resolved_parts)
 
 
-def _resolve_tool_handler_module_path(tool: FunctionTool) -> str:
-    module_path = getattr(tool, "__module__", None)
+def resolve_tool_plugin_module_path(module_path: str | None) -> str:
+    """Resolve a tool or handler module to its plugin's registered module.
+
+    Args:
+        module_path: Module that defines the tool class or handler.
+
+    Returns:
+        The resolved plugin module, or the supplied module when it is independent.
+    """
     module_parts = _split_module_path(module_path)
     if not module_parts:
         return module_path if isinstance(module_path, str) else ""
@@ -779,7 +786,9 @@ class Context:
         module_path = ""
         for tool in tools:
             if not module_path:
-                tool.handler_module_path = _resolve_tool_handler_module_path(tool)
+                tool.handler_module_path = resolve_tool_plugin_module_path(
+                    getattr(tool, "__module__", None)
+                )
                 module_path = tool.handler_module_path
             else:
                 tool.handler_module_path = module_path

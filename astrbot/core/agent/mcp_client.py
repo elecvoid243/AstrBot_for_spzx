@@ -475,6 +475,8 @@ class MCPClient:
         self.exit_stack: AsyncExitStack | None = None
 
         self.name: str | None = None
+        self.description = ""
+        self._astrbot_mcp_source = "runtime"
         self.active: bool = True
         self.tools: list[mcp.Tool] = []
         self.server_errlogs: list[str] = []
@@ -593,6 +595,7 @@ class MCPClient:
         # exit_stack is always set by _run_connection before _do_connect is called.
         assert self.exit_stack is not None
         cfg = _prepare_config(mcp_server_config.copy())
+        configured_description = cfg.pop("description", None)
 
         def logging_callback(
             msg: str | mcp.types.LoggingMessageNotificationParams,
@@ -720,7 +723,16 @@ class MCPClient:
             self.session = await self.exit_stack.enter_async_context(
                 mcp.ClientSession(*stdio_transport),
             )
-        await self.session.initialize()
+        initialized = await self.session.initialize()
+        server_description = getattr(initialized.serverInfo, "description", None)
+        self.description = next(
+            (
+                text.strip()
+                for text in (configured_description, server_description)
+                if isinstance(text, str) and text.strip()
+            ),
+            "",
+        )
 
     async def list_tools_and_save(self) -> mcp.ListToolsResult:
         """List all tools from the server and save them to self.tools"""

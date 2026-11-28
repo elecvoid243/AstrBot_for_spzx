@@ -456,7 +456,7 @@
             "max_steps": { "description": "工具调用轮数上限" },
             "tool_schema_mode": {
               "description": "工具调用模式",
-              "hint": "Skills-like 分两阶段提供名称、描述和参数。Full 一次提供完整定义。工具发现直接提供内置工具，插件工具可按需搜索。",
+              "hint": "Skills-like 分两阶段提供名称、描述和参数。Full 一次提供完整定义。工具发现直接提供内置工具，可按需搜索当前请求允许使用的插件和 MCP 工具。",
               "labels": ["Skills-like（两阶段）", "Full（完整参数）", "工具发现"]
             },
             "tool_call_timeout": {

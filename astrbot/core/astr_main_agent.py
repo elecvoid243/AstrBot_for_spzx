@@ -689,8 +689,18 @@ async def _ensure_persona_and_skills(
     cfg: dict,
     plugin_context: Context,
     event: AstrMessageEvent,
+    *,
+    tool_schema_mode: str = "full",
 ) -> None:
-    """Ensure persona and skills are applied to the request's system prompt or user prompt."""
+    """Apply persona instructions, skills and their allowed tools.
+
+    Args:
+        req: The request being assembled.
+        cfg: Provider settings for this request.
+        plugin_context: Plugin and configuration services.
+        event: The current conversation event.
+        tool_schema_mode: The tool schema mode selected for this request.
+    """
     if req.system_prompt is None:
         req.system_prompt = ""
 
@@ -836,14 +846,17 @@ async def _ensure_persona_and_skills(
     tmgr = plugin_context.get_llm_tool_manager()
 
     # inject toolset in the persona
+    for_discovery = tool_schema_mode == "tool_discovery"
     persona_tool_names = persona.get("tools") if persona else None
     if persona_tool_names is None:
-        persona_toolset = tmgr.get_full_tool_set()
-        for tool in list(persona_toolset):
-            if not tool.active:
-                persona_toolset.remove_tool(tool.name)
+        persona_toolset = (
+            tmgr.get_full_tool_set(for_discovery=True)
+            if for_discovery
+            else tmgr.get_full_tool_set()
+        )
+        persona_toolset.tools = [tool for tool in persona_toolset if tool.active]
     else:
-        persona_toolset = ToolSet()
+        persona_toolset = ToolSet(for_discovery=for_discovery)
         if persona_tool_names:
             for tool_name in persona_tool_names:
                 tool = tmgr.get_func(tool_name)
@@ -953,7 +966,8 @@ async def _ensure_persona_and_skills(
     if node_tools is not None and req.func_tool is not None:
         allowed = set(node_tools)
         req.func_tool = ToolSet(
-            tools=[tool for tool in list(req.func_tool) if tool.name in allowed]
+            tools=[tool for tool in req.func_tool if tool.name in allowed],
+            for_discovery=for_discovery,
         )
 
     try:
@@ -1324,7 +1338,9 @@ async def _decorate_llm_request(
     )
     img_cap_prov_id: str = cfg.get("default_image_caption_provider_id") or ""
 
-    await _ensure_persona_and_skills(req, cfg, plugin_context, event)
+    await _ensure_persona_and_skills(
+        req, cfg, plugin_context, event, tool_schema_mode=config.tool_schema_mode
+    )
 
     captioned_refs = set()
     if req.conversation:
@@ -1347,32 +1363,26 @@ async def _decorate_llm_request(
 
 
 def _plugin_tool_fix(event: AstrMessageEvent, req: ProviderRequest) -> None:
-    """根据事件中的插件设置，过滤请求中的工具列表。
+    """Apply the event's plugin allowlist while retaining MCP registrations.
 
-    注意：没有 handler_module_path 的工具（如 MCP 工具）会被保留，
-    因为它们不属于任何插件，不应被插件过滤逻辑影响。
+    Args:
+        event: The event carrying the plugin selection.
+        req: The request whose tools are filtered.
     """
     if event.plugins_name is not None and req.func_tool:
-        new_tool_set = ToolSet()
+        allowed = []
         for tool in req.func_tool.tools:
-            if isinstance(tool, MCPTool):
-                # 保留 MCP 工具
-                new_tool_set.add_tool(tool)
-                continue
-            mp = tool.handler_module_path
-            if not mp:
-                # 没有 plugin 归属信息的工具（如 subagent transfer_to_*）
-                # 不应受到会话插件过滤影响。
-                new_tool_set.add_tool(tool)
-                continue
-            plugin = star_map.get(mp)
-            if not plugin:
-                # 无法解析插件归属时，保守保留工具，避免误过滤。
-                new_tool_set.add_tool(tool)
-                continue
-            if plugin.name in event.plugins_name or plugin.reserved:
-                new_tool_set.add_tool(tool)
-        req.func_tool = new_tool_set
+            module = getattr(tool, "handler_module_path", None)
+            plugin = (
+                star_map.get(module)
+                if module and not isinstance(tool, MCPTool)
+                else None
+            )
+            if plugin is None or plugin.name in event.plugins_name or plugin.reserved:
+                allowed.append(tool)
+        filtered = copy.copy(req.func_tool)
+        filtered.tools = allowed
+        req.func_tool = filtered
 
 
 async def _handle_webchat(
@@ -2188,6 +2198,13 @@ async def build_main_agent(
     if req is None:
         return None
 
+    for_discovery = config.tool_schema_mode == "tool_discovery"
+    if for_discovery and req.func_tool is not None:
+        # A caller can reuse its tool set across requests with different modes.
+        req.func_tool = copy.copy(req.func_tool)
+        req.func_tool.tools = list(req.func_tool)
+        req.func_tool.for_discovery = True
+
     # Agent collab: per-turn collaborative framing (roster/topic/roles) is
     # injected as a temp extra — visible to the provider this turn only,
     # never persisted into the session history.
@@ -2455,7 +2472,8 @@ async def build_main_agent(
     allowed_tools = getattr(execution, "tools", None)
     if allowed_tools is not None and req.func_tool:
         req.func_tool = ToolSet(
-            tools=[tool for tool in req.func_tool.tools if tool.name in allowed_tools]
+            tools=[tool for tool in req.func_tool if tool.name in allowed_tools],
+            for_discovery=for_discovery,
         )
     if getattr(execution, "request_human", None) and req.func_tool:
         from astrbot.builtin_stars.ask_user_choice.ask_user_choice_tool import (

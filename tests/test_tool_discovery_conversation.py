@@ -17,6 +17,7 @@ from astrbot.core.provider.entities import ProviderRequest
 from astrbot.core.provider.sources.openai_source import ProviderOpenAIOfficial
 from astrbot.dashboard.services.conversation_service import ConversationService
 from tests.test_plugin_tool_discovery import RecordingProvider
+from tests.test_plugin_tool_discovery import add_mcp_source as add_mcp_source
 from tests.test_plugin_tool_discovery import calendar_tools as calendar_tools
 
 
@@ -67,6 +68,52 @@ async def test_followup_can_reuse_a_tool_from_saved_conversation_history(
 
     assert calendar_tools.calls == [18, 19]
     assert "Free on day 19." in json.dumps(followup.requests[-1][1])
+
+
+@pytest.mark.asyncio
+async def test_same_named_mcp_tools_keep_their_source_after_reload(
+    calendar_tools, add_mcp_source, temp_db
+):
+    rooms = add_mcp_source("rooms", [("rooms.lookup", "Check shared availability.")])
+    offices = add_mcp_source(
+        "offices", [("rooms.lookup", "Check private availability.")]
+    )
+    first = RecordingProvider([("search_extra_tools", {"query": "availability"}), None])
+    runner = await run_turn(calendar_tools, first, [], "Find available offices")
+    definitions = json.loads(first.requests[-1][1][-1]["content"])["tools"]
+    office = next(
+        item
+        for item in definitions
+        if item["description"] == "Check private availability."
+    )
+
+    manager = ConversationManager(temp_db)
+    origin = calendar_tools.run_context.context.event.unified_msg_origin
+    cid = await manager.new_conversation(origin)
+    await manager.update_conversation(
+        origin,
+        cid,
+        history=dump_messages_with_checkpoints(runner.run_context.messages[1:]),
+    )
+    saved = await ConversationManager(temp_db).get_conversation(origin, cid)
+    followup = RecordingProvider(
+        [
+            ("search_extra_tools", {"tool_id": office["tool_id"]}),
+            (
+                "call_extra_tool",
+                {"tool_id": office["tool_id"], "arguments": {"day": 19}},
+            ),
+            None,
+        ]
+    )
+    await run_turn(
+        calendar_tools, followup, json.loads(saved.history), "Check the private office"
+    )
+    restored = json.loads(followup.requests[1][1][-1]["content"])["tools"]
+    assert restored == [office]
+    offices.assert_awaited_once()
+    assert offices.call_args.kwargs["tool_name"] == "rooms.lookup"
+    rooms.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -278,7 +325,9 @@ async def run_turn(calendar, provider, history, prompt, *, mode="tool_discovery"
             prompt=prompt,
             system_prompt="You help with calendars.",
             contexts=history,
-            func_tool=calendar.manager.get_full_tool_set(),
+            func_tool=calendar.manager.get_full_tool_set(
+                for_discovery=mode == "tool_discovery"
+            ),
         ),
         run_context=ContextWrapper(context=calendar.run_context.context),
         tool_executor=FunctionToolExecutor(),

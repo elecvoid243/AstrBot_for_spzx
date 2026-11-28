@@ -7,7 +7,7 @@ import pytest
 from astrbot.core.agent.hooks import BaseAgentRunHooks
 from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
-from astrbot.core.agent.tool import FunctionTool
+from astrbot.core.agent.tool import FunctionTool, ToolSet
 from astrbot.core.astr_agent_tool_exec import FunctionToolExecutor
 from astrbot.core.provider.entities import LLMResponse, ProviderRequest
 from astrbot.core.provider.func_tool_manager import FunctionToolManager
@@ -120,8 +120,14 @@ def calendar_tools(monkeypatch):
     )
 
 
-async def run_calendar_turn(calendar, provider, mode="tool_discovery"):
-    tools = calendar.manager.get_full_tool_set()
+async def run_calendar_turn(
+    calendar, provider, mode="tool_discovery", *, explicit_tools=False
+):
+    tools = (
+        ToolSet([calendar.manager.get_func("calendar_availability")])
+        if explicit_tools
+        else calendar.manager.get_full_tool_set()
+    )
     tools.add_tool(
         FunctionTool(
             name="core_tool",
@@ -143,7 +149,14 @@ async def run_calendar_turn(calendar, provider, mode="tool_discovery"):
 
 
 @pytest.mark.asyncio
-async def test_provider_discovers_and_executes_a_plugin_tool(calendar_tools):
+@pytest.mark.parametrize("legacy_registration", [False, True])
+async def test_provider_discovers_and_executes_a_plugin_tool(
+    calendar_tools, legacy_registration
+):
+    if legacy_registration:
+        tool = calendar_tools.manager.get_func("calendar_availability")
+        tool.handler.__module__ = tool.handler_module_path
+        tool.handler_module_path = None
     provider = RecordingProvider(
         [
             ("search_extra_tools", {"query": "空闲时间 availability"}),
@@ -204,7 +217,10 @@ async def test_provider_discovers_and_executes_a_plugin_tool(calendar_tools):
         ("direct", "not found"),
         ("invalid", "Invalid plugin tool arguments"),
         ("revoked", "Permission denied"),
+        ("revoked_explicit", "Permission denied"),
         ("disabled", "Permission denied"),
+        ("unregistered", "Permission denied"),
+        ("profile_revocation", "Permission denied"),
     ],
 )
 async def test_provider_cannot_execute_unavailable_or_invalid_plugin_calls(
@@ -220,10 +236,14 @@ async def test_provider_cannot_execute_unavailable_or_invalid_plugin_calls(
     )
 
     async def request_call():
-        if failure == "revoked":
+        if failure in {"revoked", "revoked_explicit"}:
             policy["calendar_availability"] = "admin"
         elif failure == "disabled":
             calendar_tools.manager.get_func("calendar_availability").active = False
+        elif failure == "unregistered":
+            calendar_tools.manager.remove_func("calendar_availability")
+        elif failure == "profile_revocation":
+            calendar_tools.profile["plugin_set"] = []
         if failure == "direct":
             return "calendar_availability", {"day": 18}
         return "call_extra_tool", {
@@ -236,7 +256,9 @@ async def test_provider_cannot_execute_unavailable_or_invalid_plugin_calls(
         responses.append(("search_extra_tools", {"query": "availability"}))
     provider = RecordingProvider([*responses, request_call, None])
 
-    await run_calendar_turn(calendar_tools, provider)
+    await run_calendar_turn(
+        calendar_tools, provider, explicit_tools=failure == "revoked_explicit"
+    )
 
     assert expected in json.dumps(provider.requests[-1][1])
     assert calendar_tools.calls == []

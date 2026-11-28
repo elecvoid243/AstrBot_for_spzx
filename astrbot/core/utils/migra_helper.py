@@ -288,10 +288,21 @@ def _migrate_agent_runner_config(
             provider_settings.pop(key, None)
         changed = True
 
+    agent_runner = config["agent_runner"]
+    runner_config = agent_runner.get("config")
+    if agent_runner.get("runner_type") == "local" and isinstance(runner_config, dict):
+        misc_config = runner_config.setdefault("misc", {})
+        if (
+            isinstance(misc_config, dict)
+            and misc_config.get("tool_schema_mode") is None
+        ):
+            misc_config["tool_schema_mode"] = default_local_agent_runner["config"][
+                "misc"
+            ]["tool_schema_mode"]
+            changed = True
+
     if not isinstance(config_version, int) or config_version < 4:
         # Apply the step-limit upgrade once so later user edits remain authoritative.
-        agent_runner = config["agent_runner"]
-        runner_config = agent_runner.get("config")
         if agent_runner.get("runner_type") == "local" and isinstance(
             runner_config, dict
         ):

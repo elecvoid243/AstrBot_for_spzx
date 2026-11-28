@@ -45,7 +45,9 @@ class PluginToolSearch(FunctionTool):
             },
         )
         self.request = request
-        self.candidates: dict[str, tuple[FunctionTool, StarMetadata]] = {}
+        self.candidates: dict[
+            str, tuple[_PermissionGuardedTool, str, StarMetadata]
+        ] = {}
         self.discovered: set[str] = set()
 
     async def prepare(self, tools: ToolSet, context: ContextWrapper) -> None:
@@ -59,17 +61,36 @@ class PluginToolSearch(FunctionTool):
 
         visible = ToolSet()
         sources: dict[str, list[tuple[FunctionTool, StarMetadata]]] = defaultdict(list)
+        agent_context = getattr(context.context, "context", None)
         for tool in sorted(tools, key=lambda item: item.name):
             if not tool.active:
                 continue
-            module = tool.handler_module_path
+            registered = (
+                tool.get_current_registration()
+                if isinstance(tool, _PermissionGuardedTool)
+                else tool
+            )
+            if registered is None:
+                continue
+            # Legacy tools registered during plugin initialization may only
+            # carry their module on the handler.
+            module = registered.handler_module_path or getattr(
+                registered.handler, "__module__", None
+            )
             plugin = star_map.get(module) if module else None
-            if plugin is None or plugin.reserved:
+            if not module or plugin is None or plugin.reserved:
                 visible.add_tool(tool)
                 continue
-            self.candidates[tool.name] = (tool, plugin)
-            if await self.is_available(tool, plugin, context):
-                sources[plugin.name or module or ""].append((tool, plugin))
+            if not isinstance(tool, _PermissionGuardedTool):
+                # Explicit persona selections supply the unwrapped registration.
+                if agent_context is None:
+                    continue
+                tool = _PermissionGuardedTool(
+                    tool, agent_context.get_llm_tool_manager()
+                )
+            self.candidates[tool.name] = (tool, module, plugin)
+            if await self.is_available(tool.name, context):
+                sources[plugin.name or module].append((tool, plugin))
 
         visible.add_tool(self)
         visible.add_tool(
@@ -111,14 +132,11 @@ class PluginToolSearch(FunctionTool):
                 + "\n".join(summaries)
             )
 
-    async def is_available(
-        self, tool: FunctionTool, plugin: StarMetadata, context: ContextWrapper
-    ) -> bool:
+    async def is_available(self, tool_id: str, context: ContextWrapper) -> bool:
         """Check live plugin, registration and caller permissions.
 
         Args:
-            tool: Candidate present in the request's original tool set.
-            plugin: Plugin that registered the candidate.
+            tool_id: Candidate identifier from the request's original tool set.
             context: Current agent and caller.
 
         Returns:
@@ -126,15 +144,14 @@ class PluginToolSearch(FunctionTool):
         """
         from astrbot.core.star.star import star_map
 
-        module = tool.handler_module_path
+        tool, module, plugin = self.candidates[tool_id]
         agent = context.context
         event = getattr(agent, "event", None)
         agent_context = getattr(agent, "context", None)
         if (
-            not module
-            or star_map.get(module) is not plugin
+            star_map.get(module) is not plugin
             or not plugin.activated
-            or not tool.active
+            or tool.get_current_registration() is None
             or tool.name in (self.request.denied_tools or ())
             or tool.name
             in ((getattr(agent, "extra", None) or {}).get("denied_tools") or ())
@@ -153,11 +170,6 @@ class PluginToolSearch(FunctionTool):
             plugins = profile.get("plugin_set", ["*"])
             if plugins != ["*"] and plugin.name not in plugins:
                 return False
-        if isinstance(tool, _PermissionGuardedTool) and (
-            not tool._wrapped.active
-            or tool._mgr.get_func(tool.name) is not tool._wrapped
-        ):
-            return False
         return await tool.check_permission(context) is None
 
     async def call(self, context: ContextWrapper, **kwargs) -> str:
@@ -174,22 +186,23 @@ class PluginToolSearch(FunctionTool):
 
         from astrbot.core.knowledge_base.retrieval.tokenizer import tokenize_text
 
+        no_match = "No matching plugin tools. Try different keywords."
         query = kwargs.get("query")
         if not isinstance(query, str) or not query.strip():
             return "error: Provide a non-empty string query to search for plugin tools."
         query_tokens = tokenize_text(query.lower().replace("_", " "), set())
         if not query_tokens:
-            return "No matching plugin tools. Try different keywords."
+            return no_match
 
         tools = []
         documents = []
-        for tool, plugin in self.candidates.values():
-            if await self.is_available(tool, plugin, context):
+        for tool_id, (tool, _, plugin) in self.candidates.items():
+            if await self.is_available(tool_id, context):
                 tools.append(tool)
                 text = f"{tool.name} {tool.description} {plugin.short_desc or plugin.desc or ''}"
                 documents.append(tokenize_text(text.lower().replace("_", " "), set()))
         if not documents or not any(documents):
-            return "No matching plugin tools. Try different keywords."
+            return no_match
 
         scores = BM25Okapi(documents).get_scores(query_tokens)
         # A zero BM25 score can still represent a match in a small corpus.
@@ -201,7 +214,7 @@ class PluginToolSearch(FunctionTool):
         ]
         matches.sort(key=lambda index: (-scores[index], tools[index].name))
         if not matches:
-            return "No matching plugin tools. Try different keywords."
+            return no_match
 
         definitions = []
         for index in matches[:8]:
@@ -245,8 +258,8 @@ class PluginToolSearch(FunctionTool):
                 "error: Tool has not been discovered. Search for it first.",
             )
 
-        tool, plugin = self.candidates[tool_id]
-        if not await self.is_available(tool, plugin, context):
+        tool, _, _ = self.candidates[tool_id]
+        if not await self.is_available(tool_id, context):
             return (
                 None,
                 None,

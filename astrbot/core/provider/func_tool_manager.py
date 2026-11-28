@@ -278,6 +278,16 @@ class _PermissionGuardedTool(FunctionTool):
 
                 self.recovery.query = authorized_query
 
+    def get_current_registration(self) -> FunctionTool | None:
+        """Return the active tool represented by this wrapper.
+
+        Returns:
+            The original tool if it still holds the registration.
+        """
+        if self._wrapped.active and self._mgr.get_func(self.name) is self._wrapped:
+            return self._wrapped
+        return None
+
     async def check_permission(self, context: ContextWrapper) -> str | None:
         """Apply the installed tool's permission policy before its handler runs.
 

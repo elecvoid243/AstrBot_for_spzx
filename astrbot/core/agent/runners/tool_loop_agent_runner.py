@@ -4269,11 +4269,11 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             if isinstance(content, str):
                 if is_native_search and native_tool_definitions:
                     notice = self._merge_follow_up_notice("").strip()
-                    visible_content = (
-                        [TextPart(text=content), TextPart(text=notice)]
-                        if notice
-                        else content
-                    )
+                    # Keep the fallback result separate from any notices added
+                    # now or after the tool batch finishes.
+                    visible_content = [TextPart(text=content)]
+                    if notice:
+                        visible_content.append(TextPart(text=notice))
                 else:
                     visible_content = self._merge_follow_up_notice(content)
             else:

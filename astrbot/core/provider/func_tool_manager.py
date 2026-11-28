@@ -235,6 +235,8 @@ class _PermissionGuardedTool(FunctionTool):
         self,
         tool: FunctionTool,
         manager: FunctionToolManager,
+        *,
+        source_available: Callable[[ContextWrapper], Awaitable[bool]] | None = None,
     ) -> None:
         # Do NOT pass handler to the parent — keep self.handler = None
         # so the tool executor always routes through our call().
@@ -247,6 +249,7 @@ class _PermissionGuardedTool(FunctionTool):
         )
         self._wrapped = tool
         self._mgr = manager
+        self._source_available = source_available
         # Mirror mutable state from the underlying tool
         self.active = getattr(tool, "active", True)
         self.handler_module_path = getattr(tool, "handler_module_path", None)
@@ -278,6 +281,22 @@ class _PermissionGuardedTool(FunctionTool):
 
                 self.recovery.query = authorized_query
 
+    def with_source_permission(
+        self, source_available: Callable[[ContextWrapper], Awaitable[bool]]
+    ) -> _PermissionGuardedTool:
+        """Bind authorization for one discovered source to a new invocation guard.
+
+        Args:
+            source_available: Check for the source, registration and caller permission
+                using the invocation's current context.
+
+        Returns:
+            A guarded copy that checks current availability before calling the tool.
+        """
+        return _PermissionGuardedTool(
+            self._wrapped, self._mgr, source_available=source_available
+        )
+
     def get_current_registration(self) -> FunctionTool | None:
         """Return the active tool represented by this wrapper.
 
@@ -299,6 +318,10 @@ class _PermissionGuardedTool(FunctionTool):
         Returns:
             The denial message if the caller lacks permission.
         """
+        if self._source_available is not None:
+            if await self._source_available(context):
+                return None
+            return "error: Permission denied. The extra tool is no longer available."
         return await self._mgr._check_tool_permission(self.name, context)
 
     async def call(self, context: Any, **kwargs: Any) -> Any:

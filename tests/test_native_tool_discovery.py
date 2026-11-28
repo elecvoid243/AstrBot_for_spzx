@@ -10,6 +10,7 @@ from astrbot.core.provider.sources.anthropic_source import ProviderAnthropic
 from astrbot.core.provider.sources.openai_responses_source import (
     ProviderOpenAIResponses,
 )
+from astrbot.core.tools import fs_access
 from tests.test_anthropic_source import sdk_httpx
 from tests.test_plugin_tool_discovery import add_mcp_source as add_mcp_source
 from tests.test_plugin_tool_discovery import calendar_tools as calendar_tools
@@ -375,17 +376,34 @@ def event_stream(events, response_type=httpx.Response):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "violation", ["undiscovered", "invalid", "revoked", "revoked_at_hook"]
+    "violation",
+    ["undiscovered", "invalid", "revoked", "revoked_at_hook", "revoked_in_executor"],
 )
 async def test_responses_named_calls_require_discovery_permission_and_valid_arguments(
-    calendar_tools, responses_server, violation
+    calendar_tools, responses_server, monkeypatch, violation
 ):
+    pending_business_call = False
+    revoked_in_executor = False
+    load_mode = fs_access.load_mode_for_umo
+
+    async def load_then_revoke(umo):
+        nonlocal revoked_in_executor
+        mode = await load_mode(umo)
+        if pending_business_call and violation == "revoked_in_executor":
+            calendar_tools.profile["plugin_set"] = []
+            revoked_in_executor = True
+        return mode
+
+    monkeypatch.setattr(fs_access, "load_mode_for_umo", load_then_revoke)
+
     class RevokingHooks(BaseAgentRunHooks):
         async def on_tool_start(self, run_context, tool, tool_args):
             if tool.name == CALENDAR_NAME and violation == "revoked_at_hook":
                 calendar_tools.profile["plugin_set"] = []
 
     def named_call(_body):
+        nonlocal pending_business_call
+        pending_business_call = True
         if violation == "revoked":
             calendar_tools.profile["plugin_set"] = []
         return {
@@ -422,6 +440,8 @@ async def test_responses_named_calls_require_discovery_permission_and_valid_argu
     finally:
         await provider.terminate()
 
+    if violation == "revoked_in_executor":
+        assert revoked_in_executor
     assert calendar_tools.calls == []
     rejection = requests[-1]["input"][-1]
     assert rejection["call_id"] == "call_rejected"
@@ -431,6 +451,7 @@ async def test_responses_named_calls_require_discovery_permission_and_valid_argu
         "invalid": "Invalid extra tool arguments",
         "revoked": "Permission denied",
         "revoked_at_hook": "Permission denied",
+        "revoked_in_executor": "Permission denied",
     }[violation] in rejection["output"]
 
 
@@ -498,11 +519,14 @@ async def test_responses_falls_back_to_fixed_search_and_call_functions(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("remove_other_source", [False, True])
+@pytest.mark.parametrize("sources", ["stable", "removed", "added"])
 async def test_responses_routes_same_named_tools_by_the_id_returned_from_search(
-    calendar_tools, add_mcp_source, responses_server, remove_other_source
+    calendar_tools, add_mcp_source, responses_server, sources
 ):
-    rooms = add_mcp_source("rooms", [("rooms.lookup", "Check shared availability.")])
+    if sources != "added":
+        rooms = add_mcp_source(
+            "rooms", [("rooms.lookup", "Check shared availability.")]
+        )
     offices = add_mcp_source(
         "offices", [("rooms.lookup", "Check private availability.")]
     )
@@ -513,9 +537,13 @@ async def test_responses_routes_same_named_tools_by_the_id_returned_from_search(
         found = {
             tool["description"].splitlines()[0]: tool for tool in first_result["tools"]
         }
-        shared_name = found["Check shared availability."]["name"]
         office.update(found["Check private availability."])
-        assert shared_name != office["name"]
+        if sources != "added":
+            assert found["Check shared availability."]["name"] != office["name"]
+        current_result = next(
+            item for item in _body["input"] if item["type"] == "tool_search_output"
+        )
+        assert office in current_result["tools"]
         _, tool_id = office["description"].split("\nTool ID: ")
         return {
             "type": "tool_search_call",
@@ -558,7 +586,11 @@ async def test_responses_routes_same_named_tools_by_the_id_returned_from_search(
     try:
         first = await run_turn(calendar_tools, provider, [], "Find available offices")
         history = dump_messages_with_checkpoints(first.run_context.messages[1:])
-        if remove_other_source:
+        if sources == "added":
+            rooms = add_mcp_source(
+                "rooms", [("rooms.lookup", "Check shared availability.")]
+            )
+        elif sources == "removed":
             tool_list = calendar_tools.manager.func_list
             tool_list[:] = [
                 tool
@@ -855,3 +887,30 @@ async def test_responses_fork_inherits_discovery_but_rechecks_named_call_permiss
     else:
         assert result["output"] == "Free on day 17."
         assert calendar.calls == [17]
+
+
+@pytest.mark.asyncio
+async def test_responses_keeps_budget_notice_appended_after_native_search(
+    calendar_tools, responses_server
+):
+    search_calls = [
+        {
+            "type": "tool_search_call",
+            "execution": "client",
+            "status": "completed",
+            "call_id": f"call_search_{step}",
+            "arguments": {"query": f"availability {step}"},
+        }
+        for step in range(1, 14)
+    ]
+    provider, requests = responses_server(iter([*search_calls, None]))
+    try:
+        await run_turn(calendar_tools, provider, [], "Check availability", max_steps=16)
+    finally:
+        await provider.terminate()
+
+    final_input = requests[13]["input"]
+    assert final_input[-2]["type"] == "tool_search_output"
+    assert final_input[-2]["call_id"] == "call_search_13"
+    assert final_input[-1]["role"] == "user"
+    assert "Agent step budget 80%" in final_input[-1]["content"]

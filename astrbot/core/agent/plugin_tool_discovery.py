@@ -6,6 +6,7 @@ import json
 import re
 from collections import Counter
 from dataclasses import dataclass
+from functools import partial
 from hashlib import sha256
 from typing import TYPE_CHECKING
 from urllib.parse import quote
@@ -166,9 +167,8 @@ class PluginToolSearch(FunctionTool):
         # when it is unambiguous and qualify collisions using the opaque tool ID.
         direct_names = set(visible.names())
         name_counts = Counter(candidate_names.values())
-        taken_names = direct_names | set(name_counts)
-        # Retain a published collision alias when a sibling is removed from
-        # the inventory. A historical name must still belong to this tool ID.
+        # Retain published names before assigning names to new candidates, even
+        # if changes to the inventory would otherwise introduce a collision.
         historical_names = {
             definition["tool_id"]: definition["name"]
             for message in self.request.contexts
@@ -176,13 +176,19 @@ class PluginToolSearch(FunctionTool):
             for definition in message.get(NATIVE_TOOL_DEFINITIONS_KEY, ())
             if definition["tool_id"] in self.candidates
         }
+        assigned_names = set(direct_names)
+        native_names: dict[str, str] = {}
+        for tool_id, name in sorted(historical_names.items()):
+            if name not in assigned_names:
+                native_names[tool_id] = name
+                assigned_names.add(name)
+
+        taken_names = assigned_names | set(name_counts)
         for tool_id in sorted(self.candidates):
+            if tool_id in native_names:
+                continue
             name = candidate_names[tool_id]
-            historical_name = historical_names.get(tool_id)
-            if historical_name and historical_name not in taken_names:
-                name = historical_name
-                taken_names.add(name)
-            elif name in direct_names or name_counts[name] > 1:
+            if name in assigned_names or name_counts[name] > 1:
                 digest = sha256(tool_id.encode()).hexdigest()
                 stem = name[:39]
                 name = f"{stem}_{digest[:20]}"
@@ -191,7 +197,10 @@ class PluginToolSearch(FunctionTool):
                     name = f"{stem}_{digest[:20]}_{suffix}"
                     suffix += 1
                 taken_names.add(name)
-            self.native_tools[name] = tool_id
+            native_names[tool_id] = name
+        self.native_tools = {
+            native_names[tool_id]: tool_id for tool_id in sorted(native_names)
+        }
 
         if self.candidates:
             sources: dict[str, list[_Candidate]] = {}
@@ -240,6 +249,9 @@ class PluginToolSearch(FunctionTool):
         if candidate is None:
             return False
         tool, plugin = candidate.tool, candidate.plugin
+        # Check source state after the asynchronous caller permission lookup.
+        if await tool.check_permission(context) is not None:
+            return False
         agent = context.context
         event = getattr(agent, "event", None)
         agent_context = getattr(agent, "context", None)
@@ -287,7 +299,7 @@ class PluginToolSearch(FunctionTool):
                     )
                 ):
                     return False
-        return await tool.check_permission(context) is None
+        return True
 
     async def call(self, context: ContextWrapper, **kwargs) -> str | CallToolResult:
         """Search by keywords or retrieve a previously discovered definition.
@@ -435,4 +447,5 @@ class PluginToolSearch(FunctionTool):
             )
         if error is not None:
             return None, None, f"error: Invalid extra tool arguments: {error.message}"
-        return tool, arguments, None
+        guarded_tool = tool.with_source_permission(partial(self.is_available, tool_id))
+        return guarded_tool, arguments, None

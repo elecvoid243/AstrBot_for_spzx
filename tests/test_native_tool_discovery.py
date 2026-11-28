@@ -3,7 +3,9 @@ import json
 import httpx
 import pytest
 
+from astrbot.core.agent.hooks import BaseAgentRunHooks
 from astrbot.core.agent.message import dump_messages_with_checkpoints
+from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
 from astrbot.core.provider.sources.anthropic_source import ProviderAnthropic
 from astrbot.core.provider.sources.openai_responses_source import (
     ProviderOpenAIResponses,
@@ -18,7 +20,13 @@ CALENDAR_NAME = "calendar_availability"
 
 @pytest.fixture
 def responses_server(monkeypatch):
-    def configure(replies, *, model="gpt-5.4", api_base="https://api.openai.com/v1"):
+    def configure(
+        replies,
+        *,
+        model="gpt-5.4",
+        api_base="https://api.openai.com/v1",
+        body_model=None,
+    ):
         requests = []
 
         def respond(request):
@@ -76,6 +84,7 @@ def responses_server(monkeypatch):
                 "key": ["offline-key"],
                 "api_base": api_base,
                 "modalities": ["text", "tool_use"],
+                "custom_extra_body": {"model": body_model} if body_model else {},
             },
             {},
         )
@@ -354,10 +363,17 @@ def event_stream(events, response_type=httpx.Response):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("violation", ["undiscovered", "invalid", "revoked"])
+@pytest.mark.parametrize(
+    "violation", ["undiscovered", "invalid", "revoked", "revoked_at_hook"]
+)
 async def test_responses_named_calls_require_discovery_permission_and_valid_arguments(
     calendar_tools, responses_server, violation
 ):
+    class RevokingHooks(BaseAgentRunHooks):
+        async def on_tool_start(self, run_context, tool, tool_args):
+            if tool.name == CALENDAR_NAME and violation == "revoked_at_hook":
+                calendar_tools.profile["plugin_set"] = []
+
     def named_call(_body):
         if violation == "revoked":
             calendar_tools.profile["plugin_set"] = []
@@ -385,7 +401,13 @@ async def test_responses_named_calls_require_discovery_permission_and_valid_argu
     )
     provider, requests = responses_server(iter(replies))
     try:
-        await run_turn(calendar_tools, provider, [], "Check availability")
+        await run_turn(
+            calendar_tools,
+            provider,
+            [],
+            "Check availability",
+            agent_hooks=RevokingHooks(),
+        )
     finally:
         await provider.terminate()
 
@@ -397,21 +419,23 @@ async def test_responses_named_calls_require_discovery_permission_and_valid_argu
         "undiscovered": "has not been discovered",
         "invalid": "Invalid extra tool arguments",
         "revoked": "Permission denied",
+        "revoked_at_hook": "Permission denied",
     }[violation] in rejection["output"]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("model", "api_base", "override"),
+    ("model", "api_base", "override", "body_model"),
     [
-        ("gpt-5.4-nano", "https://api.openai.com/v1", None),
-        ("gpt-5.5-pro", "https://api.openai.com/v1", None),
-        ("gpt-5.4", "https://compatible.example/v1", None),
-        ("gpt-5.4", "https://api.openai.com/v1", "gpt-5.4-nano"),
+        ("gpt-5.4-nano", "https://api.openai.com/v1", None, None),
+        ("gpt-5.5-pro", "https://api.openai.com/v1", None, None),
+        ("gpt-5.4", "https://compatible.example/v1", None, None),
+        ("gpt-5.4", "https://api.openai.com/v1", "gpt-5.4-nano", None),
+        ("gpt-5.4", "https://api.openai.com/v1", None, "gpt-5.4-nano"),
     ],
 )
 async def test_responses_falls_back_to_fixed_search_and_call_functions(
-    calendar_tools, responses_server, model, api_base, override
+    calendar_tools, responses_server, model, api_base, override, body_model
 ):
     def invoke(body):
         (definition,) = json.loads(body["input"][-1]["output"])["tools"]
@@ -440,7 +464,9 @@ async def test_responses_falls_back_to_fixed_search_and_call_functions(
             None,
         ]
     )
-    provider, requests = responses_server(replies, model=model, api_base=api_base)
+    provider, requests = responses_server(
+        replies, model=model, api_base=api_base, body_model=body_model
+    )
     try:
         await run_turn(
             calendar_tools, provider, [], "Check availability", model=override
@@ -448,7 +474,7 @@ async def test_responses_falls_back_to_fixed_search_and_call_functions(
     finally:
         await provider.terminate()
 
-    assert requests[0]["model"] == (override or model)
+    assert requests[0]["model"] == (body_model or override or model)
 
     assert {(tool["type"], tool["name"]) for tool in requests[0]["tools"]} == {
         ("function", "search_extra_tools"),
@@ -461,8 +487,9 @@ async def test_responses_falls_back_to_fixed_search_and_call_functions(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("remove_other_source", [False, True])
 async def test_responses_routes_same_named_tools_by_the_id_returned_from_search(
-    calendar_tools, add_mcp_source, responses_server
+    calendar_tools, add_mcp_source, responses_server, remove_other_source
 ):
     rooms = add_mcp_source("rooms", [("rooms.lookup", "Check shared availability.")])
     offices = add_mcp_source(
@@ -470,10 +497,8 @@ async def test_responses_routes_same_named_tools_by_the_id_returned_from_search(
     )
     office = {}
 
-    def exact_search(body):
-        first_result = next(
-            item for item in body["input"] if item["type"] == "tool_search_output"
-        )
+    def exact_search(_body):
+        first_result = requests[1]["input"][-1]
         found = {
             tool["description"].splitlines()[0]: tool for tool in first_result["tools"]
         }
@@ -522,6 +547,13 @@ async def test_responses_routes_same_named_tools_by_the_id_returned_from_search(
     try:
         first = await run_turn(calendar_tools, provider, [], "Find available offices")
         history = dump_messages_with_checkpoints(first.run_context.messages[1:])
+        if remove_other_source:
+            tool_list = calendar_tools.manager.func_list
+            tool_list[:] = [
+                tool
+                for tool in tool_list
+                if getattr(tool, "mcp_server_name", None) != "rooms"
+            ]
         await run_turn(
             calendar_tools,
             provider,
@@ -594,3 +626,65 @@ async def test_anthropic_keeps_function_discovery_for_unsupported_combinations(
         "reserved_tool",
     }
     assert all("defer_loading" not in tool for tool in request["tools"])
+
+
+@pytest.mark.asyncio
+async def test_responses_delivers_native_search_notices_and_denies_tools_after_budget(
+    calendar_tools, responses_server
+):
+    runner = ToolLoopAgentRunner()
+
+    def begin_search(_body):
+        assert runner.follow_up(text="Include noon in the summary.") is not None
+        assert runner.inject_system_notice("The meeting is tentative.")
+        return {
+            "type": "tool_search_call",
+            "execution": "client",
+            "status": "completed",
+            "call_id": "call_search",
+            "arguments": {"query": "availability"},
+        }
+
+    provider, requests = responses_server(
+        iter(
+            [
+                begin_search,
+                {
+                    "type": "function_call",
+                    "status": "completed",
+                    "id": "fc_forbidden",
+                    "call_id": "call_forbidden",
+                    "namespace": CALENDAR_NAME,
+                    "name": CALENDAR_NAME,
+                    "arguments": '{"day":18}',
+                },
+                None,
+            ]
+        )
+    )
+    try:
+        await run_turn(
+            calendar_tools,
+            provider,
+            [],
+            "Check availability",
+            runner=runner,
+            max_steps=1,
+        )
+    finally:
+        await provider.terminate()
+
+    assert calendar_tools.calls == []
+    assert "Permission denied" in requests[-1]["input"][-1]["output"]
+    search_request = requests[1]["input"]
+    search_index = next(
+        index
+        for index, item in enumerate(search_request)
+        if item["type"] == "tool_search_output"
+    )
+    assert search_request[search_index]["tools"][0]["name"] == CALENDAR_NAME
+    notice = search_request[search_index + 1]
+    assert notice["role"] == "user"
+    assert "Include noon in the summary." in notice["content"]
+    assert "The meeting is tentative." in notice["content"]
+    assert requests[1]["tools"] == requests[0]["tools"]

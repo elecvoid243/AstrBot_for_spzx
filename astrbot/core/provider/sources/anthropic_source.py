@@ -206,11 +206,11 @@ class ProviderAnthropic(Provider):
                 "type": "enabled",
             }
 
-    def supports_native_tool_search(self, model: str | None = None) -> bool:
+    def _supports_native_tool_search(self, model: str) -> bool:
         """Report support for custom tool search on Anthropic Messages.
 
         Args:
-            model: Effective request model, or None for the current model.
+            model: Model that will be sent to the provider.
 
         Returns:
             Whether the endpoint, SDK and model support deferred tool references.
@@ -223,31 +223,10 @@ class ProviderAnthropic(Provider):
                     r"claude-(?:opus-(?:4-[5-8]|5(?:-5)?)|"
                     r"sonnet-(?:4-[56]|5(?:-5)?)|haiku-(?:4-5|5-5)|"
                     r"(?:fable|mythos)-5(?:-[12])?)(?:-\d{8})?",
-                    model or self.get_model(),
+                    model,
                 )
             )
         )
-
-    def _client_tool_search(
-        self, tools: ToolSet | None, model: str
-    ) -> PluginToolSearch | None:
-        """Find the host search tool for a capable Messages request.
-
-        Args:
-            tools: Effective tools for this request.
-            model: Effective model for this request.
-
-        Returns:
-            The host search tool if native discovery is active.
-        """
-        search = (
-            tools.get_tool(SEARCH_EXTRA_TOOLS) if isinstance(tools, ToolSet) else None
-        )
-        if isinstance(search, PluginToolSearch) and self.supports_native_tool_search(
-            model
-        ):
-            return search
-        return None
 
     def _messages_tool_schema(self, tools: ToolSet, model: str) -> list[dict]:
         """Build Messages tool definitions with deferred search candidates.
@@ -272,15 +251,16 @@ class ProviderAnthropic(Provider):
                     "Search available extra tools and load their definitions. "
                     "Provide keywords in query or a known tool_id."
                 )
-        tool_list.extend(
-            {
-                "name": name,
-                "description": f"{tool.description}\nTool ID: {tool_id}",
-                "input_schema": tool.parameters,
-                "defer_loading": True,
-            }
-            for name, (tool_id, tool) in search.native_tools.items()
-        )
+        for name, tool_id in search.native_tools.items():
+            tool = search.candidates[tool_id].tool
+            tool_list.append(
+                {
+                    "name": name,
+                    "description": f"{tool.description}\nTool ID: {tool_id}",
+                    "input_schema": tool.parameters,
+                    "defer_loading": True,
+                }
+            )
         return tool_list
 
     def _prepare_payload(
@@ -361,17 +341,20 @@ class ProviderAnthropic(Provider):
                     references = []
                     for definition in definitions:
                         name = definition["name"]
-                        candidate = search.native_tools.get(name)
-                        if (
-                            candidate is not None
-                            and candidate[0] == definition["tool_id"]
-                        ):
+                        if search.native_tools.get(name) == definition["tool_id"]:
                             references.append(
                                 {"type": "tool_reference", "tool_name": name}
                             )
-                    tool_result_block["content"] = (
-                        references or "The matching tools are no longer available."
-                    )
+                    content = message["content"]
+                    notices = content[1:] if isinstance(content, list) else []
+                    if not references:
+                        references.append(
+                            {
+                                "type": "text",
+                                "text": "The matching tools are no longer available.",
+                            }
+                        )
+                    tool_result_block["content"] = [*references, *notices]
                 last_message = new_messages[-1] if new_messages else None
                 last_content = (
                     last_message.get("content")

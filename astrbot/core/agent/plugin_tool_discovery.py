@@ -67,7 +67,7 @@ class PluginToolSearch(FunctionTool):
         self.request = request
         self.candidates: dict[str, _Candidate] = {}
         self.discovered: set[str] = set()
-        self.native_tools: dict[str, tuple[str, FunctionTool]] = {}
+        self.native_tools: dict[str, str] = {}
 
     async def prepare(self, tools: ToolSet, context: ContextWrapper) -> None:
         """Publish direct tools, discovery entry points and available source summaries.
@@ -164,9 +164,22 @@ class PluginToolSearch(FunctionTool):
         direct_names = set(visible.names())
         name_counts = Counter(candidate_names.values())
         taken_names = direct_names | set(name_counts)
-        for tool_id, candidate in sorted(self.candidates.items()):
+        # Retain a published collision alias when a sibling is removed from
+        # the inventory. A historical name must still belong to this tool ID.
+        historical_names = {
+            definition["tool_id"]: definition["name"]
+            for message in self.request.contexts
+            if isinstance(message, dict) and message.get("role") == "tool"
+            for definition in message.get(NATIVE_TOOL_DEFINITIONS_KEY, ())
+            if definition["tool_id"] in self.candidates
+        }
+        for tool_id in sorted(self.candidates):
             name = candidate_names[tool_id]
-            if name in direct_names or name_counts[name] > 1:
+            historical_name = historical_names.get(tool_id)
+            if historical_name and historical_name not in taken_names:
+                name = historical_name
+                taken_names.add(name)
+            elif name in direct_names or name_counts[name] > 1:
                 digest = sha256(tool_id.encode()).hexdigest()
                 stem = name[:39]
                 name = f"{stem}_{digest[:20]}"
@@ -175,7 +188,7 @@ class PluginToolSearch(FunctionTool):
                     name = f"{stem}_{digest[:20]}_{suffix}"
                     suffix += 1
                 taken_names.add(name)
-            self.native_tools[name] = (tool_id, candidate.tool)
+            self.native_tools[name] = tool_id
 
         if self.candidates:
             sources: dict[str, list[_Candidate]] = {}
@@ -203,7 +216,7 @@ class PluginToolSearch(FunctionTool):
                     f"- {first.source_name}: {' '.join(description.split())}"
                 )
             self.request.system_prompt += (
-                "\n\nAvailable extra tool sources (use search_extra_tools to find a tool):\n"
+                "\n\nAvailable extra tool sources (use tool search to find a tool):\n"
                 + "\n".join(summaries)
             )
 
@@ -312,9 +325,7 @@ class PluginToolSearch(FunctionTool):
                     "parameters": tool.parameters,
                 }
             )
-        native_names = {
-            tool_id: name for name, (tool_id, _) in self.native_tools.items()
-        }
+        native_names = {tool_id: name for name, tool_id in self.native_tools.items()}
         return CallToolResult(
             content=[
                 TextContent(

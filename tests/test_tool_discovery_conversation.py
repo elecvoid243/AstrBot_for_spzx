@@ -326,8 +326,11 @@ async def run_turn(
     mode="tool_discovery",
     streaming=False,
     model=None,
+    runner=None,
+    max_steps=10,
+    agent_hooks=None,
 ):
-    runner = ToolLoopAgentRunner()
+    runner = runner or ToolLoopAgentRunner()
     await runner.reset(
         provider=provider,
         request=ProviderRequest(
@@ -341,10 +344,10 @@ async def run_turn(
         ),
         run_context=ContextWrapper(context=calendar.run_context.context),
         tool_executor=FunctionToolExecutor(),
-        agent_hooks=BaseAgentRunHooks(),
+        agent_hooks=agent_hooks or BaseAgentRunHooks(),
         tool_schema_mode=mode,
         streaming=streaming,
     )
-    async for _ in runner.step_until_done(10):
+    async for _ in runner.step_until_done(max_steps):
         pass
     return runner

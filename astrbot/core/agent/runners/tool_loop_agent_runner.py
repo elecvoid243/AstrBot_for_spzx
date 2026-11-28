@@ -3989,7 +3989,11 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             # 工具段保持字节不变，provider 侧前缀缓存不被破坏；模型若仍
             # 尝试调用，会收到一条可感知的拒绝错误。
             if self.req and self.req.func_tool:
-                self.req.denied_tools = set(self.req.func_tool.names())
+                self.req.denied_tools = set(self.req.denied_tools or ()) | set(
+                    self.req.func_tool.names()
+                )
+                if self._plugin_tool_search is not None:
+                    self.req.denied_tools.update(self._plugin_tool_search.native_tools)
             # 注入提示词
             self.run_context.messages.append(
                 Message(
@@ -4228,8 +4232,17 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 native_tool_definitions: Definitions returned by native tool search.
             """
             execution = current_team_execution.get()
+            is_native_search = native_search and func_tool_name == SEARCH_EXTRA_TOOLS
             if isinstance(content, str):
-                visible_content = self._merge_follow_up_notice(content)
+                if is_native_search and native_tool_definitions:
+                    notice = self._merge_follow_up_notice("").strip()
+                    visible_content = (
+                        [TextPart(text=content), TextPart(text=notice)]
+                        if notice
+                        else content
+                    )
+                else:
+                    visible_content = self._merge_follow_up_notice(content)
             else:
                 notice = self._consume_follow_up_notice()
                 visible_content = [
@@ -4243,7 +4256,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             )
             if discovered_tool_ids:
                 block.discovered_tool_ids = discovered_tool_ids
-            if native_search and func_tool_name == SEARCH_EXTRA_TOOLS:
+            if is_native_search:
                 block.native_tool_definitions = native_tool_definitions or []
             block.created_at = time.time()
             record_id = (
@@ -4409,7 +4422,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 tool = available.get_tool(func_tool_name) if available else None
                 if tool is None and native_target and search is not None:
                     tool, _, _ = await search.resolve(
-                        {"tool_id": native_target[0], "arguments": func_tool_args},
+                        {"tool_id": native_target, "arguments": func_tool_args},
                         self.run_context,
                     )
                 if (
@@ -4611,15 +4624,18 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                         )
                     continue
 
+                discovered_tool_id = None
                 if search is not None and (
                     func_tool_name == CALL_EXTRA_TOOL
                     or (native_target and func_tool is None)
                 ):
-                    target, arguments, error = await search.resolve(
-                        {"tool_id": native_target[0], "arguments": func_tool_args}
+                    discovery_call = (
+                        {"tool_id": native_target, "arguments": func_tool_args}
                         if native_target and func_tool is None
-                        else func_tool_args,
-                        self.run_context,
+                        else func_tool_args
+                    )
+                    target, arguments, error = await search.resolve(
+                        discovery_call, self.run_context
                     )
                     if error is not None:
                         _record_snapshot_tool_execution(
@@ -4630,6 +4646,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                     assert target is not None and arguments is not None
                     func_tool = target
                     valid_params = arguments
+                    discovered_tool_id = discovery_call["tool_id"]
                 elif func_tool is not None and func_tool.handler:
                     valid_params = {}
                     logger.debug(
@@ -4735,9 +4752,30 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                     and execution.admit_work
                 ):
                     await execution.admit_work()
+                saved_results = (
+                    call_state["raw_results"] if reused and call_state else None
+                )
+                if (
+                    not reused
+                    and discovered_tool_id is not None
+                    and search is not None
+                    and not await search.is_available(
+                        discovered_tool_id, self.run_context
+                    )
+                ):
+                    # Admission and hooks can wait while the live policy changes.
+                    denial = "error: Permission denied. The extra tool is no longer available."
+                    if retry_prefix is not None:
+                        raise PermissionError(denial)
+                    saved_results = [
+                        CallToolResult(
+                            content=[TextContent(type="text", text=denial)],
+                            isError=True,
+                        ).model_dump(mode="json")
+                    ]
                 executor = (
                     None
-                    if reused
+                    if saved_results is not None
                     else self.tool_executor.execute(
                         tool=func_tool,
                         run_context=self.run_context,
@@ -4750,9 +4788,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 content_offset = 0
                 async for resp in self._iter_tool_executor_results(
                     T.cast(T.AsyncGenerator[T.Any, None] | None, executor),
-                    saved_results=call_state["raw_results"]
-                    if reused and call_state
-                    else None,
+                    saved_results=saved_results,
                 ):  # type: ignore
                     known_result = retry_prefix is not None and replay_index < len(
                         retry_prefix

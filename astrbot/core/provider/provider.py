@@ -2,7 +2,7 @@ import abc
 import asyncio
 import os
 from collections.abc import AsyncGenerator, Mapping
-from typing import Literal, TypeAlias, Union
+from typing import TYPE_CHECKING, Literal, TypeAlias, Union
 
 from astrbot.core.agent.message import (
     DISCOVERED_TOOL_IDS_KEY,
@@ -25,6 +25,9 @@ from astrbot.core.provider.entities import (
 from astrbot.core.provider.headers import build_provider_headers
 from astrbot.core.provider.register import provider_cls_map
 from astrbot.core.utils.astrbot_path import get_astrbot_path
+
+if TYPE_CHECKING:
+    from astrbot.core.agent.plugin_tool_discovery import PluginToolSearch
 
 Providers: TypeAlias = Union[
     "Provider",
@@ -110,7 +113,46 @@ class Provider(AbstractProvider):
         Returns:
             Whether the provider and model support native client tool search.
         """
+        extra_body = self.provider_config.get("custom_extra_body")
+        if isinstance(extra_body, dict) and isinstance(extra_body.get("model"), str):
+            model = extra_body["model"]
+        return self._supports_native_tool_search(model or self.get_model())
+
+    def _supports_native_tool_search(self, model: str) -> bool:
+        """Return whether the selected model supports this adapter's native search.
+
+        Args:
+            model: Model that will be sent to the provider.
+
+        Returns:
+            Whether native client search is supported.
+        """
         return False
+
+    def _client_tool_search(
+        self, tools: ToolSet | None, model: str
+    ) -> "PluginToolSearch | None":
+        """Find the host search tool for a capable endpoint and model.
+
+        Args:
+            tools: Effective tools for this request.
+            model: Effective model for this request.
+
+        Returns:
+            The host search tool if native discovery is active.
+        """
+        from astrbot.core.agent.plugin_tool_discovery import (
+            SEARCH_EXTRA_TOOLS,
+            PluginToolSearch,
+        )
+
+        if isinstance(tools, ToolSet):
+            search = tools.get_tool(SEARCH_EXTRA_TOOLS)
+            if isinstance(
+                search, PluginToolSearch
+            ) and self.supports_native_tool_search(model):
+                return search
+        return None
 
     @abc.abstractmethod
     def get_current_key(self) -> str:

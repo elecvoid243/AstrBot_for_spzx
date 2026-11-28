@@ -63,11 +63,11 @@ class ProviderOpenAIResponses(ProviderOpenAIOfficial):
         """
         return 0
 
-    def supports_native_tool_search(self, model: str | None = None) -> bool:
+    def _supports_native_tool_search(self, model: str) -> bool:
         """Report support for client tool search on the official Responses API.
 
         Args:
-            model: Effective request model, or None for the current model.
+            model: Model that will be sent to the provider.
 
         Returns:
             Whether the endpoint and model provide the native protocol.
@@ -80,7 +80,7 @@ class ProviderOpenAIResponses(ProviderOpenAIOfficial):
                     r"gpt-(?:5\.(?:4(?:-mini|-pro)?|5)|"
                     r"6(?:-(?:astra|sol|luna)|\.1-(?:terra|sol)|"
                     r"\.2-(?:sol|astra)))(?:-\d{4}-\d{2}-\d{2})?",
-                    model or self.get_model(),
+                    model,
                 )
             )
         )
@@ -146,11 +146,15 @@ class ProviderOpenAIResponses(ProviderOpenAIOfficial):
             and NATIVE_TOOL_DEFINITIONS_KEY in message
         }
         loaded_names: set[str] = set()
+        search_notices: list[dict] = []
         for message in messages:
             if not isinstance(message, dict):
                 continue
 
             role = message.get("role")
+            if role != "tool" and search_notices:
+                response_input.extend(search_notices)
+                search_notices.clear()
             if role == "tool":
                 tool_call_id = message.get("tool_call_id")
                 if not tool_call_id:
@@ -159,11 +163,7 @@ class ProviderOpenAIResponses(ProviderOpenAIOfficial):
                     definitions = []
                     for definition in search_results[tool_call_id]:
                         name = definition["name"]
-                        candidate = search.native_tools.get(name)
-                        if (
-                            candidate is not None
-                            and candidate[0] == definition["tool_id"]
-                        ):
+                        if search.native_tools.get(name) == definition["tool_id"]:
                             loaded_names.add(name)
                             definitions.append(
                                 {
@@ -186,6 +186,21 @@ class ProviderOpenAIResponses(ProviderOpenAIOfficial):
                             "tools": definitions,
                         }
                     )
+                    content = message.get("content")
+                    if search_results[tool_call_id]:
+                        # The first text part is the fallback result; subsequent
+                        # parts are notices queued during discovery.
+                        notice = (
+                            "\n\n".join(part["text"] for part in content[1:])
+                            if isinstance(content, list)
+                            else ""
+                        )
+                    else:
+                        notice = content if isinstance(content, str) else ""
+                    if notice:
+                        search_notices.append(
+                            {"type": "message", "role": "user", "content": notice}
+                        )
                     continue
                 output = message.get("content", "")
                 if not isinstance(output, str):
@@ -344,6 +359,7 @@ class ProviderOpenAIResponses(ProviderOpenAIOfficial):
                             }
                         )
 
+        response_input.extend(search_notices)
         return response_input
 
     async def _prepare_chat_payload(
@@ -433,27 +449,6 @@ class ProviderOpenAIResponses(ProviderOpenAIOfficial):
                 )
 
         return payloads, context_query
-
-    def _client_tool_search(
-        self, tools: ToolSet | None, model: str
-    ) -> PluginToolSearch | None:
-        """Find the host search tool only for a capable endpoint and model.
-
-        Args:
-            tools: Effective tools for this request.
-            model: Effective model for this request.
-
-        Returns:
-            The host search tool if native discovery is active.
-        """
-        search = (
-            tools.get_tool(SEARCH_EXTRA_TOOLS) if isinstance(tools, ToolSet) else None
-        )
-        if isinstance(search, PluginToolSearch) and self.supports_native_tool_search(
-            model
-        ):
-            return search
-        return None
 
     def _native_tool_schema(self, tools: ToolSet | None, model: str) -> list[dict]:
         """Build Responses function tools without the Chat Completions wrapper.

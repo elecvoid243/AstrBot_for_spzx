@@ -403,15 +403,18 @@ def _get_checkpoint_data(message: Message | dict) -> CheckpointData | None:
     return None
 
 
-def strip_tool_discovery_metadata(history: list[dict]) -> list[dict]:
+def strip_tool_discovery_metadata(history: Any) -> Any:
     """Remove host-only discovery records from externally supplied history.
 
     Args:
         history: Messages supplied through history replacement or import.
 
     Returns:
-        The supplied messages with discovery records removed.
+        The supplied messages with discovery records removed. Legacy non-list
+        values are returned as supplied.
     """
+    if not isinstance(history, list):
+        return history
     return [
         {key: value for key, value in message.items() if key != DISCOVERED_TOOL_IDS_KEY}
         if isinstance(message, dict) and DISCOVERED_TOOL_IDS_KEY in message

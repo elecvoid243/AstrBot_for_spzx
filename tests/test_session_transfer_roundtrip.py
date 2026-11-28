@@ -166,7 +166,10 @@ async def _seed(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_export_import_round_trip_migrates_session_to_another_user(tmp_path):
+@pytest.mark.parametrize("legacy_history", [False, True])
+async def test_export_import_round_trip_migrates_session_to_another_user(
+    tmp_path, legacy_history
+):
     (
         service,
         db,
@@ -182,11 +185,14 @@ async def test_export_import_round_trip_migrates_session_to_another_user(tmp_pat
         "tool_call_id": "search",
         "content": "A saved search result",
     }
+    content = (
+        {"legacy": "Keep this history"}
+        if legacy_history
+        else [{**search_result, "_discovered_tool_ids": ["calendar_tool"]}]
+    )
+    expected_content = content if legacy_history else [search_result]
     for conversation_id in (session_conversation_id, thread_conversation_id):
-        await db.update_conversation(
-            cid=conversation_id,
-            content=[{**search_result, "_discovered_tool_ids": ["calendar_tool"]}],
-        )
+        await db.update_conversation(cid=conversation_id, content=content)
 
     export = await service.export_session("alice", session.session_id)
     preview = await service.stage_import(_Upload(export.path.read_bytes()), owner="bob")
@@ -223,7 +229,7 @@ async def test_export_import_round_trip_migrates_session_to_another_user(tmp_pat
     new_umo = f"webchat:FriendMessage:webchat!bob!{new_session_id}"
     conversations = await db.get_conversations(user_id=new_umo)
     assert len(conversations) == 1
-    assert conversations[0].content == [search_result]
+    assert conversations[0].content == expected_content
 
     # The side thread survived, re-owned and re-pointed at the new session and
     # the new main-history row.
@@ -269,7 +275,7 @@ async def test_export_import_round_trip_migrates_session_to_another_user(tmp_pat
     new_thread_umo = f"webchat:FriendMessage:webchat!bob!{new_thread_id}"
     thread_conversations = await db.get_conversations(user_id=new_thread_umo)
     assert len(thread_conversations) == 1
-    assert thread_conversations[0].content == [search_result]
+    assert thread_conversations[0].content == expected_content
 
     # Preferences keep the scope they were exported from: the session rows land
     # on the new session UMO, the thread rows on the NEW THREAD UMO. Both

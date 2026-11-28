@@ -194,6 +194,9 @@ class CheckpointData(BaseModel):
 
 CHECKPOINT_ROLE = "_checkpoint"
 DISCOVERED_TOOL_IDS_KEY = "_discovered_tool_ids"
+DISCOVERY_RECOVERY_INSTRUCTION = (
+    "To recover one, pass its tool_id to search_extra_tools."
+)
 NATIVE_TOOL_DEFINITIONS_KEY = "_native_tool_definitions"
 
 
@@ -498,7 +501,7 @@ def retain_discovered_tool_ids(
                 role="assistant",
                 content=(
                     "Earlier tool definitions were removed during context compression. "
-                    "To recover one, pass its tool_id to search_extra_tools. "
+                    f"{DISCOVERY_RECOVERY_INSTRUCTION} "
                     f"Previously discovered tool IDs: {json.dumps(missing, ensure_ascii=False)}"
                 ),
                 _discovered_tool_ids=missing,

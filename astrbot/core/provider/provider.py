@@ -276,7 +276,7 @@ class Provider(AbstractProvider):
 
         Args:
             messages: Existing conversation history.
-            native_tool_search: Include host search results for native serialization.
+            native_tool_search: Include host discovery metadata for native serialization.
 
         Returns:
             Provider-neutral message dictionaries without storage markers.
@@ -290,20 +290,34 @@ class Provider(AbstractProvider):
             "_window",
             "_internal",
         }
-        if not native_tool_search:
-            omitted.add(NATIVE_TOOL_DEFINITIONS_KEY)
+        omitted.add(NATIVE_TOOL_DEFINITIONS_KEY)
         dicts: list[dict] = []
         for message in messages:
             if is_checkpoint_message(message):
                 continue
             if isinstance(message, Message):
                 data = message.model_dump()
-                if native_tool_search and message.native_tool_definitions is not None:
-                    data[NATIVE_TOOL_DEFINITIONS_KEY] = message.native_tool_definitions
+                discovery_ids = message.recorded_discovery_ids
+                native_definitions = (
+                    None
+                    if message.tool_result_unknown
+                    else message.native_tool_definitions
+                )
             else:
                 data = {
                     key: value for key, value in message.items() if key not in omitted
                 }
+                discovery_ids = message.get(DISCOVERED_TOOL_IDS_KEY)
+                native_definitions = (
+                    None
+                    if message.get("_tool_result_unknown")
+                    else message.get(NATIVE_TOOL_DEFINITIONS_KEY)
+                )
+            if native_tool_search:
+                if data.get("role") == "assistant" and discovery_ids:
+                    data[DISCOVERED_TOOL_IDS_KEY] = discovery_ids
+                if data.get("role") == "tool" and native_definitions is not None:
+                    data[NATIVE_TOOL_DEFINITIONS_KEY] = native_definitions
             dicts.append(data)
 
         return dicts

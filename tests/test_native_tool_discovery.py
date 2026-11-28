@@ -13,7 +13,10 @@ from astrbot.core.provider.sources.openai_responses_source import (
 from tests.test_anthropic_source import sdk_httpx
 from tests.test_plugin_tool_discovery import add_mcp_source as add_mcp_source
 from tests.test_plugin_tool_discovery import calendar_tools as calendar_tools
+from tests.test_subagent_tool_discovery import delegate
+from tests.test_subagent_tool_discovery import delegation as delegation
 from tests.test_tool_discovery_conversation import run_turn
+from tests.test_tool_loop_context_budget import CharacterTokenCounter
 
 CALENDAR_NAME = "calendar_availability"
 
@@ -201,6 +204,7 @@ async def test_responses_search_loads_named_tool_at_end_of_replayable_history(
 async def test_anthropic_search_expands_references_and_replays_named_tool(
     calendar_tools, monkeypatch, streaming
 ):
+    runner = ToolLoopAgentRunner()
     requests = []
     replies = iter(
         [
@@ -230,6 +234,8 @@ async def test_anthropic_search_expands_references_and_replays_named_tool(
     def respond(request):
         body = json.loads(request.content)
         requests.append(body)
+        if len(requests) == 1:
+            assert runner.follow_up(message_text="Also check noon.") is not None
         block = next(replies)
         stop_reason = "tool_use" if block["type"] == "tool_use" else "end_turn"
         message = {
@@ -289,7 +295,12 @@ async def test_anthropic_search_expands_references_and_replays_named_tool(
     )
     try:
         first = await run_turn(
-            calendar_tools, provider, [], "Check day 18", streaming=streaming
+            calendar_tools,
+            provider,
+            [],
+            "Check day 18",
+            streaming=streaming,
+            runner=runner,
         )
         history = json.loads(
             json.dumps(dump_messages_with_checkpoints(first.run_context.messages[1:]))
@@ -325,13 +336,13 @@ async def test_anthropic_search_expands_references_and_replays_named_tool(
             "input": {"query": "availability"},
         }
     ]
-    assert search_output["content"] == [
-        {
-            "type": "tool_result",
-            "tool_use_id": "toolu_search",
-            "content": [{"type": "tool_reference", "tool_name": CALENDAR_NAME}],
-        }
-    ]
+    (search_result,) = search_output["content"]
+    assert search_result["type"] == "tool_result"
+    assert search_result["tool_use_id"] == "toolu_search"
+    reference, notice = search_result["content"]
+    assert reference == {"type": "tool_reference", "tool_name": CALENDAR_NAME}
+    assert notice["type"] == "text"
+    assert "Also check noon." in notice["text"]
     call, result = requests[2]["messages"][-2:]
     assert call["content"][0]["name"] == CALENDAR_NAME
     assert result["content"][0]["content"] == "Free on day 18."
@@ -635,7 +646,7 @@ async def test_responses_delivers_native_search_notices_and_denies_tools_after_b
     runner = ToolLoopAgentRunner()
 
     def begin_search(_body):
-        assert runner.follow_up(text="Include noon in the summary.") is not None
+        assert runner.follow_up(message_text="Include noon in the summary.") is not None
         assert runner.inject_system_notice("The meeting is tentative.")
         return {
             "type": "tool_search_call",
@@ -688,3 +699,159 @@ async def test_responses_delivers_native_search_notices_and_denies_tools_after_b
     assert "Include noon in the summary." in notice["content"]
     assert "The meeting is tentative." in notice["content"]
     assert requests[1]["tools"] == requests[0]["tools"]
+
+
+@pytest.mark.asyncio
+async def test_responses_restores_a_tool_by_id_after_actual_compaction(
+    calendar_tools, responses_server
+):
+    def restore(body):
+        tool_id = first_definition["description"].split("\nTool ID: ")[-1]
+        text = json.dumps(body["input"])
+        assert tool_id in text
+        assert "pass its tool_id to the native tool_search." in text
+        assert "pass its tool_id to search_extra_tools." not in text
+        assert not any(item["type"] == "tool_search_output" for item in body["input"])
+        assert "Find availability for a single day." not in text
+        assert "Check my availability." not in text
+        return {
+            "type": "tool_search_call",
+            "execution": "client",
+            "status": "completed",
+            "call_id": "call_restore",
+            "arguments": {"tool_id": tool_id},
+        }
+
+    def call_restored(body):
+        output = body["input"][-1]
+        assert output["type"] == "tool_search_output"
+        assert output["call_id"] == "call_restore"
+        (restored,) = output["tools"]
+        assert restored["parameters"]["description"] == "Updated calendar schema."
+        return {
+            "type": "function_call",
+            "status": "completed",
+            "id": "fc_after_compaction",
+            "call_id": "call_after_compaction",
+            "name": restored["name"],
+            "namespace": restored["name"],
+            "arguments": '{"day":20}',
+        }
+
+    provider, requests = responses_server(
+        iter(
+            [
+                {
+                    "type": "tool_search_call",
+                    "execution": "client",
+                    "status": "completed",
+                    "call_id": "call_first_search",
+                    "arguments": {"query": "availability"},
+                },
+                None,
+                restore,
+                call_restored,
+                None,
+            ]
+        )
+    )
+    try:
+        first = await run_turn(
+            calendar_tools, provider, [], "Check my availability. " * 160
+        )
+        (first_definition,) = requests[1]["input"][-1]["tools"]
+        history = dump_messages_with_checkpoints(first.run_context.messages[1:])
+        availability = calendar_tools.manager.get_func(CALENDAR_NAME)
+        availability.parameters = {
+            **availability.parameters,
+            "description": "Updated calendar schema.",
+        }
+        provider.provider_config.update(
+            max_context_tokens=8000, compaction_headroom_tokens=0
+        )
+        await run_turn(
+            calendar_tools,
+            provider,
+            json.loads(json.dumps(history)),
+            "Continue with my calendar.",
+            new_context=True,
+            context_limit_reached_strategy="token_budget",
+            custom_token_counter=CharacterTokenCounter(),
+        )
+    finally:
+        await provider.terminate()
+
+    earlier_input = requests[2]["input"]
+    assert requests[3]["input"][: len(earlier_input)] == earlier_input
+    assert requests[4]["input"][:-2] == requests[3]["input"]
+    assert requests[4]["input"][-1]["output"] == "Free on day 20."
+    assert calendar_tools.calls == [20]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revoked", [False, True])
+async def test_responses_fork_inherits_discovery_but_rechecks_named_call_permission(
+    delegation, responses_server, revoked
+):
+    calendar, handoff = delegation
+
+    def child_call(body):
+        assert "[SUBAGENT MODE: FORK]" in json.dumps(body["input"])
+        discoveries = [
+            tool
+            for item in body["input"]
+            if item["type"] == "tool_search_output"
+            for tool in item["tools"]
+        ]
+        assert any(tool["name"] == CALENDAR_NAME for tool in discoveries)
+        if revoked:
+            calendar.profile["subagent_policy"]["dynamic_agents"]["tools_blacklist"] = [
+                CALENDAR_NAME
+            ]
+        return {
+            "type": "function_call",
+            "status": "completed",
+            "id": "fc_child_calendar",
+            "call_id": "call_child_calendar",
+            "name": CALENDAR_NAME,
+            "namespace": CALENDAR_NAME,
+            "arguments": '{"day":17}',
+        }
+
+    provider, requests = responses_server(
+        iter(
+            [
+                {
+                    "type": "tool_search_call",
+                    "execution": "client",
+                    "status": "completed",
+                    "call_id": "call_parent_search",
+                    "arguments": {"query": "availability"},
+                },
+                {
+                    "type": "function_call",
+                    "status": "completed",
+                    "id": "fc_fork",
+                    "call_id": "call_fork",
+                    "name": handoff.name,
+                    "arguments": '{"input":"Check day 17"}',
+                },
+                child_call,
+                None,
+                None,
+            ]
+        )
+    )
+    try:
+        await delegate(calendar, handoff, provider)
+    finally:
+        await provider.terminate()
+
+    result = requests[3]["input"][-1]
+    assert result["call_id"] == "call_child_calendar"
+    if revoked:
+        assert "Permission denied" in result["output"]
+        assert calendar.calls == []
+    else:
+        assert result["output"] == "Free on day 17."
+        assert calendar.calls == [17]

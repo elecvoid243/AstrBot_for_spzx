@@ -11,6 +11,8 @@ from openai.types.responses import Response
 import astrbot.core.message.components as Comp
 from astrbot import logger
 from astrbot.core.agent.message import (
+    DISCOVERED_TOOL_IDS_KEY,
+    DISCOVERY_RECOVERY_INSTRUCTION,
     NATIVE_TOOL_DEFINITIONS_KEY,
     ContentPart,
     Message,
@@ -222,6 +224,16 @@ class ProviderOpenAIResponses(ProviderOpenAIOfficial):
             reasoning_items: list[dict] = []
 
             if isinstance(content, str):
+                if (
+                    search is not None
+                    and role == "assistant"
+                    and message.get(DISCOVERED_TOOL_IDS_KEY)
+                ):
+                    content = content.replace(
+                        DISCOVERY_RECOVERY_INSTRUCTION,
+                        "To recover one, pass its tool_id to the native tool_search.",
+                        1,
+                    )
                 converted_content = content
             elif isinstance(content, list):
                 content_parts: list[dict] = []

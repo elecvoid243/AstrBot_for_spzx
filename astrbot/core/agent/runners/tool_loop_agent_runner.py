@@ -42,6 +42,7 @@ from astrbot.core.agent.context.repetition import (
     sanitize_repetitive_text,
 )
 from astrbot.core.agent.message import (
+    DISCOVERED_TOOL_IDS_KEY,
     AudioURLPart,
     ContentPart,
     ImageURLPart,
@@ -888,6 +889,14 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 self._resume_requery = saved
             self._restored_call = saved["phase"] != "tools_applied"
             self._transition_state(AgentState.RUNNING)
+
+        if self._plugin_tool_search is not None:
+            self._plugin_tool_search.discovered.update(
+                tool_id
+                for message in self.run_context.messages
+                if message.role == "tool" and not message.tool_result_unknown
+                for tool_id in message.discovered_tool_ids
+            )
 
     async def _save_call_checkpoint(
         self,
@@ -4197,6 +4206,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             content: str | list[ContentPart],
             *,
             raw_result_saved: bool = False,
+            discovered_tool_ids: list[str] | None = None,
         ) -> None:
             """Save distinct protocol results before appending model context.
 
@@ -4204,6 +4214,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 tool_call_id: Actual requested tool call identity.
                 content: Complete protocol result before follow-up notices.
                 raw_result_saved: This content represents an already saved raw result.
+                discovered_tool_ids: IDs returned by the built-in extra tool search.
             """
             execution = current_team_execution.get()
             if isinstance(content, str):
@@ -4219,6 +4230,8 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 tool_call_id=tool_call_id,
                 content=visible_content,
             )
+            if discovered_tool_ids:
+                block.discovered_tool_ids = discovered_tool_ids
             block.created_at = time.time()
             record_id = (
                 call_state["record_id"] + ":protocol"
@@ -4235,7 +4248,10 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 "result": content,
             }
             if call_state is not None:
-                call_state["protocol_results"].append(block.model_dump(mode="json"))
+                protocol_result = block.model_dump(mode="json")
+                if discovered_tool_ids:
+                    protocol_result[DISCOVERED_TOOL_IDS_KEY] = discovered_tool_ids
+                call_state["protocol_results"].append(protocol_result)
                 if not raw_result_saved:
                     call_state["process_records"].append(
                         {"id": record_id, "data": record_data}
@@ -4272,6 +4288,8 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                         tool_call_id=tool_call_id,
                     )
             tool_call_result_blocks.append(block)
+            if discovered_tool_ids and self._plugin_tool_search is not None:
+                self._plugin_tool_search.discovered.update(discovered_tool_ids)
 
         def _record_snapshot_tool_execution(
             status: str,
@@ -4430,6 +4448,11 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                     raise ToolProtocolIntegrityError(
                         "Saved protocol results do not match their execution identity"
                     )
+                if self._plugin_tool_search is not None:
+                    for block in restored_blocks:
+                        self._plugin_tool_search.discovered.update(
+                            block.discovered_tool_ids
+                        )
                 tool_call_result_blocks.extend(restored_blocks)
                 continue
             tool_result_blocks_start = len(tool_call_result_blocks)
@@ -4739,9 +4762,11 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                         )
                         replay_index += 1
                         if call_state is not None and not reused and not known_result:
-                            call_state["raw_results"].append(
-                                resp.model_dump(mode="json")
+                            raw_result = resp.model_dump(
+                                mode="json",
+                                by_alias=func_tool is self._plugin_tool_search,
                             )
+                            call_state["raw_results"].append(raw_result)
                             call_state["process_records"].append(
                                 {
                                     "id": call_state["record_id"] + f":raw:{raw_index}",
@@ -4750,7 +4775,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                                         "tool_record_id": call_state["record_id"],
                                         "index": raw_index,
                                         "name": func_tool_name,
-                                        "raw_result": resp.model_dump(mode="json"),
+                                        "raw_result": raw_result,
                                     },
                                 }
                             )
@@ -4767,7 +4792,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                                         "id": func_tool_id,
                                         "name": func_tool_name,
                                         "index": raw_index,
-                                        "raw_result": resp.model_dump(mode="json"),
+                                        "raw_result": raw_result,
                                     },
                                 )
                         execution = current_team_execution.get()
@@ -4902,6 +4927,14 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                             )
                         elif result_parts:
                             inline_result = "\n\n".join(T.cast(list[str], result_parts))
+                            # A tool can return arbitrary text and metadata.
+                            # Only the built-in search may record a discovery.
+                            discovered_tool_ids = (
+                                (res.meta or {}).get(DISCOVERED_TOOL_IDS_KEY)
+                                if func_tool is self._plugin_tool_search
+                                and not res.isError
+                                else None
+                            )
                             # The preview describes the complete tool output,
                             # before any overflow materialization shortens it.
                             snapshot_result_chunks.append(inline_result)
@@ -4922,6 +4955,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                                     func_tool_name, tool_call_streak
                                 ),
                                 raw_result_saved=True,
+                                discovered_tool_ids=discovered_tool_ids,
                             )
 
                     elif resp is None:

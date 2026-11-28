@@ -23,6 +23,7 @@ from pathlib import Path
 from sqlmodel import select
 
 from astrbot import logger
+from astrbot.core.agent.message import strip_tool_discovery_metadata
 from astrbot.core.config.default import VERSION
 from astrbot.core.db import po as db_po
 from astrbot.core.platform.message_type import MessageType
@@ -1042,7 +1043,9 @@ class SessionTransferService:
                     conversation_id=new_conversation_id,
                     platform_id=WEBCHAT_PLATFORM_ID,
                     user_id=session_umo,
-                    content=conversation.get("content") or [],
+                    content=strip_tool_discovery_metadata(
+                        conversation.get("content") or []
+                    ),
                     title=conversation.get("title"),
                     persona_id=conversation.get("persona_id"),
                     token_usage=int(conversation.get("token_usage") or 0),
@@ -1119,7 +1122,9 @@ class SessionTransferService:
                         conversation_id=new_conversation_id,
                         platform_id=WEBCHAT_PLATFORM_ID,
                         user_id=thread_umo,
-                        content=conversation.get("content") or [],
+                        content=strip_tool_discovery_metadata(
+                            conversation.get("content") or []
+                        ),
                         title=conversation.get("title"),
                         persona_id=conversation.get("persona_id"),
                         token_usage=int(conversation.get("token_usage") or 0),

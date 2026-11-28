@@ -7,12 +7,14 @@ from collections import defaultdict
 from typing import TYPE_CHECKING
 
 from jsonschema import Draft202012Validator, FormatChecker
+from mcp.types import CallToolResult, TextContent
 from referencing import Registry
 from referencing.exceptions import Unresolvable
 
 from astrbot.core.provider.entities import ProviderRequest
 from astrbot.core.provider.func_tool_manager import _PermissionGuardedTool
 
+from .message import DISCOVERED_TOOL_IDS_KEY
 from .run_context import ContextWrapper
 from .tool import FunctionTool, ToolSet
 
@@ -24,7 +26,7 @@ SEARCH_EXTRA_TOOLS = "search_extra_tools"
 
 
 class PluginToolSearch(FunctionTool):
-    """Expose search and track its results for a single agent request."""
+    """Search current candidates and validate calls to previously discovered tools."""
 
     def __init__(self, request: ProviderRequest) -> None:
         super().__init__(
@@ -175,7 +177,7 @@ class PluginToolSearch(FunctionTool):
                 return False
         return await tool.check_permission(context) is None
 
-    async def call(self, context: ContextWrapper, **kwargs) -> str:
+    async def call(self, context: ContextWrapper, **kwargs) -> str | CallToolResult:
         """Return complete definitions for tools matching the supplied keywords.
 
         Args:
@@ -183,7 +185,7 @@ class PluginToolSearch(FunctionTool):
             **kwargs: Search arguments from the model.
 
         Returns:
-            Serialized matching tool definitions, or guidance for a failed search.
+            Matching definitions with host-only discovery IDs, or search guidance.
         """
         from rank_bm25 import BM25Okapi
 
@@ -222,7 +224,6 @@ class PluginToolSearch(FunctionTool):
         definitions = []
         for index in matches[:8]:
             tool = tools[index]
-            self.discovered.add(tool.name)
             definitions.append(
                 {
                     "tool_id": tool.name,
@@ -231,7 +232,15 @@ class PluginToolSearch(FunctionTool):
                     "parameters": tool.parameters,
                 }
             )
-        return json.dumps({"tools": definitions}, ensure_ascii=False)
+        return CallToolResult(
+            content=[
+                TextContent(
+                    type="text",
+                    text=json.dumps({"tools": definitions}, ensure_ascii=False),
+                )
+            ],
+            _meta={DISCOVERED_TOOL_IDS_KEY: [tool["tool_id"] for tool in definitions]},
+        )
 
     async def resolve(
         self, args: dict, context: ContextWrapper
@@ -261,14 +270,16 @@ class PluginToolSearch(FunctionTool):
                 "error: Tool has not been discovered. Search for it first.",
             )
 
-        tool, _, _ = self.candidates[tool_id]
-        if not await self.is_available(tool_id, context):
+        if tool_id not in self.candidates or not await self.is_available(
+            tool_id, context
+        ):
             return (
                 None,
                 None,
                 "error: Permission denied. The plugin tool is no longer available.",
             )
 
+        tool, _, _ = self.candidates[tool_id]
         validator = Draft202012Validator(
             tool.parameters, registry=Registry(), format_checker=FormatChecker()
         )

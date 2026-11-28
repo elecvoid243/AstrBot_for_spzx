@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from astrbot import logger
-from astrbot.core.agent.message import Message
+from astrbot.core.agent.message import DISCOVERED_TOOL_IDS_KEY, Message
 
 
 @dataclass(slots=True)
@@ -49,6 +49,7 @@ def _message_to_dict(
         if not preserve_internal:
             result.pop("_compaction_id", None)
             result.pop("_tool_result_unknown", None)
+            result.pop(DISCOVERED_TOOL_IDS_KEY, None)
             result.pop("_window", None)
             result.pop("_created_at", None)
             result.pop("_internal", None)

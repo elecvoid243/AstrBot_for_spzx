@@ -7,6 +7,7 @@ from datetime import datetime
 from io import BytesIO
 
 from astrbot.core import logger
+from astrbot.core.agent.message import strip_tool_discovery_metadata
 from astrbot.core.core_lifecycle import AstrBotCoreLifecycle
 from astrbot.core.db import BaseDatabase
 from astrbot.core.umo_alias import build_umo_alias_map, parse_umo, serialize_umo_alias
@@ -478,6 +479,8 @@ class ConversationService:
             raise ConversationServiceError("缺少必要参数: history")
 
         history = self._normalize_history(history)
+        if isinstance(history, list):
+            history = strip_tool_discovery_metadata(history)
 
         conversation = await self.conv_mgr.get_conversation(
             unified_msg_origin=user_id,

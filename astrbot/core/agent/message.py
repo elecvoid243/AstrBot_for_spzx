@@ -192,6 +192,7 @@ class CheckpointData(BaseModel):
 
 
 CHECKPOINT_ROLE = "_checkpoint"
+DISCOVERED_TOOL_IDS_KEY = "_discovered_tool_ids"
 
 
 class WindowState(BaseModel):
@@ -247,6 +248,10 @@ class Message(BaseModel):
         default=False, alias="_tool_result_unknown", exclude=True
     )
     """Whether this result describes an unconfirmed execution outcome."""
+    discovered_tool_ids: list[str] = Field(
+        default_factory=list, alias=DISCOVERED_TOOL_IDS_KEY, exclude=True
+    )
+    """Extra tool IDs emitted by the built-in search for this tool result."""
     window: WindowState | None = Field(default=None, alias="_window", exclude=True)
     """Context window this message belongs to; internal, never sent to providers."""
     created_at: float | None = Field(default=None, alias="_created_at", exclude=True)
@@ -268,6 +273,8 @@ class Message(BaseModel):
             data["_compaction_id"] = self.compaction_id
         if self.tool_result_unknown:
             data["_tool_result_unknown"] = True
+        if self.role == "tool" and self.discovered_tool_ids:
+            data[DISCOVERED_TOOL_IDS_KEY] = self.discovered_tool_ids.copy()
         if self.window is not None:
             data["_window"] = self.window.model_dump()
         if self.created_at is not None:
@@ -394,6 +401,23 @@ def _get_checkpoint_data(message: Message | dict) -> CheckpointData | None:
         except ValidationError:
             return None
     return None
+
+
+def strip_tool_discovery_metadata(history: list[dict]) -> list[dict]:
+    """Remove host-only discovery records from externally supplied history.
+
+    Args:
+        history: Messages supplied through history replacement or import.
+
+    Returns:
+        The supplied messages with discovery records removed.
+    """
+    return [
+        {key: value for key, value in message.items() if key != DISCOVERED_TOOL_IDS_KEY}
+        if isinstance(message, dict) and DISCOVERED_TOOL_IDS_KEY in message
+        else message
+        for message in history
+    ]
 
 
 def bind_checkpoint_messages(history: list[dict]) -> list[Message]:

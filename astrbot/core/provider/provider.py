@@ -4,7 +4,12 @@ import os
 from collections.abc import AsyncGenerator, Mapping
 from typing import Literal, TypeAlias, Union
 
-from astrbot.core.agent.message import ContentPart, Message, is_checkpoint_message
+from astrbot.core.agent.message import (
+    DISCOVERED_TOOL_IDS_KEY,
+    ContentPart,
+    Message,
+    is_checkpoint_message,
+)
 from astrbot.core.agent.tool import ToolSet
 from astrbot.core.provider.entities import (
     DecisionAnswer,
@@ -229,6 +234,7 @@ class Provider(AbstractProvider):
                         not in {
                             "_compaction_id",
                             "_tool_result_unknown",
+                            DISCOVERED_TOOL_IDS_KEY,
                             "_window",
                             "_internal",
                         }

@@ -238,12 +238,14 @@ class ProviderAnthropic(Provider):
         Returns:
             The tool declarations to send with the Messages request.
         """
-        tool_list = tools.anthropic_schema()
         search = self._client_tool_search(tools, model)
         if search is None:
-            return tool_list
+            # Compatible tool sets may expose only the existing Messages serializer.
+            return tools.get_func_desc_anthropic_style()
 
-        tool_list = [tool for tool in tool_list if tool["name"] != CALL_EXTRA_TOOL]
+        tool_list = [
+            tool for tool in tools.anthropic_schema() if tool["name"] != CALL_EXTRA_TOOL
+        ]
         for tool in tool_list:
             if tool["name"] == SEARCH_EXTRA_TOOLS:
                 tool["input_schema"] = search.parameters

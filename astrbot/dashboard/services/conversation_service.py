@@ -478,9 +478,7 @@ class ConversationService:
         if history is None:
             raise ConversationServiceError("缺少必要参数: history")
 
-        history = self._normalize_history(history)
-        if isinstance(history, list):
-            history = strip_tool_discovery_metadata(history)
+        history = strip_tool_discovery_metadata(self._normalize_history(history))
 
         conversation = await self.conv_mgr.get_conversation(
             unified_msg_origin=user_id,

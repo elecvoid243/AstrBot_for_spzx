@@ -284,7 +284,9 @@ class _PermissionGuardedTool(FunctionTool):
         Returns:
             The original tool if it still holds the registration.
         """
-        if self._wrapped.active and self._mgr.get_func(self.name) is self._wrapped:
+        if self._wrapped.active and any(
+            tool is self._wrapped for tool in self._mgr.func_list
+        ):
             return self._wrapped
         return None
 
@@ -551,21 +553,17 @@ class FunctionToolManager:
             )
         return None
 
-    def get_full_tool_set(self) -> ToolSet:
-        """获取完整工具集
+    def get_full_tool_set(self, *, for_discovery: bool = False) -> ToolSet:
+        """Collect registered tools with their per-tool permission guards.
 
-        使用 ToolSet.add_tool 进行填充。对于同名工具，去重规则为：
-        - 优先保留 active=True 的工具；
-        - 当 active 状态相同时，后加载的工具会覆盖前面的工具。
+        Args:
+            for_discovery: Retain MCP registrations for source-qualified search.
+                Ordinary tool sets resolve name collisions with ToolSet.add_tool.
 
-        因此，后加载的 inactive 工具不会覆盖已激活的工具；
-        同时，MCP 工具在需要时仍可覆盖被禁用的内置工具。
-
-        Non-builtin tools are wrapped with ``_PermissionGuardedTool`` so that
-        every invocation checks the per-tool permission configured via the
-        dashboard.
+        Returns:
+            The permission-guarded tool set.
         """
-        tool_set = ToolSet()
+        tool_set = ToolSet(for_discovery=for_discovery)
         for tool in self.func_list:
             tool_set.add_tool(_PermissionGuardedTool(tool, self))
         return tool_set

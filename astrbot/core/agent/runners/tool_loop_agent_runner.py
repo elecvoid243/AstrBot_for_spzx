@@ -4905,22 +4905,29 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                             # The preview describes the complete tool output,
                             # before any overflow materialization shortens it.
                             snapshot_result_chunks.append(inline_result)
-                            inline_result = await self._materialize_large_tool_result(
-                                tool_call_id=func_tool_id,
-                                content=inline_result,
-                            )
-                            # Keep the last spilled chunk's reference: a later
-                            # chunk that stayed inline must not clear it.
-                            snapshot_result_ref = (
-                                self._tool_result_overflow_refs.pop(func_tool_id, None)
-                                or snapshot_result_ref
-                            )
+                            # Discovery results carry complete JSON definitions.
+                            if func_tool is not self._plugin_tool_search:
+                                inline_result = (
+                                    await self._materialize_large_tool_result(
+                                        tool_call_id=func_tool_id,
+                                        content=inline_result,
+                                    )
+                                )
+                                # A later inline chunk must not clear the last overflow reference.
+                                snapshot_result_ref = (
+                                    self._tool_result_overflow_refs.pop(
+                                        func_tool_id, None
+                                    )
+                                    or snapshot_result_ref
+                                )
+                                inline_result += (
+                                    self._build_repeated_tool_call_guidance(
+                                        func_tool_name, tool_call_streak
+                                    )
+                                )
                             await _append_tool_call_result(
                                 func_tool_id,
-                                inline_result
-                                + self._build_repeated_tool_call_guidance(
-                                    func_tool_name, tool_call_streak
-                                ),
+                                inline_result,
                                 raw_result_saved=True,
                             )
 

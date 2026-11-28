@@ -292,31 +292,21 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         live = (
             SubAgentPolicy.from_profile(profile) if isinstance(profile, dict) else None
         )
-        if subagent and live is not None:
-            wrapped = getattr(tool, "_wrapped", tool)
-            if (
-                tool.name in live.tools_blacklist
-                or (
-                    isinstance(wrapped, MCPTool)
-                    and cls._matches_mcp_policy(
-                        wrapped, live.mcp_blacklist, context.get_llm_tool_manager()
+        if (
+            subagent
+            and live is not None
+            and cls.denied_by_subagent_policy(tool, live, profile, context)
+        ):
+            yield mcp.types.CallToolResult(
+                content=[
+                    mcp.types.TextContent(
+                        type="text",
+                        text="Tool is unavailable under the current subagent policy.",
                     )
-                )
-                or not file_tool_allowed(
-                    tool.name,
-                    resolve_file_tool_mode(profile.get("provider_settings", {})),
-                )
-            ):
-                yield mcp.types.CallToolResult(
-                    content=[
-                        mcp.types.TextContent(
-                            type="text",
-                            text="Tool is unavailable under the current subagent policy.",
-                        )
-                    ],
-                    isError=True,
-                )
-                return
+                ],
+                isError=True,
+            )
+            return
         token = current_subagent_policy.set(live) if not subagent else None
         try:
             async with aclosing(
@@ -327,6 +317,36 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         finally:
             if token is not None:
                 current_subagent_policy.reset(token)
+
+    @classmethod
+    def denied_by_subagent_policy(
+        cls, tool, policy: SubAgentPolicy, profile, context
+    ) -> bool:
+        """Check the same live policy before advertising or executing a tool.
+
+        Args:
+            tool: The candidate registration, optionally permission guarded.
+            policy: The effective subagent policy.
+            profile: The profile containing file-access settings.
+            context: The application context used for MCP policy matching.
+
+        Returns:
+            Whether the current subagent policy disallows the tool.
+        """
+        wrapped = getattr(tool, "_wrapped", tool)
+        return (
+            tool.name in policy.tools_blacklist
+            or (
+                isinstance(wrapped, MCPTool)
+                and cls._matches_mcp_policy(
+                    wrapped, policy.mcp_blacklist, context.get_llm_tool_manager()
+                )
+            )
+            or not file_tool_allowed(
+                tool.name,
+                resolve_file_tool_mode(profile.get("provider_settings", {})),
+            )
+        )
 
     @classmethod
     async def _execute_with_policy(cls, tool, run_context, **tool_args):

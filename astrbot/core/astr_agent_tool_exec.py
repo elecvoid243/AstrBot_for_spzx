@@ -992,13 +992,14 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             toolset, fork_schema_mode = cls._build_fork_toolset(
                 run_context, tool, mcp_policy=mcp_policy
             )
-            inherited_names = {
-                (t.mcp_tool.name if for_discovery else t.name, t.mcp_policy_name)
+            # Discovery can address distinct registrations with the same exposed name.
+            inherited_mcp_registrations = {
+                id(t) if for_discovery else (t.name, t.mcp_policy_name)
                 for t in (getattr(item, "_wrapped", item) for item in toolset or ())
                 if isinstance(t, MCPTool)
             }
-            required_names = {
-                (t.mcp_tool.name if for_discovery else t.name, t.mcp_policy_name)
+            required_mcp_registrations = {
+                id(t) if for_discovery else (t.name, t.mcp_policy_name)
                 for t in (
                     getattr(item, "_wrapped", item)
                     for item in tool_mgr.get_full_tool_set(for_discovery=for_discovery)
@@ -1018,7 +1019,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                 )
                 and t.name not in SubAgentManager.policy_value("tools_blacklist")
             }
-            if not required_names <= inherited_names:
+            if not required_mcp_registrations <= inherited_mcp_registrations:
                 use_fork_context = False
                 inherit_mode = "normal"
 
@@ -1083,7 +1084,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             # keeps the host metadata out of provider serialization.
             contexts = [
                 msg.model_dump_for_context()
-                if subagent_schema_mode == "tool_discovery"
+                if subagent_schema_mode == "tool_discovery" or msg.discovered_tool_ids
                 else msg.model_dump()
                 for msg in run_context.messages
             ]
@@ -1481,6 +1482,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                     latest = SubAgentPolicy.from_profile(profile)
                     next_provider_id = prov_id
                     timeout = execution_timeout
+                    next_agent_tools = tool.agent.tools
                     if latest is not None:
                         if tool.subagent_config_id:
                             orchestrator = ctx.subagent_orchestrator
@@ -1502,6 +1504,8 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                             )
                             admitted = selected is not None
                             override = selected.provider_id if selected else None
+                            if selected is not None:
+                                next_agent_tools = selected.agent.tools
                         else:
                             admitted = latest.dynamic_enabled
                             override = tool.provider_id or latest.default_provider_id
@@ -1536,12 +1540,14 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                         next_schema_mode = "full"
                     next_for_discovery = next_schema_mode == "tool_discovery"
                     next_tools = toolset
-                    if next_for_discovery != for_discovery:
+                    if next_for_discovery != for_discovery or (
+                        next_for_discovery and not use_fork_context
+                    ):
                         policy_token = current_subagent_policy.set(latest)
                         try:
                             next_tools = cls._build_handoff_toolset(
                                 run_context,
-                                tool.agent.tools,
+                                next_agent_tools,
                                 mcp_policy=mcp_policy,
                                 for_discovery=next_for_discovery,
                             )

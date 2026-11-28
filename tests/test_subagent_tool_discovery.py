@@ -16,6 +16,7 @@ from astrbot.core.platform.platform_metadata import PlatformMetadata
 from astrbot.core.platform.sources.webchat.webchat_event import WebChatMessageEvent
 from astrbot.core.star.context import Context
 from astrbot.core.subagent_manager import SubAgentConfig, SubAgentManager
+from astrbot.core.subagent_orchestrator import SubAgentOrchestrator
 from astrbot.core.utils.webchat_access import DashboardPrincipal
 from tests.test_plugin_tool_discovery import RecordingProvider
 from tests.test_plugin_tool_discovery import add_mcp_source as add_mcp_source
@@ -303,17 +304,18 @@ async def test_fork_uses_the_child_toolset_when_an_inherent_mcp_tool_is_missing(
     assert rooms_call.call_args.kwargs["tool_name"] == "rooms_lookup"
 
 
-@pytest.mark.asyncio
-async def test_retained_child_preserves_discovery_prefix_and_applies_new_mode(
-    handoff_env, delegation
-):
-    """A WebChat follow-up preserves the prefix and resolves its own schema mode.
+@pytest.fixture
+def retained_delegation(handoff_env, delegation):
+    """Configure the delegation to create a retained WebChat conversation.
 
     Args:
         handoff_env: Isolated WebChat progress sink.
         delegation: Conversation tools and recording provider setup.
+
+    Returns:
+        The calendar, registered handoff and settings for the retained conversation.
     """
-    calendar, _ = delegation
+    calendar, handoff = delegation
     message = AstrBotMessage()
     message.type = MessageType.FRIEND_MESSAGE
     message.message_id = "parent-request"
@@ -321,12 +323,27 @@ async def test_retained_child_preserves_discovery_prefix_and_applies_new_mode(
     message.session_id = "webchat!user!discovery"
     message.message = []
     calendar.event = WebChatMessageEvent(
-        "", message, PlatformMetadata(name="webchat", description="", id="webchat"),
+        "",
+        message,
+        PlatformMetadata(name="webchat", description="", id="webchat"),
         message.session_id,
     )
     calendar.context.get_current_chat_provider_id = AsyncMock(return_value="recording")
     misc = {"tool_schema_mode": "tool_discovery"}
     calendar.profile["agent_runner"] = {"config": {"misc": misc}}
+    return calendar, handoff, misc
+
+
+@pytest.mark.asyncio
+async def test_retained_child_preserves_discovery_prefix_and_applies_new_mode(
+    retained_delegation,
+):
+    """A WebChat follow-up preserves the prefix and resolves its own schema mode.
+
+    Args:
+        retained_delegation: Conversation tools and WebChat progress sink.
+    """
+    calendar, _, misc = retained_delegation
     umo = calendar.event.unified_msg_origin
     config = SubAgentConfig(name="researcher", tools={"calendar_availability"})
     _, handoff = await SubAgentManager.create_subagent(umo, config)
@@ -362,11 +379,63 @@ async def test_retained_child_preserves_discovery_prefix_and_applies_new_mode(
     first_tools, first_contexts = provider.requests[2]
     followup_tools, followup_contexts = provider.requests[4]
     assert followup_tools == first_tools
-    assert followup_contexts[:len(first_contexts)] == first_contexts
+    assert followup_contexts[: len(first_contexts)] == first_contexts
     full_tools, full_contexts = provider.requests[6]
     assert "search_extra_tools" not in {tool["function"]["name"] for tool in full_tools}
     assert "Available extra tool sources" not in full_contexts[0]["content"]
     assert calendar.calls == [19, 20, 19]
+
+
+@pytest.mark.asyncio
+async def test_retained_independent_child_uses_the_updated_static_tool_list(
+    retained_delegation,
+):
+    """Removing a tool from a static agent takes effect on its next request.
+
+    Args:
+        retained_delegation: Conversation tools and WebChat progress sink.
+    """
+    calendar, handoff, _ = retained_delegation
+    handoff.subagent_config_id = "researcher-id"
+    calendar.profile["subagent_policy"].update(
+        context_inherit_mode="normal", agent_ids=[handoff.subagent_config_id]
+    )
+    orchestrator = SubAgentOrchestrator(calendar.manager, None)
+    orchestrator.handoffs = [handoff]
+    calendar.context.subagent_orchestrator = orchestrator
+    umo = calendar.event.unified_msg_origin
+    SubAgentManager.register_static_subagent(umo, handoff)
+    session = SubAgentManager.get_session(umo)
+    session.retained_instances.add(session.subagents["researcher"].instance_id)
+
+    async def call_previous_tool():
+        return extra_tool_call(provider, 3, day=20)
+
+    provider = RecordingProvider(
+        [
+            ("search_extra_tools", {"query": "availability"}),
+            (handoff.name, {"input": "Find the calendar."}),
+            ("search_extra_tools", {"query": "availability"}),
+            None,
+            None,
+            ("search_extra_tools", {"query": "availability"}),
+            call_previous_tool,
+            None,
+        ]
+    )
+    await delegate(calendar, handoff, provider)
+    updated_handoff = HandoffTool(Agent(name="researcher", tools=["reserved_tool"]))
+    updated_handoff.subagent_config_id = handoff.subagent_config_id
+    orchestrator.handoffs = [updated_handoff]
+    conversation = next(iter(session.conversations.values()))
+    await conversation.resume(
+        "Check day 20.", DashboardPrincipal("user", "user", "user", "User"), []
+    )
+
+    assert "Available extra tool sources" not in provider.requests[5][1][0]["content"]
+    assert "No matching extra tools" in provider.requests[6][1][-1]["content"]
+    assert "Permission denied" in provider.requests[7][1][-1]["content"]
+    assert calendar.calls == []
 
 
 def found_tool_id(provider, request_index):

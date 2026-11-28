@@ -10,16 +10,30 @@ from astrbot.core.agent.agent import Agent
 from astrbot.core.agent.handoff import HandoffTool
 from astrbot.core.astr_agent_context import AstrAgentContext
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
+from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
+from astrbot.core.platform.message_type import MessageType
+from astrbot.core.platform.platform_metadata import PlatformMetadata
+from astrbot.core.platform.sources.webchat.webchat_event import WebChatMessageEvent
 from astrbot.core.star.context import Context
-from astrbot.core.subagent_manager import SubAgentManager
+from astrbot.core.subagent_manager import SubAgentConfig, SubAgentManager
+from astrbot.core.utils.webchat_access import DashboardPrincipal
 from tests.test_plugin_tool_discovery import RecordingProvider
 from tests.test_plugin_tool_discovery import add_mcp_source as add_mcp_source
 from tests.test_plugin_tool_discovery import calendar_tools as calendar_tools
+from tests.unit.test_astr_agent_tool_exec import handoff_env as handoff_env
 
 
 @pytest.fixture
 def delegation(calendar_tools, monkeypatch):
-    """Wire a registered handoff to the production child runner and a test provider."""
+    """Wire a handoff to the production child runner.
+
+    Args:
+        calendar_tools: Registered tools, operating profile and tool call log.
+        monkeypatch: Isolates subagent session state.
+
+    Returns:
+        The calendar fixture and handoff to expose to the parent.
+    """
     monkeypatch.setattr(SubAgentManager, "_sessions", {})
     monkeypatch.setattr(SubAgentManager, "_history_enabled", False)
     calendar = calendar_tools
@@ -242,22 +256,159 @@ async def test_delegate_can_discover_the_allowed_mcp_source_with_a_shared_tool_n
     blocked_call.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_fork_uses_the_child_toolset_when_an_inherent_mcp_tool_is_missing(
+    delegation, add_mcp_source
+):
+    """Distinct MCP definitions with the same exposed name are checked separately.
+
+    Args:
+        delegation: Configured real handoff with a recording provider boundary.
+        add_mcp_source: MCP registration with observable transport.
+    """
+    calendar, handoff = delegation
+    rooms_call = add_mcp_source(
+        "rooms",
+        [
+            ("rooms.lookup", "Check room booking."),
+            ("rooms_lookup", "Inspect booking capacity."),
+        ],
+    )
+    dynamic = calendar.profile["subagent_policy"]["dynamic_agents"]
+    dynamic["mcp_inherent"] = ["runtime:rooms"]
+    handoff.agent.tools = []
+    parent_tools = calendar.manager.get_full_tool_set(for_discovery=True)
+    parent_tools.tools = [
+        item for item in parent_tools if item.description != "Inspect booking capacity."
+    ]
+
+    async def call_child_search_result():
+        return extra_tool_call(provider, 3, day=17)
+
+    provider = RecordingProvider(
+        [
+            ("search_extra_tools", {"query": "booking"}),
+            (handoff.name, {"input": "Inspect booking capacity."}),
+            ("search_extra_tools", {"query": "capacity"}),
+            call_child_search_result,
+            None,
+            None,
+        ]
+    )
+    await delegate(calendar, handoff, provider, parent_tools=parent_tools)
+
+    assert "Inspect booking capacity." in provider.requests[3][1][-1]["content"]
+    assert "rooms confirmed." in provider.requests[4][1][-1]["content"]
+    rooms_call.assert_awaited_once()
+    assert rooms_call.call_args.kwargs["tool_name"] == "rooms_lookup"
+
+
+@pytest.mark.asyncio
+async def test_retained_child_preserves_discovery_prefix_and_applies_new_mode(
+    handoff_env, delegation
+):
+    """A WebChat follow-up preserves the prefix and resolves its own schema mode.
+
+    Args:
+        handoff_env: Isolated WebChat progress sink.
+        delegation: Conversation tools and recording provider setup.
+    """
+    calendar, _ = delegation
+    message = AstrBotMessage()
+    message.type = MessageType.FRIEND_MESSAGE
+    message.message_id = "parent-request"
+    message.sender = MessageMember("user", "User")
+    message.session_id = "webchat!user!discovery"
+    message.message = []
+    calendar.event = WebChatMessageEvent(
+        "", message, PlatformMetadata(name="webchat", description="", id="webchat"),
+        message.session_id,
+    )
+    calendar.context.get_current_chat_provider_id = AsyncMock(return_value="recording")
+    misc = {"tool_schema_mode": "tool_discovery"}
+    calendar.profile["agent_runner"] = {"config": {"misc": misc}}
+    umo = calendar.event.unified_msg_origin
+    config = SubAgentConfig(name="researcher", tools={"calendar_availability"})
+    _, handoff = await SubAgentManager.create_subagent(umo, config)
+    session = SubAgentManager.get_session(umo)
+    session.retained_instances.add(config.instance_id)
+
+    async def followup_tool():
+        return extra_tool_call(provider, 1, day=19)
+
+    provider = RecordingProvider(
+        [
+            ("search_extra_tools", {"query": "availability"}),
+            (handoff.name, {"input": "Keep checking the calendar."}),
+            None,
+            None,
+            followup_tool,
+            None,
+            ("calendar_availability", {"day": 20}),
+            None,
+            followup_tool,
+            None,
+        ]
+    )
+    await delegate(calendar, handoff, provider)
+    conversation = next(iter(session.conversations.values()))
+    user = DashboardPrincipal("user", "user", "user", "User")
+    await conversation.resume("Check day 19.", user, [])
+    misc["tool_schema_mode"] = "full"
+    await conversation.resume("Check day 20.", user, [])
+    misc["tool_schema_mode"] = "tool_discovery"
+    await conversation.resume("Check day 19 again.", user, [])
+
+    first_tools, first_contexts = provider.requests[2]
+    followup_tools, followup_contexts = provider.requests[4]
+    assert followup_tools == first_tools
+    assert followup_contexts[:len(first_contexts)] == first_contexts
+    full_tools, full_contexts = provider.requests[6]
+    assert "search_extra_tools" not in {tool["function"]["name"] for tool in full_tools}
+    assert "Available extra tool sources" not in full_contexts[0]["content"]
+    assert calendar.calls == [19, 20, 19]
+
+
 def found_tool_id(provider, request_index):
-    """Read the opaque tool identifier advertised by the recorded search."""
+    """Read the opaque tool identifier advertised by the recorded search.
+
+    Args:
+        provider: Provider recording requests.
+        request_index: Request carrying the search result.
+
+    Returns:
+        The first match's tool identifier.
+    """
     result = provider.requests[request_index][1][-1]["content"]
     return json.loads(result)["tools"][0]["tool_id"]
 
 
 def extra_tool_call(provider, request_index, *, day):
-    """Call the opaque identifier advertised in a recorded search result."""
+    """Call the opaque identifier advertised in a recorded search result.
+
+    Args:
+        provider: Provider recording requests.
+        request_index: Request carrying the search result.
+        day: Valid argument for the advertised tool.
+
+    Returns:
+        A tool call for the scripted provider to emit.
+    """
     return "call_extra_tool", {
         "tool_id": found_tool_id(provider, request_index),
         "arguments": {"day": day},
     }
 
 
-async def delegate(calendar, handoff, provider):
-    """Run the parent's search and handoff through the production tool loop."""
+async def delegate(calendar, handoff, provider, *, parent_tools=None):
+    """Run the parent's search and handoff through the production tool loop.
+
+    Args:
+        calendar: Current conversation and registered tools.
+        handoff: Tool the parent uses to delegate.
+        provider: Recording provider shared by parent and child.
+        parent_tools: Initial tool selection when the parent uses a subset.
+    """
     provider.provider_config["id"] = "recording"
     event = calendar.event
     context = calendar.context
@@ -266,7 +417,7 @@ async def delegate(calendar, handoff, provider):
         inst_map={"recording": provider},
     )
     agent = AstrAgentContext(context=context, event=event, extra={})
-    tools = calendar.manager.get_full_tool_set(for_discovery=True)
+    tools = parent_tools or calendar.manager.get_full_tool_set(for_discovery=True)
     tools.add_tool(handoff)
     await context.tool_loop_agent(
         event=event,

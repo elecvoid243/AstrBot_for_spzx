@@ -24,7 +24,10 @@ from astrbot.core.astr_agent_context import AstrAgentContext
 from astrbot.core.astr_main_agent_resources import (
     BACKGROUND_TASK_RESULT_WOKE_SYSTEM_PROMPT,
 )
-from astrbot.core.config.agent_runner import resolve_context_compression_config
+from astrbot.core.config.agent_runner import (
+    TOOL_SCHEMA_MODES,
+    resolve_context_compression_config,
+)
 from astrbot.core.cron.events import CronMessageEvent
 from astrbot.core.message.components import Image
 from astrbot.core.message.message_event_result import (
@@ -990,23 +993,26 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                 run_context, tool, mcp_policy=mcp_policy
             )
             inherited_names = {
-                (t.name, getattr(t, "_wrapped", t).mcp_policy_name)
-                for t in (toolset.tools if toolset else [])
-                if isinstance(getattr(t, "_wrapped", t), MCPTool)
+                (t.mcp_tool.name if for_discovery else t.name, t.mcp_policy_name)
+                for t in (getattr(item, "_wrapped", item) for item in toolset or ())
+                if isinstance(t, MCPTool)
             }
             required_names = {
-                (t.name, getattr(t, "_wrapped", t).mcp_policy_name)
-                for t in tool_mgr.get_full_tool_set(for_discovery=for_discovery)
-                if isinstance(getattr(t, "_wrapped", t), MCPTool)
+                (t.mcp_tool.name if for_discovery else t.name, t.mcp_policy_name)
+                for t in (
+                    getattr(item, "_wrapped", item)
+                    for item in tool_mgr.get_full_tool_set(for_discovery=for_discovery)
+                )
+                if isinstance(t, MCPTool)
                 and t.active
                 and cls._matches_mcp_policy(
-                    getattr(t, "_wrapped", t),
+                    t,
                     SubAgentManager.policy_value("mcp_inherent"),
                     tool_mgr,
                     inherent=True,
                 )
                 and not cls._matches_mcp_policy(
-                    getattr(t, "_wrapped", t),
+                    t,
                     SubAgentManager.policy_value("mcp_blacklist"),
                     tool_mgr,
                 )
@@ -1336,6 +1342,11 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
 
         # 构建 tool_loop_agent 协程
         tool_call_timeout = run_context.tool_call_timeout
+        previous_discovery_summary = (
+            getattr(main_runner, "tool_discovery_summary", None)
+            if use_fork_context and for_discovery
+            else None
+        )
 
         async def _run_subagent(
             next_prompt=prompt_text,
@@ -1345,8 +1356,22 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             next_provider_id=None,
             next_images=None,
             next_content=None,
+            next_tools=None,
+            next_schema_mode=None,
         ):
-            return await ctx.tool_loop_agent(
+            nonlocal previous_discovery_summary
+            prepared_runner = None
+
+            def _capture_runner(runner):
+                nonlocal prepared_runner
+                prepared_runner = runner
+                if next_event is None:
+                    _on_runner_ready(runner)
+
+            schema_mode = (
+                subagent_schema_mode if next_event is None else next_schema_mode
+            )
+            result = await ctx.tool_loop_agent(
                 event=next_event or event,
                 chat_provider_id=next_provider_id or prov_id,
                 prompt=next_prompt,
@@ -1354,7 +1379,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                 system_prompt=""
                 if next_history and next_history[0].get("role") == "system"
                 else system_prompt,
-                tools=toolset,
+                tools=toolset if next_event is None else next_tools,
                 contexts=next_history if next_event else contexts,
                 max_steps=agent_max_step,
                 tool_call_timeout=tool_call_timeout,
@@ -1365,7 +1390,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                 else extra_content_parts,
                 trace_span=subagent_trace,
                 response_sink=sink,
-                on_runner_ready=None if next_event else _on_runner_ready,
+                on_runner_ready=_capture_runner,
                 agent_context=(
                     AstrAgentContext(
                         context=ctx,
@@ -1374,29 +1399,32 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                         extra={
                             "is_subagent": True,
                             "subagent_name": agent_name,
-                            "denied_tools": denied_subagent_tools,
+                            "denied_tools": SubAgentManager.get_main_agent_only_tools()
+                            | {
+                                item.name
+                                for item in next_tools or ()
+                                if isinstance(
+                                    getattr(item, "_wrapped", item), HandoffTool
+                                )
+                            },
                         },
                     )
                     if next_event
                     else subagent_agent_context
                 ),
+                **({"tool_schema_mode": schema_mode} if schema_mode else {}),
                 **(
-                    {"tool_schema_mode": subagent_schema_mode}
-                    if subagent_schema_mode
-                    else {}
-                ),
-                **(
-                    {
-                        "inherited_tool_discovery_summary": main_runner.tool_discovery_summary
-                    }
-                    if use_fork_context
-                    and subagent_schema_mode == "tool_discovery"
-                    and next_event is None
+                    {"inherited_tool_discovery_summary": previous_discovery_summary}
+                    if previous_discovery_summary is not None
                     else {}
                 ),
                 **({"llm_params": fork_llm_params} if fork_llm_params else {}),
                 **compress_kwargs,
             )
+            previous_discovery_summary = getattr(
+                prepared_runner, "tool_discovery_summary", None
+            )
+            return result
 
         conversation = None
         if sink and session and sink.instance_id:
@@ -1498,11 +1526,34 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                             )
                             return
                         timeout = latest.execution_timeout
+                    next_schema_mode = (
+                        profile.get("agent_runner", {})
+                        .get("config", {})
+                        .get("misc", {})
+                        .get("tool_schema_mode", "full")
+                    )
+                    if next_schema_mode not in TOOL_SCHEMA_MODES:
+                        next_schema_mode = "full"
+                    next_for_discovery = next_schema_mode == "tool_discovery"
+                    next_tools = toolset
+                    if next_for_discovery != for_discovery:
+                        policy_token = current_subagent_policy.set(latest)
+                        try:
+                            next_tools = cls._build_handoff_toolset(
+                                run_context,
+                                tool.agent.tools,
+                                mcp_policy=mcp_policy,
+                                for_discovery=next_for_discovery,
+                            )
+                        finally:
+                            current_subagent_policy.reset(policy_token)
                     run = _run_subagent(
                         text,
                         next_event=follow_up,
                         next_history=previous,
                         next_provider_id=next_provider_id,
+                        next_tools=next_tools,
+                        next_schema_mode=next_schema_mode,
                         next_images=[
                             part["path"]
                             for part in attachments

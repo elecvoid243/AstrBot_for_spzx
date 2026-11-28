@@ -586,13 +586,15 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         custom_token_counter: TokenCounter | None = None,
         custom_compressor: ContextCompressor | None = None,
         tool_schema_mode: str | None = "full",
-        inherited_tool_discovery_summary: str | None = None,
         repeated_tool_notice_enabled: bool = True,
         repeated_tool_notice_threshold: int = REPEATED_TOOL_NOTICE_DEFAULT_THRESHOLD,
         fallback_providers: list[Provider] | None = None,
         request_max_retries: int | None = None,
         tool_result_overflow_dir: str | None = None,
         read_tool: FunctionTool | None = None,
+        *,
+        # None means no inherited system prompt. A fork can inherit an empty summary.
+        inherited_tool_discovery_summary: str | None = None,
         **kwargs: T.Any,
     ) -> None:
         self.req = request
@@ -769,7 +771,6 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self.tool_discovery_raw_tool_set = None
         self.tool_discovery_summary = ""
         self._plugin_tool_search: PluginToolSearch | None = None
-        system_prompt = self.req.system_prompt
         if tool_schema_mode == "skills_like":
             tool_set = self.req.func_tool
             if not tool_set:
@@ -782,14 +783,14 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         elif tool_schema_mode == "tool_discovery" and self.req.func_tool:
             self.tool_discovery_raw_tool_set = self.req.func_tool
             self._plugin_tool_search = PluginToolSearch(self.req)
-            await self._plugin_tool_search.prepare(self.req.func_tool, self.run_context)
-            self.tool_discovery_summary = self.req.system_prompt[len(system_prompt) :]
+            self.tool_discovery_summary = await self._plugin_tool_search.prepare(
+                self.req.func_tool, self.run_context
+            )
 
         # append existing messages in the run context
         messages = bind_checkpoint_messages(request.contexts or [])
         if (
-            tool_schema_mode == "tool_discovery"
-            and inherited_tool_discovery_summary is not None
+            inherited_tool_discovery_summary is not None
             and messages
             and messages[0].role == "system"
             and isinstance(messages[0].content, str)
@@ -805,7 +806,8 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                     messages[0] = messages[0].model_copy(update={"content": content})
                 else:
                     messages.pop(0)
-            self.req.system_prompt = system_prompt
+        else:
+            request.system_prompt += self.tool_discovery_summary
         repetition_cfg = self.get_repetition_sanitize_config()
         if messages and repetition_cfg.enabled:
             messages = await asyncio.to_thread(

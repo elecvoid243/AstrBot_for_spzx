@@ -132,6 +132,7 @@ from ..message import (
     WindowState,
     bind_checkpoint_messages,
     latest_window_state,
+    retain_discovered_tool_ids,
 )
 from ..notes_store import list_notes
 from ..plugin_tool_discovery import (
@@ -597,6 +598,9 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         request_max_retries: int | None = None,
         tool_result_overflow_dir: str | None = None,
         read_tool: FunctionTool | None = None,
+        *,
+        # None means no inherited system prompt. A fork can inherit an empty summary.
+        inherited_tool_discovery_summary: str | None = None,
         **kwargs: T.Any,
     ) -> None:
         self.req = request
@@ -770,6 +774,8 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self.tool_schema_mode = tool_schema_mode
         self._tool_schema_param_set = None
         self._skill_like_raw_tool_set = None
+        self.tool_discovery_raw_tool_set = None
+        self.tool_discovery_summary = ""
         self._plugin_tool_search: PluginToolSearch | None = None
         if tool_schema_mode == "skills_like":
             tool_set = self.req.func_tool
@@ -781,11 +787,33 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             # MODIFIE the req.func_tool to use light tool schemas
             self.req.func_tool = light_set
         elif tool_schema_mode == "tool_discovery" and self.req.func_tool:
+            self.tool_discovery_raw_tool_set = self.req.func_tool
             self._plugin_tool_search = PluginToolSearch(self.req)
-            await self._plugin_tool_search.prepare(self.req.func_tool, self.run_context)
+            self.tool_discovery_summary = await self._plugin_tool_search.prepare(
+                self.req.func_tool, self.run_context
+            )
 
         # append existing messages in the run context
         messages = bind_checkpoint_messages(request.contexts or [])
+        if (
+            inherited_tool_discovery_summary is not None
+            and messages
+            and messages[0].role == "system"
+            and isinstance(messages[0].content, str)
+            and messages[0].content.endswith(inherited_tool_discovery_summary)
+        ):
+            # Keep the parent's prefix if both agents have the same sources.
+            if self.tool_discovery_summary != inherited_tool_discovery_summary:
+                content = (
+                    messages[0].content.removesuffix(inherited_tool_discovery_summary)
+                    + self.tool_discovery_summary
+                )
+                if content:
+                    messages[0] = messages[0].model_copy(update={"content": content})
+                else:
+                    messages.pop(0)
+        else:
+            request.system_prompt += self.tool_discovery_summary
         repetition_cfg = self.get_repetition_sanitize_config()
         if messages and repetition_cfg.enabled:
             messages = await asyncio.to_thread(
@@ -899,8 +927,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             self._plugin_tool_search.discovered.update(
                 tool_id
                 for message in self.run_context.messages
-                if message.role == "tool" and not message.tool_result_unknown
-                for tool_id in message.discovered_tool_ids
+                for tool_id in message.recorded_discovery_ids
             )
 
     async def _save_call_checkpoint(
@@ -1458,7 +1485,11 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         result = list(messages)
         limit = self.TOOL_RESULT_PREVIEW_MAX_ESTIMATED_TOKENS
         for index, message in enumerate(messages):
-            if message.role != "tool" or message.tool_result_unknown:
+            if (
+                message.role != "tool"
+                or message.tool_result_unknown
+                or message.recorded_discovery_ids
+            ):
                 continue
             if self._tool_result_token_counter.count_tokens([message]) <= limit:
                 continue
@@ -2105,7 +2136,9 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 contexts
             )
             self._on_context_reset(truncator.discarded_prefix(contexts))
-            contexts = truncator.reset_to_latest_round(contexts)
+            contexts = retain_discovered_tool_ids(
+                contexts, truncator.reset_to_latest_round(contexts)
+            )
             self.run_context.messages = contexts
             tokens_after = self.request_context_manager.token_counter.count_tokens(
                 contexts

@@ -291,11 +291,20 @@ class Context:
 
         agent_hooks = kwargs.get("agent_hooks") or BaseAgentRunHooks[AstrAgentContext]()
         agent_context = kwargs.get("agent_context")
+        runner_messages = kwargs.get("runner_messages")
+        retain_context_metadata = (
+            runner_messages is not None
+            or kwargs.get("tool_schema_mode") == "tool_discovery"
+        )
 
         context_ = []
         for msg in contexts or []:
             if isinstance(msg, Message):
-                context_.append(msg.model_dump())
+                context_.append(
+                    msg.model_dump_for_context()
+                    if retain_context_metadata
+                    else msg.model_dump()
+                )
             else:
                 context_.append(msg)
 
@@ -393,13 +402,12 @@ class Context:
         llm_resp = agent_runner.get_final_llm_resp()
         if not llm_resp:
             raise Exception("Agent did not produce a final LLM response")
-        if kwargs.get("runner_messages", None) is not None:
-            runner_messages = kwargs.get("runner_messages")
+        if runner_messages is not None:
             for msg in agent_runner.run_context.messages:
                 if msg.internal:
                     # Kernel control text is not a conversation turn.
                     continue
-                runner_messages.append(msg.model_dump())
+                runner_messages.append(msg.model_dump_for_context())
         return llm_resp
 
     async def get_current_chat_provider_id(self, umo: str) -> str:

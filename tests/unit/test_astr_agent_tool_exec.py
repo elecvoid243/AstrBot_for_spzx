@@ -1283,7 +1283,7 @@ async def test_retained_handoff_runs_next_user_turn_with_previous_model_context(
     conversation = next(iter(runtime.conversations.values()))
     assert conversation.ready.is_set()
     await conversation.resume(
-        "continue here", DashboardPrincipal("user", "user", "user", "User")
+        "continue here", DashboardPrincipal("user", "user", "user", "User"), []
     )
 
     payload = provider.text_chat.await_args.kwargs["contexts"]

@@ -160,6 +160,44 @@ def test_compresses_and_saves() -> None:
     assert any("压缩完成" in t for t in texts)
 
 
+def test_compact_keeps_tool_recovery_id_in_saved_history() -> None:
+    tool_id = "plugin:calendar:read"
+    history = _history("Find dates. " * 100, "Found dates.", "Thanks", "Done.")
+    history[1:1] = [
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "search",
+                    "type": "function",
+                    "function": {"name": "search_extra_tools", "arguments": "{}"},
+                }
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "search",
+            "content": "Calendar parameter definition",
+            "_discovered_tool_ids": [tool_id],
+        },
+    ]
+    conv_manager = _make_conv_manager(history=history)
+    plugin = Main(
+        context=_make_context(provider=_make_provider(), conv_manager=conv_manager)
+    )
+
+    asyncio.run(plugin.compact(_make_event()))
+
+    saved = conv_manager.last_updated_history
+    assert "Calendar parameter definition" not in json.dumps(saved)
+    assert any(
+        message.get("_discovered_tool_ids") == [tool_id]
+        and tool_id in message["content"]
+        for message in saved
+    )
+
+
 def test_no_op_when_llm_fails_keeps_history() -> None:
     history = _history("u1", "a1", "u2", "a2", "u3", "a3")
     conv_manager = _make_conv_manager(history=history)

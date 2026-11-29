@@ -58,7 +58,6 @@ def delegation(calendar_tools, monkeypatch):
     handoff = HandoffTool(Agent(name="researcher", tools=["calendar_availability"]))
     calendar.profile["subagent_policy"] = {
         "main_enable": True,
-        "context_inherit_mode": "fork",
         "dynamic_agents": {"enabled": True},
     }
     return calendar, handoff
@@ -79,7 +78,7 @@ async def test_fork_reuses_discovery_and_keeps_the_provider_prefix(delegation):
     provider = RecordingProvider(
         [
             ("search_extra_tools", {"query": "availability"}),
-            (handoff.name, {"input": "Check day 17"}),
+            (handoff.name, {"input": "Check day 17", "context_mode": "fork"}),
             call_discovered_tool,
             None,
             None,
@@ -105,7 +104,7 @@ async def test_independent_delegate_searches_its_own_sources(delegation, monkeyp
         monkeypatch: Enables history for successive tasks in the child session.
     """
     calendar, handoff = delegation
-    calendar.profile["subagent_policy"]["context_inherit_mode"] = "normal"
+    calendar.profile["subagent_policy"]["context_inherit_mode"] = "fork"
     monkeypatch.setattr(SubAgentManager, "_history_enabled", True)
 
     async def call_parent_tool():
@@ -115,7 +114,7 @@ async def test_independent_delegate_searches_its_own_sources(delegation, monkeyp
         return extra_tool_call(provider, 4, day=18)
 
     async def reuse_child_tool():
-        return extra_tool_call(provider, 4, day=19)
+        return extra_tool_call(provider, 8, day=19)
 
     provider = RecordingProvider(
         [
@@ -125,7 +124,8 @@ async def test_independent_delegate_searches_its_own_sources(delegation, monkeyp
             ("search_extra_tools", {"query": "availability"}),
             call_child_tool,
             None,
-            (handoff.name, {"input": "Check the next day."}),
+            (handoff.name, {"input": "Check the next day.", "context_mode": "normal"}),
+            ("search_extra_tools", {"query": "availability"}),
             reuse_child_tool,
             None,
             None,
@@ -145,7 +145,8 @@ async def test_independent_delegate_searches_its_own_sources(delegation, monkeyp
     assert "has not been discovered" in provider.requests[3][1][-1]["content"]
     assert calendar.calls == [18, 19]
     assert "Free on day 18." in provider.requests[5][1][-1]["content"]
-    assert "Free on day 19." in provider.requests[8][1][-1]["content"]
+    assert "Check available days." not in json.dumps(provider.requests[7][1])
+    assert "Free on day 19." in provider.requests[9][1][-1]["content"]
 
 
 @pytest.mark.asyncio
@@ -167,7 +168,7 @@ async def test_fork_checks_live_mcp_permissions_at_each_discovery_step(
     async def start_child():
         if revoke_before_child_starts:
             dynamic["mcp_blacklist"] = ["runtime:rooms"]
-        return handoff.name, {"input": "Check room booking."}
+        return handoff.name, {"input": "Check room booking.", "context_mode": "fork"}
 
     async def retrieve_definition():
         return "search_extra_tools", {"tool_id": found_tool_id(provider, 1)}
@@ -229,7 +230,6 @@ async def test_delegate_can_discover_the_allowed_mcp_source_with_a_shared_tool_n
     allowed_call = add_mcp_source("allowed", [("rooms.lookup", "Check room booking.")])
     blocked_call = add_mcp_source("blocked", [("rooms.lookup", "Check room booking.")])
     policy = calendar.profile["subagent_policy"]
-    policy["context_inherit_mode"] = inheritance
     policy["dynamic_agents"]["mcp_blacklist"] = ["runtime:blocked"]
 
     async def call_child_search_result():
@@ -238,7 +238,10 @@ async def test_delegate_can_discover_the_allowed_mcp_source_with_a_shared_tool_n
     provider = RecordingProvider(
         [
             ("search_extra_tools", {"query": "booking"}),
-            (handoff.name, {"input": "Check room booking."}),
+            (
+                handoff.name,
+                {"input": "Check room booking.", "context_mode": inheritance},
+            ),
             ("search_extra_tools", {"query": "booking"}),
             call_child_search_result,
             None,
@@ -289,7 +292,10 @@ async def test_fork_uses_the_child_toolset_when_an_inherent_mcp_tool_is_missing(
     provider = RecordingProvider(
         [
             ("search_extra_tools", {"query": "booking"}),
-            (handoff.name, {"input": "Inspect booking capacity."}),
+            (
+                handoff.name,
+                {"input": "Inspect booking capacity.", "context_mode": "fork"},
+            ),
             ("search_extra_tools", {"query": "capacity"}),
             call_child_search_result,
             None,
@@ -356,7 +362,10 @@ async def test_retained_child_preserves_discovery_prefix_and_applies_new_mode(
     provider = RecordingProvider(
         [
             ("search_extra_tools", {"query": "availability"}),
-            (handoff.name, {"input": "Keep checking the calendar."}),
+            (
+                handoff.name,
+                {"input": "Keep checking the calendar.", "context_mode": "fork"},
+            ),
             None,
             None,
             followup_tool,
@@ -397,9 +406,7 @@ async def test_retained_independent_child_uses_the_updated_static_tool_list(
     """
     calendar, handoff, _ = retained_delegation
     handoff.subagent_config_id = "researcher-id"
-    calendar.profile["subagent_policy"].update(
-        context_inherit_mode="normal", agent_ids=[handoff.subagent_config_id]
-    )
+    calendar.profile["subagent_policy"]["agent_ids"] = [handoff.subagent_config_id]
     orchestrator = SubAgentOrchestrator(calendar.manager, None)
     orchestrator.handoffs = [handoff]
     calendar.context.subagent_orchestrator = orchestrator

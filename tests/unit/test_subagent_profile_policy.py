@@ -24,6 +24,7 @@ def test_legacy_policy_migrates_once_per_existing_profile():
 
     legacy = {
         "main_enable": True,
+        "context_inherit_mode": "fork",
         "agents": [{"name": "reviewer", "enabled": True}],
         "dynamic_agents": {"max_subagent_count": 3},
     }
@@ -31,6 +32,7 @@ def test_legacy_policy_migrates_once_per_existing_profile():
     SubAgentOrchestrator.migrate_profiles(profiles, legacy)
     agent_id = legacy["agents"][0]["id"]
     assert profiles["review"]["subagent_policy"]["agent_ids"] == [agent_id]
+    assert "context_inherit_mode" not in profiles["review"]["subagent_policy"]
     profiles["default"]["subagent_policy"]["dynamic_agents"]["max_subagent_count"] = 9
     profiles["new"] = Config(subagent_policy=None)
     SubAgentOrchestrator.migrate_profiles(profiles, legacy)

@@ -76,6 +76,24 @@ describe("Subagent configuration snapshots", () => {
       expect(wrapper.text()).toContain(text);
   });
 
+  it("shows the effective mode and explains when a fork request falls back", async () => {
+    vi.mocked(chatApi.getSubagentConfiguration).mockResolvedValue({
+      data: {
+        status: "ok",
+        data: {
+          ...configuration,
+          requested_context_mode: "fork",
+          context_mode_fallback_reason: "context_limit",
+        },
+      },
+    } as never);
+    const wrapper = dialog();
+    await flushPromises();
+    expect(wrapper.text()).toContain("subagentConfig.effectiveContextModenormal");
+    expect(wrapper.text()).toContain("subagentConfig.requestedContextModefork");
+    expect(wrapper.text()).toContain("subagentConfig.contextFallbackReasons.context_limit");
+  });
+
   it("identifies legacy invocations without guessing from a same-name agent", async () => {
     vi.mocked(chatApi.getSubagentConfiguration).mockResolvedValue({
       data: { status: "ok", data: {} },

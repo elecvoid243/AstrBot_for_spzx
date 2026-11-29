@@ -1,5 +1,6 @@
-"""Tests for subagent context inherit modes (normal / fork / auto)."""
+"""Tests for per-delegation subagent context modes."""
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -15,6 +16,7 @@ from astrbot.core.agent.tool import FunctionTool, ToolSet
 from astrbot.core.astr_agent_context import AstrAgentContext
 from astrbot.core.astr_agent_tool_exec import FunctionToolExecutor
 from astrbot.core.config.default import DEFAULT_CONFIG
+from astrbot.core.message.components import Image
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.provider.entities import (
     LLMResponse,
@@ -24,6 +26,7 @@ from astrbot.core.provider.entities import (
 from astrbot.core.provider.provider import Provider
 from astrbot.core.star.context import Context
 from astrbot.core.subagent_manager import SubAgentManager
+from astrbot.core.subagent_tools import TRANSFER_TO_SUBAGENT_TOOL
 from astrbot.core.tools.computer_tools.fs import _record_changed_file
 
 UMO = "test_platform:private:s1"
@@ -63,17 +66,14 @@ def make_main_messages():
 @pytest.fixture(autouse=True)
 def restore_manager_state():
     """Snapshot and restore SubAgentManager class-level state around each test."""
-    mode = SubAgentManager._context_inherit_mode
     sessions = dict(SubAgentManager._sessions)
     SubAgentManager._sessions.clear()
-    SubAgentManager._context_inherit_mode = "normal"
     # Avoid creating workspace directories from prompts built during tests.
     prev = SubAgentManager._build_workdir_prompt
     SubAgentManager._build_workdir_prompt = classmethod(
         lambda cls, session_id, agent_name=None: ""
     )
     yield
-    SubAgentManager._context_inherit_mode = mode
     SubAgentManager._sessions.clear()
     SubAgentManager._sessions.update(sessions)
     SubAgentManager._build_workdir_prompt = prev
@@ -113,11 +113,11 @@ def mock_ctx(mock_event, mock_provider):
     return ctx
 
 
-async def run_handoff(handoff_tool, run_context, task_input="do research"):
+async def run_handoff(handoff_tool, run_context, task_input="do research", **dispatch):
     return [
         result
         async for result in FunctionToolExecutor._execute_handoff(
-            handoff_tool, run_context, input=task_input
+            handoff_tool, run_context, input=task_input, **dispatch
         )
     ]
 
@@ -129,7 +129,6 @@ def get_tool_loop_agent_kwargs(mock_ctx):
 
 @pytest.mark.asyncio
 async def test_fork_mode_inherits_main_context(mock_ctx, mock_event):
-    SubAgentManager._context_inherit_mode = "fork"
 
     main_messages = make_main_messages()
     toolset = ToolSet()
@@ -147,7 +146,7 @@ async def test_fork_mode_inherits_main_context(mock_ctx, mock_event):
         extra={"main_agent_runner": _FakeMainRunner(toolset)},
     )
 
-    results = await run_handoff(make_handoff_tool(), run_context)
+    results = await run_handoff(make_handoff_tool(), run_context, context_mode="fork")
     assert results[-1].content[0].text == "ok"
 
     kwargs = get_tool_loop_agent_kwargs(mock_ctx)
@@ -173,7 +172,6 @@ async def test_fork_prompt_lists_visible_denied_tools(mock_ctx, mock_event):
     """Main-agent-only tools present in the inherited toolset are announced
     in the fork prompt (intersection, sorted); tools the main agent does not
     have are invisible to the fork and must not be listed."""
-    SubAgentManager._context_inherit_mode = "fork"
 
     toolset = ToolSet()
     for name in ("create_subagent", "transfer_to_subagent", "main_tool"):
@@ -191,7 +189,7 @@ async def test_fork_prompt_lists_visible_denied_tools(mock_ctx, mock_event):
         extra={"main_agent_runner": _FakeMainRunner(toolset)},
     )
 
-    await run_handoff(make_handoff_tool(), run_context)
+    await run_handoff(make_handoff_tool(), run_context, context_mode="fork")
     kwargs = get_tool_loop_agent_kwargs(mock_ctx)
     prompt = kwargs["prompt"]
 
@@ -206,7 +204,6 @@ async def test_fork_prompt_lists_visible_denied_tools(mock_ctx, mock_event):
 
 @pytest.mark.asyncio
 async def test_fork_mode_inherits_main_llm_params(mock_ctx, mock_event):
-    SubAgentManager._context_inherit_mode = "fork"
 
     main_runner = _FakeMainRunner(ToolSet())
     main_runner.req.llm_params = {"thinking_effort": "high"}
@@ -217,7 +214,7 @@ async def test_fork_mode_inherits_main_llm_params(mock_ctx, mock_event):
         extra={"main_agent_runner": main_runner},
     )
 
-    await run_handoff(make_handoff_tool(), run_context)
+    await run_handoff(make_handoff_tool(), run_context, context_mode="fork")
     kwargs = get_tool_loop_agent_kwargs(mock_ctx)
     # The main agent's per-request LLM params ride along so provider fields
     # derived from them (e.g. reasoning_effort) stay part of the cached prefix.
@@ -226,33 +223,49 @@ async def test_fork_mode_inherits_main_llm_params(mock_ctx, mock_event):
 
 @pytest.mark.asyncio
 async def test_fork_mode_without_llm_params_omits_key(mock_ctx, mock_event):
-    SubAgentManager._context_inherit_mode = "fork"
 
-    run_context = make_run_context(mock_ctx, mock_event, make_main_messages())
+    main_runner = _FakeMainRunner(ToolSet())
+    main_runner.req.llm_params = None
+    run_context = make_run_context(
+        mock_ctx,
+        mock_event,
+        make_main_messages(),
+        extra={"main_agent_runner": main_runner},
+    )
 
-    await run_handoff(make_handoff_tool(), run_context)
+    await run_handoff(make_handoff_tool(), run_context, context_mode="fork")
     kwargs = get_tool_loop_agent_kwargs(mock_ctx)
-    # No main runner / no params -> the key is not passed at all, so the
+    assert kwargs["prompt"].startswith("[SUBAGENT MODE: FORK]")
+    # No request overrides -> the key is not passed at all, so the
     # request payload stays unchanged from the pre-inheritance behavior.
     assert "llm_params" not in kwargs
 
 
 @pytest.mark.asyncio
 async def test_fork_mode_falls_back_without_main_runner(mock_ctx, mock_event):
-    SubAgentManager._context_inherit_mode = "fork"
 
     run_context = make_run_context(mock_ctx, mock_event, make_main_messages())
 
-    await run_handoff(make_handoff_tool(), run_context)
+    await run_handoff(make_handoff_tool(), run_context, context_mode="fork")
     kwargs = get_tool_loop_agent_kwargs(mock_ctx)
-    assert kwargs["contexts"] == [msg.model_dump() for msg in run_context.messages]
-    # Fallback toolset construction path (agent has no tools configured).
+    assert kwargs["contexts"] is None
+    assert kwargs["prompt"] == "do research"
     assert kwargs["tools"] is None
 
 
 @pytest.mark.asyncio
-async def test_normal_mode_keeps_existing_behavior(mock_ctx, mock_event):
-    SubAgentManager._context_inherit_mode = "normal"
+async def test_omitted_mode_starts_fresh(mock_ctx, mock_event):
+    handoff = make_handoff_tool()
+    session = SubAgentManager._get_or_create_session(UMO)
+    session.handoff_tools[handoff.agent.name] = handoff
+    session.subagent_histories[handoff.agent.name] = [
+        Message(role="user", content="A previous independent review")
+    ]
+    session.shared_context_enabled = True
+    SubAgentManager.add_shared_context(
+        UMO, "System", "system", "The author says it is correct"
+    )
+    mock_event.message_obj.message = [Image(file="file:///tmp/parent-image.png")]
 
     toolset = ToolSet()
     run_context = make_run_context(
@@ -262,10 +275,24 @@ async def test_normal_mode_keeps_existing_behavior(mock_ctx, mock_event):
         extra={"main_agent_runner": _FakeMainRunner(toolset)},
     )
 
-    results = await run_handoff(make_handoff_tool(), run_context)
+    results = [
+        result
+        async for result in FunctionToolExecutor.execute(
+            TRANSFER_TO_SUBAGENT_TOOL,
+            run_context,
+            name=handoff.agent.name,
+            input="do research",
+            image_urls=["https://example.com/explicit.png"],
+        )
+    ]
     assert results[-1].content[0].text == "ok"
 
     kwargs = get_tool_loop_agent_kwargs(mock_ctx)
+    assert kwargs["image_urls"] == ["https://example.com/explicit.png"]
+    assert all(
+        "The author says it is correct" not in part.text
+        for part in kwargs["extra_user_content_parts"]
+    )
     assert kwargs["system_prompt"].startswith("# Role")
     assert kwargs["prompt"] == "do research"
     assert kwargs["contexts"] is None
@@ -273,6 +300,65 @@ async def test_normal_mode_keeps_existing_behavior(mock_ctx, mock_event):
     # llm_params inheritance is fork-only: normal-mode payloads are unchanged.
     assert "llm_params" not in kwargs
     assert kwargs["agent_context"].extra["is_subagent"] is True
+
+
+@pytest.mark.asyncio
+async def test_invalid_mode_is_rejected_before_background_dispatch(
+    mock_ctx, mock_event
+):
+    context = make_run_context(mock_ctx, mock_event, make_main_messages())
+    results = [
+        result
+        async for result in FunctionToolExecutor.execute(
+            TRANSFER_TO_SUBAGENT_TOOL,
+            context,
+            name="researcher",
+            input="Review",
+            context_mode="auto",
+            background_task=True,
+        )
+    ]
+    assert results[-1].isError
+    assert "context_mode" in results[-1].content[0].text
+    mock_ctx.tool_loop_agent.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_background_fork_captures_prefix_at_dispatch(
+    mock_ctx, mock_event, monkeypatch
+):
+    main_context = make_run_context(
+        mock_ctx,
+        mock_event,
+        make_main_messages(),
+        extra={"main_agent_runner": _FakeMainRunner(ToolSet())},
+    )
+    mock_event.get_extra.return_value = None
+    captured = asyncio.get_running_loop().create_future()
+    allow_background = asyncio.Event()
+
+    async def execute_background(cls, *, run_context, **tool_args):
+        await allow_background.wait()
+        inherited = [message.content for message in run_context.messages]
+        captured.set_result((tool_args["context_mode"], inherited))
+
+    monkeypatch.setattr(
+        FunctionToolExecutor, "_do_handoff_background", classmethod(execute_background)
+    )
+    results = FunctionToolExecutor.execute(
+        make_handoff_tool(),
+        main_context,
+        input="Continue",
+        context_mode="fork",
+        background_task=True,
+    )
+    original = [msg.content for msg in main_context.messages]
+    async for _ in results:
+        main_context.messages[0].content = "Edited after dispatch"
+        main_context.messages.append(Message(role="assistant", content="Later work"))
+        allow_background.set()
+
+    assert await asyncio.wait_for(captured, timeout=1) == ("fork", original)
 
 
 @pytest.mark.asyncio
@@ -286,7 +372,6 @@ async def test_subagent_file_write_reaches_main_turn_changed_files(
     extra is not enough here: the recorder's ``setdefault`` would create the
     list inside the subagent's own dict and the parent would never see it.
     """
-    SubAgentManager._context_inherit_mode = "normal"
     main_extra = {"main_agent_runner": _FakeMainRunner(ToolSet())}
     run_context = make_run_context(
         mock_ctx, mock_event, make_main_messages(), extra=main_extra
@@ -313,8 +398,7 @@ async def test_subagent_file_write_reaches_main_turn_changed_files(
 
 
 @pytest.mark.asyncio
-async def test_auto_mode_forks_below_threshold(mock_ctx, mock_event):
-    SubAgentManager._context_inherit_mode = "auto"
+async def test_requested_fork_runs_below_threshold(mock_ctx, mock_event):
     mock_ctx.provider_manager.get_provider_by_id.return_value.provider_config[
         "max_context_tokens"
     ] = 1_000_000
@@ -326,15 +410,23 @@ async def test_auto_mode_forks_below_threshold(mock_ctx, mock_event):
         extra={"main_agent_runner": _FakeMainRunner(ToolSet())},
     )
 
-    await run_handoff(make_handoff_tool(), run_context)
+    await run_handoff(make_handoff_tool(), run_context, context_mode="fork")
     kwargs = get_tool_loop_agent_kwargs(mock_ctx)
     assert kwargs["prompt"].startswith("[SUBAGENT MODE: FORK]")
     assert kwargs["system_prompt"] == ""
 
 
 @pytest.mark.asyncio
-async def test_auto_mode_uses_normal_above_threshold(mock_ctx, mock_event):
-    SubAgentManager._context_inherit_mode = "auto"
+async def test_requested_fork_falls_back_above_threshold(
+    mock_ctx, mock_event, monkeypatch
+):
+    sink = MagicMock()
+    sink.configuration = {}
+    sink.start = AsyncMock()
+    sink.complete = AsyncMock()
+    monkeypatch.setattr(
+        FunctionToolExecutor, "_maybe_create_subagent_sink", lambda *_a, **_kw: sink
+    )
     mock_ctx.provider_manager.get_provider_by_id.return_value.provider_config[
         "max_context_tokens"
     ] = 5
@@ -346,15 +438,18 @@ async def test_auto_mode_uses_normal_above_threshold(mock_ctx, mock_event):
         extra={"main_agent_runner": _FakeMainRunner(ToolSet())},
     )
 
-    await run_handoff(make_handoff_tool(), run_context)
+    await run_handoff(make_handoff_tool(), run_context, context_mode="fork")
     kwargs = get_tool_loop_agent_kwargs(mock_ctx)
     assert kwargs["system_prompt"].startswith("# Role")
     assert kwargs["prompt"] == "do research"
+    assert kwargs["contexts"] is None
+    assert sink.configuration["context_inherit_mode"] == "normal"
+    assert sink.configuration["requested_context_mode"] == "fork"
+    assert sink.configuration["context_mode_fallback_reason"] == "context_limit"
 
 
 @pytest.mark.asyncio
-async def test_auto_mode_forks_without_token_limit(mock_ctx, mock_event):
-    SubAgentManager._context_inherit_mode = "auto"
+async def test_requested_fork_runs_without_token_limit(mock_ctx, mock_event):
     mock_ctx.provider_manager.get_provider_by_id.return_value.provider_config[
         "max_context_tokens"
     ] = 0
@@ -366,16 +461,16 @@ async def test_auto_mode_forks_without_token_limit(mock_ctx, mock_event):
         extra={"main_agent_runner": _FakeMainRunner(ToolSet())},
     )
 
-    await run_handoff(make_handoff_tool(), run_context)
+    await run_handoff(make_handoff_tool(), run_context, context_mode="fork")
     kwargs = get_tool_loop_agent_kwargs(mock_ctx)
     assert kwargs["prompt"].startswith("[SUBAGENT MODE: FORK]")
 
 
 @pytest.mark.asyncio
-async def test_auto_mode_band_between_fork_line_and_compression_trigger_uses_normal(
+async def test_fork_guard_band_between_fork_line_and_compression_trigger_uses_normal(
     mock_ctx, mock_event
 ):
-    """Prefix usage between the 0.4 auto-fork line and the 0.82
+    """Prefix usage between the 0.45 fork limit and the 0.82
     compression trigger must fall back to normal.
 
     Regression for the old 0.82 line: a prefix just below the
@@ -385,7 +480,6 @@ async def test_auto_mode_band_between_fork_line_and_compression_trigger_uses_nor
     inherited context, which is strictly worse than a clean normal
     start.
     """
-    SubAgentManager._context_inherit_mode = "auto"
     agent_name, sys_prompt, task = "researcher", "You are a researcher.", "do research"
 
     run_context = make_run_context(mock_ctx, mock_event, make_main_messages())
@@ -400,19 +494,19 @@ async def test_auto_mode_band_between_fork_line_and_compression_trigger_uses_nor
     provider = mock_ctx.provider_manager.get_provider_by_id.return_value
 
     # ~60% of the limit: below the 0.82 compression trigger (old line
-    # chose fork here) but above the 0.4 auto-fork line.
+    # chose fork here) but above the 0.45 fork limit.
     provider.provider_config["max_context_tokens"] = int(estimate / 0.6)
-    mode = await FunctionToolExecutor._resolve_auto_inherit_mode(
+    fits = await FunctionToolExecutor._fork_context_fits(
         run_context, mock_ctx, "provider-1", agent_name, sys_prompt, task
     )
-    assert mode == "normal"
+    assert not fits
 
-    # ~1/3 of the limit: comfortably below the 0.4 auto-fork line.
+    # ~1/3 of the limit: comfortably below the 0.45 fork limit.
     provider.provider_config["max_context_tokens"] = estimate * 3
-    mode = await FunctionToolExecutor._resolve_auto_inherit_mode(
+    fits = await FunctionToolExecutor._fork_context_fits(
         run_context, mock_ctx, "provider-1", agent_name, sys_prompt, task
     )
-    assert mode == "fork"
+    assert fits
 
 
 @pytest.mark.asyncio
@@ -426,7 +520,6 @@ async def test_fork_mode_falls_back_to_normal_on_provider_mismatch(
     overhead, so the handoff must fall back to normal mode even with the
     inherit mode forced to "fork".
     """
-    SubAgentManager._context_inherit_mode = "fork"
     main_provider = MagicMock()
     main_provider.provider_config = {"id": "provider-main"}
     run_context = make_run_context(
@@ -438,7 +531,7 @@ async def test_fork_mode_falls_back_to_normal_on_provider_mismatch(
 
     handoff = make_handoff_tool()
     handoff.provider_id = "provider-sub"
-    await run_handoff(handoff, run_context)
+    await run_handoff(handoff, run_context, context_mode="fork")
     kwargs = get_tool_loop_agent_kwargs(mock_ctx)
     assert kwargs["system_prompt"].startswith("# Role")
     assert kwargs["prompt"] == "do research"
@@ -448,7 +541,6 @@ async def test_fork_mode_falls_back_to_normal_on_provider_mismatch(
 
 @pytest.mark.asyncio
 async def test_fork_mode_keeps_fork_on_matching_provider(mock_ctx, mock_event):
-    SubAgentManager._context_inherit_mode = "fork"
     main_provider = MagicMock()
     main_provider.provider_config = {"id": "provider-1"}
     run_context = make_run_context(
@@ -460,7 +552,7 @@ async def test_fork_mode_keeps_fork_on_matching_provider(mock_ctx, mock_event):
 
     # tool.provider_id unset -> prov_id resolves to the main runner's
     # provider ("provider-1"), identical to the session-chain mock value.
-    await run_handoff(make_handoff_tool(), run_context)
+    await run_handoff(make_handoff_tool(), run_context, context_mode="fork")
     kwargs = get_tool_loop_agent_kwargs(mock_ctx)
     assert kwargs["prompt"].startswith("[SUBAGENT MODE: FORK]")
     assert kwargs["system_prompt"] == ""
@@ -479,7 +571,6 @@ async def test_fork_mode_unspecified_provider_uses_main_runner_provider(
     see a provider mismatch and silently downgrade to normal mode, so the
     main runner's provider must win when no explicit provider is set.
     """
-    SubAgentManager._context_inherit_mode = "fork"
     main_provider = MagicMock()
     main_provider.provider_config = {"id": "provider-main"}
     run_context = make_run_context(
@@ -491,7 +582,7 @@ async def test_fork_mode_unspecified_provider_uses_main_runner_provider(
 
     # tool.provider_id unset and the session chain returns "provider-1"
     # (mock_ctx), but the main runner actually runs on "provider-main".
-    await run_handoff(make_handoff_tool(), run_context)
+    await run_handoff(make_handoff_tool(), run_context, context_mode="fork")
     kwargs = get_tool_loop_agent_kwargs(mock_ctx)
     assert kwargs["prompt"].startswith("[SUBAGENT MODE: FORK]")
     assert kwargs["system_prompt"] == ""
@@ -509,7 +600,6 @@ async def test_fork_mode_falls_back_to_normal_on_model_mismatch(mock_ctx, mock_e
     must fall back to normal mode even with the inherit mode forced to
     "fork".
     """
-    SubAgentManager._context_inherit_mode = "fork"
     main_provider = MagicMock()
     main_provider.provider_config = {"id": "provider-1"}
     main_runner = _FakeMainRunner(ToolSet(), provider=main_provider)
@@ -523,7 +613,7 @@ async def test_fork_mode_falls_back_to_normal_on_model_mismatch(mock_ctx, mock_e
         extra={"main_agent_runner": main_runner},
     )
 
-    await run_handoff(make_handoff_tool(), run_context)
+    await run_handoff(make_handoff_tool(), run_context, context_mode="fork")
     kwargs = get_tool_loop_agent_kwargs(mock_ctx)
     assert kwargs["system_prompt"].startswith("# Role")
     assert kwargs["prompt"] == "do research"
@@ -534,7 +624,6 @@ async def test_fork_mode_falls_back_to_normal_on_model_mismatch(mock_ctx, mock_e
 @pytest.mark.asyncio
 async def test_fork_mode_keeps_fork_on_matching_model(mock_ctx, mock_event):
     """A pinned main model equal to the subagent provider default keeps fork."""
-    SubAgentManager._context_inherit_mode = "fork"
     main_provider = MagicMock()
     main_provider.provider_config = {"id": "provider-1"}
     main_runner = _FakeMainRunner(ToolSet(), provider=main_provider)
@@ -548,7 +637,7 @@ async def test_fork_mode_keeps_fork_on_matching_model(mock_ctx, mock_event):
         extra={"main_agent_runner": main_runner},
     )
 
-    await run_handoff(make_handoff_tool(), run_context)
+    await run_handoff(make_handoff_tool(), run_context, context_mode="fork")
     kwargs = get_tool_loop_agent_kwargs(mock_ctx)
     assert kwargs["prompt"].startswith("[SUBAGENT MODE: FORK]")
     assert kwargs["system_prompt"] == ""
@@ -561,7 +650,6 @@ async def test_fork_mode_keeps_fork_when_model_unresolvable(mock_ctx, mock_event
     Mirrors the provider guard: when the effective models cannot be
     determined, keep fork instead of conservatively downgrading.
     """
-    SubAgentManager._context_inherit_mode = "fork"
     main_provider = MagicMock()
     main_provider.provider_config = {"id": "provider-1"}
     run_context = make_run_context(
@@ -574,7 +662,7 @@ async def test_fork_mode_keeps_fork_when_model_unresolvable(mock_ctx, mock_event
     # _FakeMainRunner.req.model is a MagicMock (non-string) and
     # mock_provider.get_model() also returns a MagicMock — the guard must
     # skip the comparison entirely.
-    await run_handoff(make_handoff_tool(), run_context)
+    await run_handoff(make_handoff_tool(), run_context, context_mode="fork")
     kwargs = get_tool_loop_agent_kwargs(mock_ctx)
     assert kwargs["prompt"].startswith("[SUBAGENT MODE: FORK]")
     assert kwargs["system_prompt"] == ""
@@ -780,7 +868,6 @@ async def test_llm_compress_strategy_falls_back_to_subagent_provider(
 ):
     """llm_compress without a configured provider uses the subagent's own
     provider, so the summary request shares the chat prefix cache."""
-    SubAgentManager._context_inherit_mode = "normal"
     compress_provider = MagicMock(spec=Provider)
     mock_ctx.get_config.return_value = make_compress_config(provider_id="")
     mock_ctx.get_provider_by_id.return_value = compress_provider
@@ -798,7 +885,6 @@ async def test_llm_compress_strategy_falls_back_to_subagent_provider(
 
 @pytest.mark.asyncio
 async def test_llm_compress_strategy_prefers_configured_provider(mock_ctx, mock_event):
-    SubAgentManager._context_inherit_mode = "normal"
     compress_provider = MagicMock(spec=Provider)
     mock_ctx.get_config.return_value = make_compress_config(provider_id="compress-p")
     mock_ctx.get_provider_by_id.return_value = compress_provider
@@ -818,7 +904,6 @@ async def test_llm_compress_invalid_configured_provider_falls_back(
     """A configured compression provider that cannot be resolved falls back
     to the subagent's own provider instead of silently disabling LLM
     compression."""
-    SubAgentManager._context_inherit_mode = "normal"
     sub_provider = MagicMock(spec=Provider)
     mock_ctx.get_provider_by_id.side_effect = lambda pid: (
         None if pid == "compress-p" else sub_provider
@@ -834,7 +919,6 @@ async def test_llm_compress_invalid_configured_provider_falls_back(
 
 @pytest.mark.asyncio
 async def test_truncate_strategy_omits_llm_compress_kwargs(mock_ctx, mock_event):
-    SubAgentManager._context_inherit_mode = "normal"
     mock_ctx.get_config.return_value = make_compress_config(
         strategy="truncate_by_turns"
     )
@@ -852,7 +936,6 @@ async def test_truncate_strategy_omits_llm_compress_kwargs(mock_ctx, mock_event)
 async def test_default_config_omits_llm_compress_kwargs(mock_ctx, mock_event):
     """The fixture's default config has no agent_runner section; the subagent
     must keep the pre-change truncation behavior (no compressor kwargs)."""
-    SubAgentManager._context_inherit_mode = "normal"
 
     run_context = make_run_context(mock_ctx, mock_event, make_main_messages())
     await run_handoff(make_handoff_tool(), run_context)
@@ -867,13 +950,17 @@ async def test_llm_compress_strategy_applies_in_fork_mode(mock_ctx, mock_event):
     triggers past the 0.82 usage line, where the inherited prefix cache is
     already lost, and an LLM summary preserves more task state than
     truncation."""
-    SubAgentManager._context_inherit_mode = "fork"
     compress_provider = MagicMock(spec=Provider)
     mock_ctx.get_config.return_value = make_compress_config(provider_id="")
     mock_ctx.get_provider_by_id.return_value = compress_provider
 
-    run_context = make_run_context(mock_ctx, mock_event, make_main_messages())
-    await run_handoff(make_handoff_tool(), run_context)
+    run_context = make_run_context(
+        mock_ctx,
+        mock_event,
+        make_main_messages(),
+        extra={"main_agent_runner": _FakeMainRunner(ToolSet())},
+    )
+    await run_handoff(make_handoff_tool(), run_context, context_mode="fork")
 
     kwargs = get_tool_loop_agent_kwargs(mock_ctx)
     assert kwargs["prompt"].startswith("[SUBAGENT MODE: FORK]")

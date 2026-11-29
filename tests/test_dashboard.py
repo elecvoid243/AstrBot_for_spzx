@@ -2481,6 +2481,7 @@ async def test_subagent_config_accepts_default_persona(
     )
     payload = {
         "main_enable": True,
+        "context_inherit_mode": "fork",
         "remove_main_duplicate_tools": True,
         "agents": [
             {
@@ -2510,6 +2511,7 @@ async def test_subagent_config_accepts_default_persona(
         get_data = await get_response.get_json()
         assert get_data["status"] == "ok"
         assert get_data["data"]["agents"][0]["persona_id"] == "default"
+        assert "context_inherit_mode" not in get_data["data"]
     finally:
         await test_client.post(
             "/api/subagent/config",

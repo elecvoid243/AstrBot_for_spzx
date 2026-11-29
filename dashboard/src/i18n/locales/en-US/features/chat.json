@@ -524,6 +524,16 @@
     "tools": "Tools",
     "blockedTools": "Inherited tools blocked from execution",
     "contextMode": "Context inheritance",
+    "effectiveContextMode": "Effective context mode",
+    "requestedContextMode": "Requested context mode",
+    "contextFallback": "Fallback reason",
+    "contextFallbackReasons": {
+      "missing_parent_context": "The main Agent’s context was unavailable.",
+      "context_limit": "The inherited context would leave too little room for the task.",
+      "tool_mismatch": "The inherited tools omit required subagent tools.",
+      "provider_mismatch": "The main Agent and subagent use different providers.",
+      "model_mismatch": "The main Agent and subagent use different models."
+    },
     "timeout": "Execution timeout",
     "workdir": "Working directory",
     "none": "None",

@@ -585,7 +585,7 @@ Repeated calls to the same subagent instance share one initially collapsed entry
 
 ![Read-only subagent page with live output and the reasoning drawer on the right](./images/subagent-pages-detail.png)
 
-Use the **Information** button beside a subagent entry to inspect its latest invocation's system prompt, effective tools and Skills, Provider ID, context inheritance, timeout and working directory. Expanded calls retain their own Information buttons. Configuration snapshots load on demand and remain available after cleanup. Older invocations without a saved snapshot show an explicit notice. On desktop, thoughts open in a drawer beside the transcript on the right; narrow screens retain the full-screen drawer.
+Use the **Information** button beside a subagent entry to inspect its latest invocation's system prompt, effective tools and Skills, Provider ID, context inheritance, timeout and working directory. If a Fork request falls back to Normal, the snapshot shows the requested mode and the reason. Expanded calls retain their own Information buttons. Configuration snapshots load on demand and remain available after cleanup. Older invocations without a saved snapshot show an explicit notice. On desktop, thoughts open in a drawer beside the transcript on the right; narrow screens retain the full-screen drawer.
 
 ![Configuration captured for a subagent invocation](./images/subagent-configuration.png)
 

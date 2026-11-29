@@ -115,13 +115,6 @@
     "maxInjectLength": "DAG Predecessor Result Injection Length",
     "maxInjectLengthHint": "Maximum character count when injecting predecessor task results into successor task context. Excess content will be truncated"
   },
-  "contextInheritMode": {
-    "label": "Context Inherit Mode",
-    "hint": "In Fork mode, subagents byte-identically inherit the main agent's context and toolset to maximize prefix cache hits, with subagent instructions appended after the inherited context. Auto mode uses Fork while context usage stays below the compression threshold, otherwise falls back to Normal mode.",
-    "normal": "Normal",
-    "fork": "Fork",
-    "auto": "Auto"
-  },
   "enhancedSwitches": {
     "enable": "Enable Dynamic Subagents",
     "enableHint": "Enable dynamic subagent creation and management. When enabled, the main LLM can dynamically create subagents at runtime using create_subagent tools. Can coexist with static subagent orchestration.",

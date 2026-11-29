@@ -15,6 +15,7 @@ import uuid
 from dataclasses import dataclass, field
 
 from astrbot import logger
+from astrbot.core.agent.handoff import HANDOFF_CONTEXT_MODE_SCHEMA
 from astrbot.core.agent.tool import FunctionTool
 from astrbot.core.subagent_dag import (
     DAGExecutionContext,
@@ -604,6 +605,7 @@ class TransferToSubagentTool(FunctionTool):
                     "type": "string",
                     "description": "The input/task to be handed off to the subagent. This should be a clear and concise request or task.",
                 },
+                "context_mode": HANDOFF_CONTEXT_MODE_SCHEMA.copy(),
                 "image_urls": {
                     "type": "array",
                     "items": {"type": "string"},

@@ -165,9 +165,6 @@ class SubAgentManager:
     _mcp_inherent: set[str] = set()
     _dag_enabled: bool = False  # 是否启用 DAG 编排
     _default_provider_id: str = ""  # 默认 Chat Provider ID
-    _context_inherit_mode: str = (
-        "normal"  # Subagent context inherit mode: normal / fork / auto
-    )
     _session_timeout_seconds = (
         1800  # 会话存活时间。若有会话的subagent闲置时间超过该值，自动清理
     )
@@ -257,18 +254,6 @@ DAG Orchestration automatically delegate subagents. When you have 2+ independent
     @classmethod
     def is_history_enabled(cls) -> bool:
         return cls._history_enabled
-
-    @classmethod
-    def get_context_inherit_mode(cls) -> str:
-        """Get the subagent context inherit mode.
-
-        Returns:
-            One of "normal" (own system prompt + own history), "fork"
-            (byte-identical inheritance of the main agent's message prefix
-            and tool schema), or "auto" (decide per delegation based on the
-            estimated context usage vs the compression threshold).
-        """
-        return cls.policy_value("context_inherit_mode")
 
     @classmethod
     def get_main_agent_only_tools(cls) -> set[str]:
@@ -406,25 +391,25 @@ DAG Orchestration automatically delegate subagents. When you have 2+ independent
 
     @classmethod
     def build_subagent_extra_content_parts(
-        cls, session_id: str, agent_name: str
+        cls, session_id: str, agent_name: str, *, include_shared_context: bool = True
     ) -> list:
-        """构建子代理的追加内容部分（extra_user_content_parts）。
+        """Build the extra content appended to the subagent's initial task.
 
-        将共享上下文和时间信息作为追加内容返回，它们将被注入到用户消息中，
+        Args:
+            session_id: The conversation holding the shared context.
+            agent_name: The subagent receiving the task.
+            include_shared_context: Whether this run may see session messages.
 
         Returns:
-            list[TextPart]: 追加内容部分列表
+            Temporary context parts for the user message.
         """
         from astrbot.core.agent.message import TextPart
 
         parts = []
-
-        # 1. 共享上下文
-        shared_context = cls._build_shared_context_prompt(session_id, agent_name)
-        if shared_context:
-            parts.append(TextPart(text=shared_context).mark_as_temp())
-
-        # 2. 时间信息
+        if include_shared_context:
+            shared_context = cls._build_shared_context_prompt(session_id, agent_name)
+            if shared_context:
+                parts.append(TextPart(text=shared_context).mark_as_temp())
         time_prompt = cls._build_time_prompt()
         if time_prompt:
             parts.append(TextPart(text=time_prompt).mark_as_temp())

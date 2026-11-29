@@ -70,24 +70,6 @@
             </div>
           </div>
 
-          <!-- 上下文继承模式 -->
-          <div class="setting-card">
-            <div class="setting-card-head">
-              <div>
-                <div class="setting-title">{{ tm('contextInheritMode.label') }}</div>
-                <div class="setting-subtitle">{{ tm('contextInheritMode.hint') }}</div>
-              </div>
-              <v-select
-                v-model="rootCfg.context_inherit_mode"
-                :items="contextInheritModeOptions"
-                density="compact"
-                variant="outlined"
-                style="width: 160px;"
-                hide-details
-              />
-            </div>
-          </div>
-
           <!-- 启用时间提示词 -->
           <div class="setting-card">
             <div class="setting-card-head">
@@ -839,18 +821,8 @@ const dynamicCfg = ref<DynamicAgentsConfig>({
 
 const rootCfg = ref({
   execution_timeout: 600,
-  time_prompt_enabled: true,
-  context_inherit_mode: 'normal'
+  time_prompt_enabled: true
 })
-
-
-const CONTEXT_INHERIT_MODES = ['normal', 'fork', 'auto']
-
-const contextInheritModeOptions = computed(() => [
-  { title: tm('contextInheritMode.normal'), value: 'normal' },
-  { title: tm('contextInheritMode.fork'), value: 'fork' },
-  { title: tm('contextInheritMode.auto'), value: 'auto' }
-])
 
 const mainStateDescription = computed(() =>
   cfg.value.main_enable ? tm('description.enabled') : tm('description.disabled')
@@ -907,10 +879,7 @@ function normalizeRootConfig(raw: any) {
   const orchData = raw?.subagent_orchestrator || raw || {}
   return {
     execution_timeout: Number(orchData?.execution_timeout) || 600,
-    time_prompt_enabled: orchData?.time_prompt_enabled !== false,
-    context_inherit_mode: CONTEXT_INHERIT_MODES.includes(orchData?.context_inherit_mode)
-      ? orchData.context_inherit_mode
-      : 'normal'
+    time_prompt_enabled: orchData?.time_prompt_enabled !== false
   }
 }
 
@@ -940,8 +909,7 @@ function serializeFullConfig(config: SubAgentConfig, dynamic: DynamicAgentsConfi
       mcp_inherent: dynamic.mcp_inherent
     },
     execution_timeout: root.execution_timeout,
-    time_prompt_enabled: root.time_prompt_enabled,
-    context_inherit_mode: root.context_inherit_mode
+    time_prompt_enabled: root.time_prompt_enabled
   })
 }
 
@@ -1107,8 +1075,7 @@ async function save() {
         mcp_inherent: dynamicCfg.value.mcp_inherent
       },
       execution_timeout: rootCfg.value.execution_timeout,
-      time_prompt_enabled: rootCfg.value.time_prompt_enabled,
-      context_inherit_mode: rootCfg.value.context_inherit_mode
+      time_prompt_enabled: rootCfg.value.time_prompt_enabled
     }
 
     const res = await subagentApi.updateConfig(payload, selectedProfile.value)

@@ -4594,6 +4594,7 @@ export const deleteT2iTemplate = <ThrowOnError extends boolean = false>(options:
 
 /**
  * Get subagent orchestrator configuration
+ * The context mode is chosen per delegation.
  */
 export const getSubagentConfig = <ThrowOnError extends boolean = false>(options?: OptionsLegacyParser<GetSubagentConfigData, ThrowOnError>) => {
     return (options?.client ?? client).get<GetSubagentConfigResponse, GetSubagentConfigError, ThrowOnError>({
@@ -4604,6 +4605,7 @@ export const getSubagentConfig = <ThrowOnError extends boolean = false>(options?
 
 /**
  * Update subagent orchestrator configuration
+ * The former context_inherit_mode field is ignored.
  */
 export const updateSubagentConfig = <ThrowOnError extends boolean = false>(options: OptionsLegacyParser<UpdateSubagentConfigData, ThrowOnError>) => {
     return (options?.client ?? client).put<UpdateSubagentConfigResponse, UpdateSubagentConfigError, ThrowOnError>({

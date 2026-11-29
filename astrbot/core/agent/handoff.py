@@ -4,6 +4,21 @@ from .agent import Agent
 from .run_context import TContext
 from .tool import FunctionTool
 
+HANDOFF_CONTEXT_MODE_SCHEMA = {
+    "type": "string",
+    "enum": ["normal", "fork"],
+    "default": "normal",
+    "description": (
+        "Defaults to normal, which starts fresh. Use normal for independent "
+        "review, second opinions, or tasks that can be described concisely. "
+        "Use fork only when the task needs substantial context already in "
+        "this conversation, such as continuing an investigation. Fork can "
+        "fall back to normal. Always include the objective, key constraints "
+        "and relevant artifact references in input. For independent review, "
+        "provide the original requirements and artifact without your conclusions."
+    ),
+}
+
 
 class HandoffTool(FunctionTool, Generic[TContext]):
     """Handoff tool for delegating tasks to another agent."""
@@ -44,6 +59,7 @@ class HandoffTool(FunctionTool, Generic[TContext]):
                     "type": "string",
                     "description": "The input to be handed off to another agent. This should be a clear and concise request or task.",
                 },
+                "context_mode": HANDOFF_CONTEXT_MODE_SCHEMA.copy(),
                 "image_urls": {
                     "type": "array",
                     "items": {"type": "string"},

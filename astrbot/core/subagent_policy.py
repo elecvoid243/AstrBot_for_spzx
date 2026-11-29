@@ -26,7 +26,6 @@ class SubAgentPolicy:
     auto_cleanup_per_turn: bool
     default_provider_id: str
     execution_timeout: float
-    context_inherit_mode: str
     router_system_prompt: str
     rule_prompt: str
     time_prompt_enabled: bool
@@ -62,7 +61,6 @@ class SubAgentPolicy:
         count = dynamic["max_subagent_count"]
         if type(count) is not int or count < 0:
             count = defaults["dynamic_agents"]["max_subagent_count"]
-        inheritance = raw.get("context_inherit_mode")
         return cls(
             enabled=raw.get("main_enable") is True,
             agent_ids=_name_set(raw.get("agent_ids")),
@@ -73,9 +71,6 @@ class SubAgentPolicy:
             if isinstance(dynamic["default_provider_id"], str)
             else "",
             execution_timeout=timeout,
-            context_inherit_mode=inheritance
-            if inheritance in ("normal", "fork", "auto")
-            else "normal",
             router_system_prompt=str(raw.get("router_system_prompt") or ""),
             rule_prompt=dynamic["rule_prompt"],
             time_prompt_enabled=raw.get("time_prompt_enabled", True),

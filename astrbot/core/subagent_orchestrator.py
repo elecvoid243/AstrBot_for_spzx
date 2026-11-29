@@ -59,7 +59,11 @@ class SubAgentOrchestrator:
         if initial.get("subagent_policy_migrated"):
             return
 
-        policy = {key: value for key, value in legacy.items() if key != "agents"}
+        policy = {
+            key: value
+            for key, value in legacy.items()
+            if key not in {"agents", "context_inherit_mode"}
+        }
         policy["agent_ids"] = [
             agent["id"] for agent in agents if agent.get("enabled", True)
         ]

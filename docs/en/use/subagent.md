@@ -17,8 +17,8 @@ With SubAgent Orchestration, the Main Agent can interact with users, use its own
 
 ## How It Works
 
-1. **Main Agent Delegation**: When SubAgent mode is enabled, the Main Agent gains delegation tools named `transfer_to_<subagent_name>` alongside its own tools. Enabling the option to deduplicate Main LLM tools hides tools that overlap with those of SubAgents.
-2. **Task Handoff**: When the Main Agent determines a task needs execution, it calls the corresponding delegation tool, passing the task description to the SubAgent.
+1. **Main Agent Delegation**: When SubAgent mode is enabled, the Main Agent can delegate through `transfer_to_subagent` alongside its own tools. Enabling the option to deduplicate Main LLM tools hides tools that overlap with those of SubAgents.
+2. **Task Handoff**: When the Main Agent determines a task needs execution, it passes the subagent name and task description to the delegation tool.
 3. **SubAgent Execution**: The SubAgent receives the task, performs operations using its assigned tools, and returns the organized results to the Main Agent.
 4. **Feedback**: The Main Agent receives the results and continues the conversation with the user.
 
@@ -44,11 +44,20 @@ Exporting a profile from the WebUI includes its subagent policy and the static d
 
 The former **Orchestration mode → DAG orchestration** option has been removed. Existing DAG settings no longer enable DAG; subagents use the default delegation mode.
 
+### Context for each delegation
+
+The previous **Context inheritance mode** setting has been removed. The main Agent chooses the context mode each time it calls `transfer_to_subagent`.
+
+- **Normal (`normal`)** is the default. The subagent starts with its own role instructions and tools, the current task, and explicitly supplied attachments. A new delegation to the same subagent also starts fresh. Use this mode for independent review.
+- **Fork (`fork`)** is for work that needs the main Agent's prior discussion or investigation. AstrBot checks the provider, model, tools, and available context space and falls back to normal when needed.
+
+Open the configuration snapshot on the subagent card to see the effective mode. When a fallback occurs, the snapshot also shows the requested mode and the reason. Follow-ups to the same invocation continue with that run's context.
+
 ### 2. Create a SubAgent
 
 Click the "Add SubAgent" button:
 
-- **Agent Name**: Used to generate the delegation tool name (e.g., `transfer_to_weather`). Use lowercase and underscores.
+- **Agent Name**: Pass this name as the `name` argument when delegating to the subagent. Use lowercase and underscores.
 - **Select Persona**: Choose a preset Persona, which defines the SubAgent's basic character, behavioral guidance, and the Tools collection it can use. You can create and manage Personas on the "Persona" page.
 - **Description for Main LLM**: This description tells the Main Agent what this SubAgent is good at, ensuring accurate delegation.
 - **Tools**: The SubAgent inherits its selected Persona’s tools. Edit the Persona’s tool selection on the **Persona** page.
@@ -72,5 +81,4 @@ Enabled MCP servers and running plugin-provided MCP servers appear among the cho
 
 SubAgent orchestration is currently an **experimental feature** and not yet stable.
 
-1. Skills of personas cannot be isolated at this time.
-2. SubAgent conversation histories are not currently saved.
+- Skills of personas cannot be isolated at this time.

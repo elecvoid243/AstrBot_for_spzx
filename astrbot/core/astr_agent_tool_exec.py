@@ -29,7 +29,6 @@ from astrbot.core.config.agent_runner import (
     resolve_context_compression_config,
 )
 from astrbot.core.cron.events import CronMessageEvent
-from astrbot.core.message.components import Image
 from astrbot.core.message.message_event_result import (
     CommandResult,
     MessageChain,
@@ -84,7 +83,7 @@ from astrbot.core.utils.image_ref_utils import is_supported_image_ref
 from astrbot.core.utils.string_utils import normalize_and_dedupe_strings
 from astrbot.core.utils.webchat_access import DashboardPrincipal
 
-# Auto-inherit decision line: fork only when the estimated inherited
+# Fork request guard: fork only when the estimated inherited
 # prefix stays at or below this fraction of the subagent provider's
 # max_context_tokens. Deliberately well below the 0.82 compression
 # trigger — the estimate excludes per-request tool schemas, and the
@@ -92,7 +91,7 @@ from astrbot.core.utils.webchat_access import DashboardPrincipal
 # on top of the prefix. A prefix near the compression line would make
 # the runner compress after a step or two, which is strictly worse than
 # a clean normal start (cache lost, context truncated, full reprocess).
-_AUTO_FORK_MAX_USAGE_RATIO = 0.45
+_FORK_MAX_USAGE_RATIO = 0.45
 
 # Appended to the handoff result whenever the user sent follow-up messages
 # directly to the subagent, so the main agent stays aware of interventions
@@ -173,40 +172,8 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         return []
 
     @classmethod
-    async def _collect_image_urls_from_message(
-        cls, run_context: ContextWrapper[AstrAgentContext]
-    ) -> list[str]:
-        urls: list[str] = []
-        event = getattr(run_context.context, "event", None)
-        message_obj = getattr(event, "message_obj", None)
-        message = getattr(message_obj, "message", None)
-        if message:
-            for idx, component in enumerate(message):
-                if not isinstance(component, Image):
-                    continue
-                try:
-                    path = await component.convert_to_file_path()
-                    if path:
-                        urls.append(path)
-                except Exception as e:
-                    logger.error(
-                        "Failed to convert handoff image component at index %d: %s",
-                        idx,
-                        e,
-                        exc_info=True,
-                    )
-        return urls
-
-    @classmethod
-    async def _collect_handoff_image_urls(
-        cls,
-        run_context: ContextWrapper[AstrAgentContext],
-        image_urls_raw: T.Any,
-    ) -> list[str]:
-        candidates: list[str] = []
-        candidates.extend(cls._collect_image_urls_from_args(image_urls_raw))
-        candidates.extend(await cls._collect_image_urls_from_message(run_context))
-
+    def _collect_handoff_image_urls(cls, image_urls_raw: T.Any) -> list[str]:
+        candidates = cls._collect_image_urls_from_args(image_urls_raw)
         normalized = normalize_and_dedupe_strings(candidates)
         extensionless_local_roots = (get_astrbot_temp_path(),)
         sanitized = [
@@ -435,7 +402,20 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                 )
                 return
 
-        # 防止subagent的名字叫"subagent"造成工具歧义（在create中已经不会发生，此处用于兜底）
+        if isinstance(tool, HandoffTool) or tool.name == "transfer_to_subagent":
+            context_mode = tool_args.get("context_mode", "normal")
+            if context_mode not in ("normal", "fork"):
+                yield mcp.types.CallToolResult(
+                    content=[
+                        mcp.types.TextContent(
+                            type="text",
+                            text="Invalid context_mode. Use 'normal' or 'fork'.",
+                        )
+                    ],
+                    isError=True,
+                )
+                return
+
         if (
             isinstance(tool, FunctionTool)
             and not isinstance(tool, HandoffTool)
@@ -905,6 +885,13 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
     ):
         tool_args = dict(tool_args)
         input_ = tool_args.get("input")
+        requested_mode = tool_args.get("context_mode", "normal")
+        if requested_mode == "fork" and not _background:
+            # The caller can continue mutating messages while setup awaits.
+            run_context = copy(run_context)
+            run_context.messages = [
+                message.model_copy(deep=True) for message in run_context.messages
+            ]
         if image_urls_prepared:
             prepared_image_urls = tool_args.get("image_urls")
             if isinstance(prepared_image_urls, list):
@@ -916,10 +903,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                 )
                 image_urls = []
         else:
-            image_urls = await cls._collect_handoff_image_urls(
-                run_context,
-                tool_args.get("image_urls"),
-            )
+            image_urls = cls._collect_handoff_image_urls(tool_args.get("image_urls"))
         tool_args["image_urls"] = image_urls
 
         ctx = run_context.context.context
@@ -968,15 +952,15 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             umo, tool, prov_settings
         )
 
-        # Resolve the effective context inherit mode ("normal" / "fork").
-        # "auto" decides per delegation based on the estimated context usage
-        # against the subagent provider's compression threshold.
-        inherit_mode = SubAgentManager.get_context_inherit_mode()
-        if inherit_mode == "auto":
-            inherit_mode = await cls._resolve_auto_inherit_mode(
+        fallback_reason = None
+        if requested_mode == "fork":
+            if main_runner is None or not run_context.messages:
+                fallback_reason = "missing_parent_context"
+            elif not await cls._fork_context_fits(
                 run_context, ctx, prov_id, agent_name, subagent_system_prompt, input_
-            )
-        use_fork_context = inherit_mode == "fork"
+            ):
+                fallback_reason = "context_limit"
+        use_fork_context = requested_mode == "fork" and fallback_reason is None
         session = SubAgentManager.get_session(umo)
         mcp_policy = bool(session and agent_name not in session.protected_agents)
         tool_mgr = (
@@ -989,7 +973,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             and mcp_policy
             and SubAgentManager.policy_value("mcp_inherent")
         ):
-            toolset, fork_schema_mode = cls._build_fork_toolset(
+            toolset, _ = cls._build_fork_toolset(
                 run_context, tool, mcp_policy=mcp_policy
             )
             # Discovery can address distinct registrations with the same exposed name.
@@ -1021,7 +1005,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             }
             if not required_mcp_registrations <= inherited_mcp_registrations:
                 use_fork_context = False
-                inherit_mode = "normal"
+                fallback_reason = "tool_mismatch"
 
         if use_fork_context:
             # Fork only pays off when the inherited prefix can hit the
@@ -1029,9 +1013,8 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             # never can, so the inheritance would be pure overhead. Compare
             # the delegated provider against the main runner's actual
             # provider and fall back to normal mode on mismatch. Applies to
-            # both forced "fork" and auto-resolved fork. When the main
-            # runner (or its provider) cannot be determined, keep fork —
-            # that matches the existing toolset fallback path.
+            # each fork request. If the provider ID is unavailable, retain
+            # the inherited context.
             if main_provider_id and prov_id != main_provider_id:
                 logger.info(
                     "[SubAgent:Fork] subagent provider %s != main agent provider %s; "
@@ -1039,7 +1022,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                     prov_id,
                     main_provider_id,
                 )
-                inherit_mode = "normal"
+                fallback_reason = "provider_mismatch"
                 use_fork_context = False
             else:
                 # Same provider, but the fork can still miss: provider prefix
@@ -1073,7 +1056,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                             main_model,
                             sub_model,
                         )
-                        inherit_mode = "normal"
+                        fallback_reason = "model_mismatch"
                         use_fork_context = False
 
         if use_fork_context:
@@ -1205,25 +1188,13 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             max_steps=agent_max_step,
             stream=stream,
         )
-        subagent_trace.record("subagent_context_inherit_mode", mode=inherit_mode)
-
-        if not use_fork_context:
-            # Fork mode skips per-subagent history: prepending it would break
-            # the inherited prefix, and the main context already carries
-            # everything relevant to this turn.
-            # 获取子代理的历史上下文
-            subagent_history, agent_name = cls._load_subagent_history(umo, tool)
-            # 如果有历史上下文，合并到 contexts 中
-            if subagent_history:
-                subagent_trace.record(
-                    "subagent_history_loaded",
-                    agent_name=agent_name,
-                    history_messages_count=len(subagent_history),
-                )
-                if contexts is None:
-                    contexts = subagent_history
-                else:
-                    contexts = subagent_history + contexts
+        inherit_mode = "fork" if use_fork_context else "normal"
+        subagent_trace.record(
+            "subagent_context_inherit_mode",
+            mode=inherit_mode,
+            requested_mode=requested_mode,
+            fallback_reason=fallback_reason,
+        )
 
         subagent_trace.record(
             "subagent_system_prompt",
@@ -1232,9 +1203,8 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             prompt=subagent_system_prompt if subagent_system_prompt else None,
         )
 
-        # 构建子代理的追加内容
         extra_content_parts = SubAgentManager.build_subagent_extra_content_parts(
-            umo, agent_name
+            umo, agent_name, include_shared_context=use_fork_context
         )
 
         # 获取子代理的超时时间
@@ -1612,6 +1582,8 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                     system_prompt=subagent_system_prompt,
                     provider_id=prov_id,
                     context_inherit_mode=inherit_mode,
+                    requested_context_mode=requested_mode,
+                    context_mode_fallback_reason=fallback_reason,
                     execution_timeout=execution_timeout,
                     tools=sorted(
                         t.name
@@ -1735,6 +1707,13 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         umo = event.unified_msg_origin
         agent_name = getattr(tool.agent, "name", None)
 
+        if tool_args.get("context_mode") == "fork":
+            # Capture the delegation prefix before the parent resumes.
+            run_context = copy(run_context)
+            run_context.messages = [
+                message.model_copy(deep=True) for message in run_context.messages
+            ]
+
         # check if enhanced subagent
         subagent_task_id = cls._register_subagent_task(umo, agent_name)
 
@@ -1824,9 +1803,8 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         result_text = ""
         error_text = None
         tool_args = dict(tool_args)
-        tool_args["image_urls"] = await cls._collect_handoff_image_urls(
-            run_context,
-            tool_args.get("image_urls"),
+        tool_args["image_urls"] = cls._collect_handoff_image_urls(
+            tool_args.get("image_urls")
         )
 
         event = run_context.context.event
@@ -2256,46 +2234,6 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         yield res
 
     @staticmethod
-    def _load_subagent_history(
-        umo: str, tool: HandoffTool
-    ) -> tuple[list[Message], str]:
-        agent_name = getattr(tool.agent, "name", None)
-        subagent_history = []
-        if agent_name:
-            # 仅在历史功能启用时加载历史
-            if SubAgentManager.is_history_enabled():
-                try:
-                    stored_history = SubAgentManager.get_subagent_history(
-                        umo, agent_name
-                    )
-                    if stored_history:
-                        # 将历史消息转换为 Message 对象
-                        for hist_msg in stored_history:
-                            try:
-                                if isinstance(hist_msg, dict):
-                                    subagent_history.append(
-                                        Message.model_validate(hist_msg)
-                                    )
-                                elif isinstance(hist_msg, Message):
-                                    subagent_history.append(hist_msg)
-                            except Exception:
-                                continue
-                        if subagent_history:
-                            logger.debug(
-                                f"[SubAgentHistory] Loaded {len(subagent_history)} history messages for {agent_name}"
-                            )
-
-                except Exception as e:
-                    logger.warning(
-                        f"[SubAgentHistory] Failed to load history for {agent_name}: {e}"
-                    )
-            else:
-                logger.debug(
-                    f"[SubAgentHistory] History is disabled, skipping load for {agent_name}"
-                )
-        return subagent_history, agent_name
-
-    @staticmethod
     def _build_subagent_system_prompt(
         umo: str, tool: HandoffTool, prov_settings: dict
     ) -> str:
@@ -2392,7 +2330,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         )
 
     @classmethod
-    async def _resolve_auto_inherit_mode(
+    async def _fork_context_fits(
         cls,
         run_context: ContextWrapper[AstrAgentContext],
         ctx: T.Any,
@@ -2400,15 +2338,15 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         agent_name: str,
         subagent_system_prompt: str,
         input_: T.Any,
-    ) -> str:
-        """Choose between fork and normal mode for one delegation.
+    ) -> bool:
+        """Check whether the estimated fork prefix leaves room for execution.
 
         Forking only pays off while the subagent's ContextManager will not
         compress the inherited prefix early in its run, so this uses the
         same estimator (EstimateTokenCounter) and the same
         max_context_tokens the subagent runner will apply on its first
         step, but a decision line well below the compression trigger
-        (``_AUTO_FORK_MAX_USAGE_RATIO``): the estimate does not include
+        (``_FORK_MAX_USAGE_RATIO``): the estimate does not include
         per-request tool schemas, and the subagent's own steps consume
         unbounded tokens on top of the prefix, so only a prefix that
         leaves ample run headroom keeps the fork beneficial.
@@ -2422,7 +2360,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             input_: The delegated task text.
 
         Returns:
-            "fork" or "normal".
+            Whether the inherited prefix fits within the fork limit.
         """
         try:
             provider = await ctx.provider_manager.get_provider_by_id(prov_id)
@@ -2441,29 +2379,23 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         # Token guarding disabled (or provider unknown): compression never
         # triggers, the inherited prefix stays intact.
         if max_context_tokens <= 0:
-            logger.debug(
-                "[SubAgent:Fork] auto mode -> fork (no max_context_tokens limit)"
-            )
-            return "fork"
+            logger.debug("[SubAgent:Fork] No max_context_tokens limit is configured")
+            return True
 
         fork_prompt = cls._build_fork_prompt(agent_name, subagent_system_prompt, input_)
         estimate_messages = list(run_context.messages) + [
             Message(role="user", content=fork_prompt)
         ]
         estimated_tokens = EstimateTokenCounter().count_tokens(estimate_messages)
-        mode = (
-            "fork"
-            if estimated_tokens <= max_context_tokens * _AUTO_FORK_MAX_USAGE_RATIO
-            else "normal"
-        )
+        fits = estimated_tokens <= max_context_tokens * _FORK_MAX_USAGE_RATIO
         logger.debug(
-            "[SubAgent:Fork] auto mode -> %s (estimated %d tokens, limit %d, auto-fork line %.2f)",
-            mode,
+            "[SubAgent:Fork] Prefix fits: %s (estimated %d tokens, limit %d, fork ratio %.2f)",
+            fits,
             estimated_tokens,
             max_context_tokens,
-            _AUTO_FORK_MAX_USAGE_RATIO,
+            _FORK_MAX_USAGE_RATIO,
         )
-        return mode
+        return fits
 
     @staticmethod
     def _save_subagent_history(

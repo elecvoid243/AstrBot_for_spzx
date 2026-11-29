@@ -524,6 +524,16 @@
     "tools": "工具",
     "blockedTools": "继承但禁止调用的工具",
     "contextMode": "上下文继承模式",
+    "effectiveContextMode": "实际上下文模式",
+    "requestedContextMode": "请求的上下文模式",
+    "contextFallback": "回退原因",
+    "contextFallbackReasons": {
+      "missing_parent_context": "主 Agent 的上下文不可用。",
+      "context_limit": "继承后剩余的上下文空间不足。",
+      "tool_mismatch": "继承的工具缺少子代理所需的工具。",
+      "provider_mismatch": "主 Agent 和子代理使用不同的提供商。",
+      "model_mismatch": "主 Agent 和子代理使用不同的模型。"
+    },
     "timeout": "运行超时",
     "workdir": "工作目录",
     "none": "无",

@@ -42,9 +42,23 @@
               <dd>{{ configuration.provider_id || "—" }}</dd>
             </div>
             <div>
-              <dt>{{ tm("subagentConfig.contextMode") }}</dt>
+              <dt>
+                {{ tm(configuration.context_mode_fallback_reason
+                  ? "subagentConfig.effectiveContextMode"
+                  : "subagentConfig.contextMode") }}
+              </dt>
               <dd>{{ configuration.context_inherit_mode || "—" }}</dd>
             </div>
+            <template v-if="configuration.context_mode_fallback_reason">
+              <div>
+                <dt>{{ tm("subagentConfig.requestedContextMode") }}</dt>
+                <dd>{{ configuration.requested_context_mode || "—" }}</dd>
+              </div>
+              <div>
+                <dt>{{ tm("subagentConfig.contextFallback") }}</dt>
+                <dd>{{ tm(`subagentConfig.contextFallbackReasons.${configuration.context_mode_fallback_reason}`) }}</dd>
+              </div>
+            </template>
             <div>
               <dt>{{ tm("subagentConfig.timeout") }}</dt>
               <dd>
@@ -139,6 +153,8 @@ const configuration = ref<{
   description?: string;
   provider_id?: string;
   context_inherit_mode?: string;
+  requested_context_mode?: string;
+  context_mode_fallback_reason?: string | null;
   execution_timeout?: number;
   workdir?: string;
   tools?: string[];

@@ -13,7 +13,6 @@ from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
 from astrbot.core.agent.tool import FunctionTool
 from astrbot.core.astr_agent_tool_exec import FunctionToolExecutor
-from astrbot.core.message.components import Image
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
 from astrbot.core.platform.message_type import MessageType
@@ -253,54 +252,13 @@ def test_mcp_policy_preserves_unambiguous_legacy_names():
     )
 
 
-@pytest.mark.asyncio
-async def test_collect_handoff_image_urls_normalizes_filters_and_appends_event_image(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    async def _fake_convert_to_file_path(self):
-        return "/tmp/event_image.png"
-
-    monkeypatch.setattr(Image, "convert_to_file_path", _fake_convert_to_file_path)
-
-    run_context = _build_run_context([Image(file="file:///tmp/original.png")])
-    image_urls_input = (
-        " https://example.com/a.png ",
-        "/tmp/not_an_image.txt",
-        "/tmp/local.webp",
-        123,
+def test_collect_handoff_image_urls_normalizes_and_filters_explicit_images():
+    image_urls = FunctionToolExecutor._collect_handoff_image_urls(
+        (" https://example.com/a.png ", "/tmp/not_an_image.txt", "/tmp/local.webp", 123)
     )
-
-    image_urls = await FunctionToolExecutor._collect_handoff_image_urls(
-        run_context,
-        image_urls_input,
-    )
-
-    assert image_urls == [
-        "https://example.com/a.png",
-        "/tmp/local.webp",
-        "/tmp/event_image.png",
-    ]
+    assert image_urls == ["https://example.com/a.png", "/tmp/local.webp"]
 
 
-@pytest.mark.asyncio
-async def test_collect_handoff_image_urls_skips_failed_event_image_conversion(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    async def _fake_convert_to_file_path(self):
-        raise RuntimeError("boom")
-
-    monkeypatch.setattr(Image, "convert_to_file_path", _fake_convert_to_file_path)
-
-    run_context = _build_run_context([Image(file="file:///tmp/original.png")])
-    image_urls = await FunctionToolExecutor._collect_handoff_image_urls(
-        run_context,
-        ["https://example.com/a.png"],
-    )
-
-    assert image_urls == ["https://example.com/a.png"]
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("image_refs", "expected_supported_refs"),
     [
@@ -326,33 +284,12 @@ async def test_collect_handoff_image_urls_skips_failed_event_image_conversion(
         ),
     ],
 )
-async def test_collect_handoff_image_urls_filters_supported_schemes_and_extensions(
+def test_collect_handoff_image_urls_filters_supported_schemes_and_extensions(
     image_refs: tuple[str, ...],
     expected_supported_refs: set[str],
 ):
-    run_context = _build_run_context([])
-    result = await FunctionToolExecutor._collect_handoff_image_urls(
-        run_context, image_refs
-    )
+    result = FunctionToolExecutor._collect_handoff_image_urls(image_refs)
     assert set(result) == expected_supported_refs
-
-
-@pytest.mark.asyncio
-async def test_collect_handoff_image_urls_collects_event_image_when_args_is_none(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    async def _fake_convert_to_file_path(self):
-        return "/tmp/event_only.png"
-
-    monkeypatch.setattr(Image, "convert_to_file_path", _fake_convert_to_file_path)
-
-    run_context = _build_run_context([Image(file="file:///tmp/original.png")])
-    image_urls = await FunctionToolExecutor._collect_handoff_image_urls(
-        run_context,
-        None,
-    )
-
-    assert image_urls == ["/tmp/event_only.png"]
 
 
 @pytest.mark.asyncio
@@ -453,52 +390,27 @@ async def test_execute_handoff_skips_renormalize_when_image_urls_prepared(
     assert captured["image_urls"] == ["https://example.com/raw.png"]
 
 
-@pytest.mark.asyncio
-async def test_collect_handoff_image_urls_keeps_extensionless_existing_event_file(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    "filename,exists,accepted",
+    [
+        ("/tmp/astrbot-handoff-image", True, True),
+        ("/tmp/astrbot-handoff-image", False, False),
+        ("/var/tmp/astrbot-handoff-image", True, False),
+    ],
+)
+def test_collect_handoff_image_urls_handles_extensionless_files(
+    monkeypatch: pytest.MonkeyPatch, filename, exists, accepted
 ):
-    async def _fake_convert_to_file_path(self):
-        return "/tmp/astrbot-handoff-image"
-
-    monkeypatch.setattr(Image, "convert_to_file_path", _fake_convert_to_file_path)
     monkeypatch.setattr(
         "astrbot.core.astr_agent_tool_exec.get_astrbot_temp_path", lambda: "/tmp"
     )
     monkeypatch.setattr(
-        "astrbot.core.utils.image_ref_utils.os.path.exists", lambda _: True
+        "astrbot.core.utils.image_ref_utils.os.path.exists", lambda _: exists
     )
 
-    run_context = _build_run_context([Image(file="file:///tmp/original.png")])
-    image_urls = await FunctionToolExecutor._collect_handoff_image_urls(
-        run_context,
-        [],
+    assert FunctionToolExecutor._collect_handoff_image_urls([filename]) == (
+        [filename] if accepted else []
     )
-
-    assert image_urls == ["/tmp/astrbot-handoff-image"]
-
-
-@pytest.mark.asyncio
-async def test_collect_handoff_image_urls_filters_extensionless_missing_event_file(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    async def _fake_convert_to_file_path(self):
-        return "/tmp/astrbot-handoff-missing-image"
-
-    monkeypatch.setattr(Image, "convert_to_file_path", _fake_convert_to_file_path)
-    monkeypatch.setattr(
-        "astrbot.core.astr_agent_tool_exec.get_astrbot_temp_path", lambda: "/tmp"
-    )
-    monkeypatch.setattr(
-        "astrbot.core.utils.image_ref_utils.os.path.exists", lambda _: False
-    )
-
-    run_context = _build_run_context([Image(file="file:///tmp/original.png")])
-    image_urls = await FunctionToolExecutor._collect_handoff_image_urls(
-        run_context,
-        [],
-    )
-
-    assert image_urls == []
 
 
 @pytest.mark.asyncio
@@ -816,30 +728,6 @@ async def test_background_wakeup_warns_when_result_is_not_sent_to_user(
     assert warned is not visible
 
 
-@pytest.mark.asyncio
-async def test_collect_handoff_image_urls_filters_extensionless_file_outside_temp_root(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    async def _fake_convert_to_file_path(self):
-        return "/var/tmp/astrbot-handoff-image"
-
-    monkeypatch.setattr(Image, "convert_to_file_path", _fake_convert_to_file_path)
-    monkeypatch.setattr(
-        "astrbot.core.astr_agent_tool_exec.get_astrbot_temp_path", lambda: "/tmp"
-    )
-    monkeypatch.setattr(
-        "astrbot.core.utils.image_ref_utils.os.path.exists", lambda _: True
-    )
-
-    run_context = _build_run_context([Image(file="file:///tmp/original.png")])
-    image_urls = await FunctionToolExecutor._collect_handoff_image_urls(
-        run_context,
-        [],
-    )
-
-    assert image_urls == []
-
-
 class TestMaybeCreateSubagentSink:
     """Gating tests for FunctionToolExecutor._maybe_create_subagent_sink.
 
@@ -1059,7 +947,6 @@ def handoff_env(monkeypatch):
     """SubAgentManager isolation + sink queue capture for live-handoff tests."""
     sessions = dict(SubAgentManager._sessions)
     SubAgentManager._sessions.clear()
-    mode = SubAgentManager._context_inherit_mode
     timeout = SubAgentManager._execution_timeout
     prev_workdir_prompt = SubAgentManager._build_workdir_prompt
     SubAgentManager._build_workdir_prompt = classmethod(
@@ -1081,7 +968,6 @@ def handoff_env(monkeypatch):
     yield queue_stub
     SubAgentManager._sessions.clear()
     SubAgentManager._sessions.update(sessions)
-    SubAgentManager._context_inherit_mode = mode
     SubAgentManager._execution_timeout = timeout
     SubAgentManager._build_workdir_prompt = prev_workdir_prompt
 
@@ -1383,7 +1269,6 @@ async def test_handoff_relays_follow_up_on_timeout(handoff_env):
 
 @pytest.mark.asyncio
 async def test_handoff_follow_up_injected_in_fork_mode(handoff_env):
-    SubAgentManager._context_inherit_mode = "fork"
     captured = {}
 
     def _on_call():
@@ -1416,7 +1301,7 @@ async def test_handoff_follow_up_injected_in_fork_mode(handoff_env):
     results = [
         r
         async for r in FunctionToolExecutor._execute_handoff(
-            tool, run_context, input="fork task"
+            tool, run_context, input="fork task", context_mode="fork"
         )
     ]
     assert results[-1].content[0].text.startswith("final answer")
@@ -1438,7 +1323,6 @@ async def test_handoff_follow_up_injected_in_fork_mode(handoff_env):
 async def test_fork_mcp_blacklist_rejects_only_dynamic_agents(
     handoff_env, monkeypatch, static
 ):
-    SubAgentManager._context_inherit_mode = "fork"
     monkeypatch.setattr(SubAgentManager, "_mcp_inherent", set())
     monkeypatch.setattr(SubAgentManager, "_mcp_blacklist", {"runtime:server"})
     mcp_tool = MCPTool(mcp.Tool(name="one", inputSchema={}), MagicMock(), "server")
@@ -1465,7 +1349,7 @@ async def test_fork_mcp_blacklist_rejects_only_dynamic_agents(
         session.protected_agents.add("subagent")
 
     async for _ in FunctionToolExecutor._execute_handoff(
-        tool, run_context, input="task"
+        tool, run_context, input="task", context_mode="fork"
     ):
         pass
 
@@ -1476,7 +1360,6 @@ async def test_fork_mcp_blacklist_rejects_only_dynamic_agents(
 @pytest.mark.asyncio
 async def test_handoff_result_marks_delivered_follow_up(handoff_env):
     """A follow-up consumed by the subagent is reported to the main agent."""
-    SubAgentManager._context_inherit_mode = "fork"
 
     def _on_call():
         handle = _first_live_handle()
@@ -1507,7 +1390,7 @@ async def test_handoff_result_marks_delivered_follow_up(handoff_env):
     results = [
         r
         async for r in FunctionToolExecutor._execute_handoff(
-            tool, run_context, input="fork task"
+            tool, run_context, input="fork task", context_mode="fork"
         )
     ]
     text = results[-1].content[0].text

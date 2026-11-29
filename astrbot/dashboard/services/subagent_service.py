@@ -53,6 +53,7 @@ class SubAgentService:
         policy = copy.deepcopy(
             profile.get("subagent_policy") or DEFAULT_CONFIG["subagent_orchestrator"]
         )
+        policy.pop("context_inherit_mode", None)
         pool = profile.get("provider_settings", {}).get("provider_pool", ["*"])
         providers = self.core_lifecycle.provider_manager.inst_map
         personas = self.core_lifecycle.persona_mgr
@@ -155,6 +156,7 @@ class SubAgentService:
                 k: v for k, v in data.items() if k not in ("agents", "available_agents")
             },
         }
+        policy.pop("context_inherit_mode", None)
         if "enable" in data and "main_enable" not in data:
             policy["main_enable"] = data["enable"]
         if proposed is not None and "agent_ids" not in data:

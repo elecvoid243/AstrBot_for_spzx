@@ -8172,6 +8172,7 @@ paths:
     get:
       tags: [Subagents]
       summary: Get subagent orchestrator configuration
+      description: The context mode is chosen per delegation.
       operationId: getSubagentConfig
       x-astrbot-scope: config
       parameters:
@@ -8186,6 +8187,7 @@ paths:
     put:
       tags: [Subagents]
       summary: Update subagent orchestrator configuration
+      description: The former context_inherit_mode field is ignored.
       operationId: updateSubagentConfig
       x-astrbot-scope: config
       parameters:

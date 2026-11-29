@@ -287,24 +287,6 @@ DEFAULT_CONFIG = {
         },
         "time_prompt_enabled": True,
         "execution_timeout": 1200,
-        # Subagent context inheritance mode:
-        # - "normal": subagents start from their own system prompt and history
-        #   with their own toolset (default).
-        # - "fork": subagents byte-identically inherit the main agent's message
-        #   context and tool schema to maximize provider prefix cache hits;
-        #   subagent instructions are appended as a new user message after the
-        #   inherited prefix. Main-agent-only orchestration tools stay visible
-        #   but are rejected with a guidance message when called. When the
-        #   subagent runs on a different provider than the main agent, fork is
-        #   skipped in favor of normal mode — the prefix cache cannot hit
-        #   across providers, so the inheritance would be pure overhead.
-        # - "auto": decide per delegation - use fork while the estimated
-        #   context usage stays at or below 45% of max_context_tokens,
-        #   well below the 82% compression trigger: the subagent appends
-        #   its own instructions and runs unbounded steps on top of the
-        #   inherited prefix, so only a prefix with ample run headroom
-        #   keeps the fork beneficial; otherwise fall back to normal mode.
-        "context_inherit_mode": "normal",
     },
     "provider_stt_settings": {
         "enable": False,

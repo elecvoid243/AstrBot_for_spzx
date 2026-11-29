@@ -203,6 +203,16 @@
     "tools": "ツール",
     "blockedTools": "継承されているが実行できないツール",
     "contextMode": "コンテキスト継承",
+    "effectiveContextMode": "実際のコンテキストモード",
+    "requestedContextMode": "要求したコンテキストモード",
+    "contextFallback": "フォールバックの理由",
+    "contextFallbackReasons": {
+      "missing_parent_context": "親エージェントのコンテキストを取得できませんでした。",
+      "context_limit": "継承するとタスクに必要なコンテキストの空きが不足します。",
+      "tool_mismatch": "継承されるツールにサブエージェントが必要とするツールが含まれていません。",
+      "provider_mismatch": "親エージェントとサブエージェントのプロバイダーが異なります。",
+      "model_mismatch": "親エージェントとサブエージェントのモデルが異なります。"
+    },
     "timeout": "実行タイムアウト",
     "workdir": "作業ディレクトリ",
     "none": "なし",

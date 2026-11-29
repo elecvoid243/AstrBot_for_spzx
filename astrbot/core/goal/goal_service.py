@@ -39,6 +39,8 @@ from astrbot.core.utils.webchat_access import DashboardPrincipal
 
 INTERNAL_TURN_EXTRA = "internal_turn"
 GOAL_ID_EXTRA = "goal_id"
+GOAL_EPOCH_EXTRA = "goal_epoch"
+GOAL_TURN_EXTRA = "_goal_turn_snapshot"
 GOAL_VERDICT_EXTRA = "goal_verdict"
 
 # Storage scope for kernel goal state (the legacy plugin used the
@@ -492,7 +494,11 @@ class GoalService:
         return True
 
     async def inject_continuation(
-        self, event: AstrMessageEvent, text: str, goal_id: str
+        self,
+        event: AstrMessageEvent,
+        text: str,
+        goal_id: str,
+        goal_epoch: int | None = None,
     ) -> None:
         """Inject a synthetic continuation turn into the event queue.
 
@@ -504,8 +510,13 @@ class GoalService:
         Args:
             event: The source event of the just-finished turn.
             text: The user-role text for the synthetic turn.
+            goal_id: Goal that scheduled the turn.
+            goal_epoch: Goal revision used to prepare the turn text. Older
+                callers that omit it bind to the revision at admission.
         """
         new_event = build_goal_turn_event(event, text, goal_id)
+        if goal_epoch is not None:
+            new_event.set_extra(GOAL_EPOCH_EXTRA, goal_epoch)
         if isinstance(new_event, WebChatMessageEvent) and self._turn_selection_resolver:
             selection = await self._turn_selection_resolver(event.unified_msg_origin)
             for key in ("selected_provider", "selected_model", "thinking_effort"):
@@ -530,24 +541,35 @@ class GoalService:
     async def guard_goal_turn(self, event: AstrMessageEvent, req) -> None:
         """``on_llm_request`` hook: drop stale goal turns, strip tools.
 
-        Only events carrying the ``internal_turn == "goal"`` extra are
-        affected; normal user turns are never touched. A goal turn is
-        dropped (``stop_event``) when the session's goal is gone, no longer
-        active, or has been REPLACED (goal_id mismatch) while the turn sat
-        in the queue. Surviving turns get blocking tools stripped so the
-        Agent cannot suspend the loop waiting for user input.
+        Ordinary turns retain their tools and can contribute only to the goal
+        active when their request started. Internal turns also check their
+        queued identity and strip blocking tools before execution.
+
+        Args:
+            event: Source event for this model request.
+            req: Provider request whose tool set may be adjusted.
         """
-        if event.get_extra(INTERNAL_TURN_EXTRA) != "goal":
-            return
         state = await self.goals.get(event.unified_msg_origin)
-        if (
-            not state
-            or state.status != "active"
-            or state.goal_id != event.get_extra(GOAL_ID_EXTRA)
-        ):
+        internal = event.get_extra(INTERNAL_TURN_EXTRA) == "goal"
+        snapshot = event.get_extra(GOAL_TURN_EXTRA)
+        if snapshot is None:
+            if not state or state.status != "active":
+                # Remember that this turn started without an active goal.
+                snapshot = ()
+            elif internal:
+                snapshot = (
+                    event.get_extra(GOAL_ID_EXTRA),
+                    event.get_extra(GOAL_EPOCH_EXTRA, state.epoch),
+                )
+            else:
+                snapshot = (state.goal_id, state.epoch)
+            event.set_extra(GOAL_TURN_EXTRA, snapshot)
+        if not internal:
+            return
+        if not state or not snapshot or not state.accepts_turn(*snapshot):
             logger.info(
                 f"goal loop: internal goal turn dropped before LLM stage "
-                f"(goal not active or replaced), umo={event.unified_msg_origin}"
+                f"(goal run no longer active), umo={event.unified_msg_origin}"
             )
             event.stop_event()
             return
@@ -577,8 +599,8 @@ class GoalService:
             f"goal loop: on_agent_done fired, umo={umo}, "
             f"msg_id={event.message_obj.message_id}"
         )
-        state = await self.goals.get(umo)
-        if not state or state.status != "active":
+        snapshot = event.get_extra(GOAL_TURN_EXTRA)
+        if not snapshot:
             return
 
         # Dedup: guard against runners firing on_agent_done twice per run.
@@ -593,7 +615,10 @@ class GoalService:
         # output (mirrors Hermes Ctrl+C handling; otherwise the loop feels
         # unstoppable).
         if event.get_extra("agent_stop_requested"):
-            await self.goals.pause(umo, reason="user interrupted")
+            if not await self.goals.pause(
+                umo, reason="user interrupted", expected_turn=snapshot
+            ):
+                return
             await self._notify(
                 event,
                 "⏸ 目标已暂停（本轮被中断）。/goal resume 继续，/goal clear 停止。",
@@ -601,9 +626,6 @@ class GoalService:
             return
 
         text = (getattr(response, "completion_text", None) or "").strip()
-        if not text:
-            return  # Empty response: transient failure, skip judging.
-
         tool_verdict = event.get_extra(GOAL_VERDICT_EXTRA)
         if isinstance(tool_verdict, dict) and tool_verdict.get("status") in {
             "done",
@@ -636,6 +658,7 @@ class GoalService:
             text,
             judge=judge,
             max_parse_failures=self._config().get("max_parse_failures"),
+            expected_turn=snapshot,
         )
 
         # WebChat presents verdicts in the goal sidebar instead of chat messages.
@@ -647,16 +670,18 @@ class GoalService:
             await self._notify(event, decision["message"])
 
         if decision.get("should_continue") and decision.get("continuation_prompt"):
-            # Re-read: CAS passed, but fetch the current goal_id explicitly.
+            # Keep the decision bound to its run even if notification or
+            # registration yielded while another goal was being started.
+            goal_id, epoch = snapshot[0], decision["goal_epoch"]
             current = await self.goals.get(umo)
-            if not current or current.status != "active":
+            if not current or not current.accepts_turn(goal_id, epoch):
                 return
             await self.inject_continuation(
-                event, decision["continuation_prompt"], current.goal_id
+                event, decision["continuation_prompt"], goal_id, epoch
             )
             logger.info(
                 f"goal loop: continuation injected, umo={umo}, "
-                f"turns_used={state.turns_used}, reason={decision.get('reason')}"
+                f"reason={decision.get('reason')}"
             )
 
     async def sweep_stale_states(self) -> dict:

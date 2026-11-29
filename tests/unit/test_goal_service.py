@@ -197,6 +197,7 @@ async def test_on_turn_done_applies_configured_parse_failure_limit():
     event.message_obj.message_id = "m1"
     response = SimpleNamespace(completion_text="did work")
 
+    await service.guard_goal_turn(event, _StubRequest(None))
     await service.on_turn_done(event, response)
 
     state = await service.goals.get("umo1")
@@ -470,6 +471,7 @@ async def test_on_turn_done_registers_webchat_run_and_injects():
     event.message_obj.message_id = "finished-turn"
     response = SimpleNamespace(completion_text="did some work")
 
+    await service.guard_goal_turn(event, _StubRequest(None))
     await service.on_turn_done(event, response)
     assert context.event_queue.qsize() == 1
     queued = context.event_queue.get_nowait()
@@ -500,6 +502,7 @@ async def test_on_turn_done_calls_registrar_for_every_platform():
     event.message_obj.message_id = "m1"
     response = SimpleNamespace(completion_text="done work")
 
+    await service.guard_goal_turn(event, _StubRequest(None))
     await service.on_turn_done(event, response)
     # The registrar receives the NEXT synthetic turn's identity: the queued
     # event's own message_id (not the finished turn's "m1").
@@ -521,6 +524,7 @@ async def test_on_turn_done_interrupted_goal_auto_pauses():
     event.message_obj.message_id = "m1"
     response = SimpleNamespace(completion_text="partial")
 
+    await service.guard_goal_turn(event, _StubRequest(None))
     await service.on_turn_done(event, response)
     state = await service.goals.get("umo1")
     assert state.status == "paused"
@@ -580,6 +584,7 @@ async def test_goal_verdicts_update_webchat_state_without_chat_messages(
     await service.goals.set(event.unified_msg_origin, "g", max_turns=max_turns)
     changes.clear()
 
+    await service.guard_goal_turn(event, _StubRequest(None))
     await service.on_turn_done(event, SimpleNamespace(completion_text="agent output"))
 
     assert changes[-1] == (event.unified_msg_origin, status, 1)
@@ -723,6 +728,7 @@ async def test_on_turn_done_uses_tool_verdict_without_judge():
     event = _StubEvent(umo="umo1", goal_verdict={"status": "done", "reason": "shipped"})
     event.message_obj.message_id = "m1"
     response = SimpleNamespace(completion_text="done work")
+    await service.guard_goal_turn(event, _StubRequest(None))
     await service.on_turn_done(event, response)
     state = await service.goals.get("umo1")
     assert state.status == "done"
@@ -746,8 +752,120 @@ async def test_no_toolset_falls_back_to_judge():
     event = _StubEvent(umo="umo1")
     event.message_obj.message_id = "m1"
     response = SimpleNamespace(completion_text="partial")
+    await service.guard_goal_turn(event, _StubRequest(None))
     await service.on_turn_done(event, response)
     assert called == ["umo1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["replace", "resume"])
+@pytest.mark.parametrize("outcome", ["done", "judge", "interrupt"])
+async def test_late_goal_callback_cannot_change_new_run(change, outcome):
+    service = _make_service()
+    original = await service.set_goal("umo1", "original")
+    event = _StubEvent(internal_turn="goal", goal_id=original.goal_id)
+    request = _StubRequest(_StubToolSet())
+    await service.guard_goal_turn(event, request)
+    if outcome == "done":
+        await request.func_tool.get_tool("goal_done").handler(
+            event, reason="old result"
+        )
+    elif outcome == "interrupt":
+        event.set_extra("agent_stop_requested", True)
+
+    if change == "replace":
+        current = await service.set_goal("umo1", "replacement")
+    else:
+        await service.goals.pause("umo1")
+        current = await service.goals.resume("umo1")
+    await service.on_turn_done(event, SimpleNamespace(completion_text="old result"))
+    assert await service.goals.get("umo1") == current
+    assert service._context.event_queue.empty()
+    assert not service._context.sent
+
+
+@pytest.mark.asyncio
+async def test_queued_continuation_is_dropped_after_resume():
+    service = _make_service()
+    goal = await service.set_goal("umo1", "write report")
+    await service.inject_continuation(_StubEvent(), goal.goal, goal.goal_id, goal.epoch)
+    event = service._context.event_queue.get_nowait()
+    await service.goals.pause("umo1")
+    resumed = await service.goals.resume("umo1")
+    await service.guard_goal_turn(event, _StubRequest(None))
+    assert event._stopped
+    await service.on_turn_done(event, SimpleNamespace(completion_text="stale"))
+    assert await service.goals.get("umo1") == resumed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("had_goal", [True, False])
+async def test_ordinary_turn_cannot_judge_a_later_goal(had_goal):
+    service = _make_service()
+    if had_goal:
+        await service.set_goal("umo1", "original goal")
+    event = _StubEvent()
+    await service.guard_goal_turn(event, _StubRequest(None))
+    current = await service.set_goal("umo1", "new goal")
+    await service.on_turn_done(event, SimpleNamespace(completion_text="old reply"))
+    assert await service.goals.get("umo1") == current
+    assert service._context.event_queue.empty()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("edit", ["goal", "subgoal"])
+async def test_edit_during_execution_continues_with_new_criteria(edit):
+    service = _make_service()
+    goal = await service.set_goal("umo1", "draft")
+    event = _StubEvent(internal_turn="goal", goal_id=goal.goal_id)
+    request = _StubRequest(_StubToolSet())
+    await service.guard_goal_turn(event, request)
+    await request.func_tool.get_tool("goal_done").handler(event, reason="first draft")
+    if edit == "goal":
+        await service.update_goal("umo1", "add citations")
+    else:
+        await service.goals.add_subgoal("umo1", "add citations")
+    await service.on_turn_done(event, SimpleNamespace(completion_text="finished"))
+    state = await service.goals.get("umo1")
+    assert (state.status, state.turns_used) == ("active", 1)
+    next_turn = service._context.event_queue.get_nowait()
+    assert "add citations" in next_turn.message_str
+    assert next_turn.get_extra("goal_epoch") == state.epoch
+    await service.guard_goal_turn(next_turn, request)
+    await request.func_tool.get_tool("goal_done").handler(next_turn, reason="cited")
+    await service.on_turn_done(next_turn, SimpleNamespace(completion_text=""))
+    assert (await service.goals.get("umo1")).status == "done"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["done", "blocked"])
+async def test_blank_final_text_honors_goal_tool_once(status):
+    service = _make_service()
+    goal = await service.set_goal("umo1", "write report")
+    event = _StubEvent(internal_turn="goal", goal_id=goal.goal_id)
+    request = _StubRequest(_StubToolSet())
+    await service.guard_goal_turn(event, request)
+    await request.func_tool.get_tool(f"goal_{status}").handler(event, reason="receipt")
+    for _ in range(2):
+        await service.on_turn_done(event, SimpleNamespace(completion_text="  "))
+    state = await service.goals.get("umo1")
+    assert (state.status, state.last_reason, state.turns_used) == (status, "receipt", 1)
+    assert service._context.event_queue.empty()
+
+
+@pytest.mark.asyncio
+async def test_empty_turn_without_verdict_retries_within_goal_budget():
+    service = _make_service()
+    goal = await service.set_goal("umo1", "write report", max_turns=2)
+    event = _StubEvent(internal_turn="goal", goal_id=goal.goal_id)
+    for turn in range(2):
+        await service.guard_goal_turn(event, _StubRequest(None))
+        await service.on_turn_done(event, SimpleNamespace(completion_text=""))
+        if turn == 0:
+            event = service._context.event_queue.get_nowait()
+    state = await service.goals.get("umo1")
+    assert (state.status, state.turns_used) == ("paused", 2)
+    assert service._context.event_queue.empty()
 
 
 # ---------------------------------------------------------------------------

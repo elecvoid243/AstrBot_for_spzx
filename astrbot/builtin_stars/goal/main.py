@@ -59,7 +59,9 @@ class Main(star.Star):
             "/subgoal add 追加评判标准。"
         )
         # Kick the loop off immediately: goal text as the first turn.
-        await goal_service.inject_continuation(event, state.goal, state.goal_id)
+        await goal_service.inject_continuation(
+            event, state.goal, state.goal_id, state.epoch
+        )
 
     @goal.command("status")
     async def goal_status(self, event: AstrMessageEvent):
@@ -98,7 +100,7 @@ class Main(star.Star):
         yield event.plain_result(f"▶ 目标已恢复：{state.goal}（预算已重置）")
         # Kick off a fresh turn so the loop resumes immediately.
         await goal_service.inject_continuation(
-            event, f"请继续完成目标：{state.goal}", state.goal_id
+            event, f"请继续完成目标：{state.goal}", state.goal_id, state.epoch
         )
 
     @goal.command("clear")

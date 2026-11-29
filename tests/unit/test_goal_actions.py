@@ -128,6 +128,7 @@ async def test_resume_action_queues_internal_kickoff(fresh_goals, monkeypatch):
     assert cid == "cid1"
     assert payload["internal_turn"] == "goal"
     assert payload["goal_id"] == goal_id
+    assert payload["goal_epoch"] == (await fresh_goals.get(UMO)).resume_epoch
     assert payload["message"][0]["text"].startswith("请继续完成目标：")
     # register-then-inject ordering (mirrors agent_team_ports.deliver)
     assert order[0] == "register"
@@ -259,8 +260,9 @@ def test_adapter_lifts_internal_turn_keys():
     abm.raw_message = (
         "alice",
         "cid1",
-        {"internal_turn": "goal", "goal_id": "g1", "flags": None},
+        {"internal_turn": "goal", "goal_id": "g1", "goal_epoch": 3, "flags": None},
     )
     event = adapter.create_event(abm)
     assert event.get_extra("internal_turn") == "goal"
     assert event.get_extra("goal_id") == "g1"
+    assert event.get_extra("goal_epoch") == 3

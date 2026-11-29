@@ -38,6 +38,24 @@ class GoalState:
     consecutive_parse_failures: int = 0
     consecutive_transport_failures: int = 0
     subgoals: list[str] = field(default_factory=list)
+    resume_epoch: int = 1
+    """First epoch whose turns belong to the current run after a resume."""
+
+    def accepts_turn(self, goal_id: str, epoch: int) -> bool:
+        """Check whether a turn can contribute to the active run.
+
+        Args:
+            goal_id: Goal identity bound to the turn.
+            epoch: Goal revision when the turn was requested.
+
+        Returns:
+            True across in-place edits, but never across a replacement or resume.
+        """
+        return (
+            self.status == "active"
+            and self.goal_id == goal_id
+            and self.resume_epoch <= epoch <= self.epoch
+        )
 
     def to_dict(self) -> dict:
         """Serialize to a plain dict for KV storage."""
@@ -77,6 +95,7 @@ class GoalState:
             goal_id=str(goal_id),
             status=status,
             epoch=int(data.get("epoch", 1) or 1),
+            resume_epoch=int(data.get("resume_epoch", 1) or 1),
             turns_used=int(data.get("turns_used", 0) or 0),
             max_turns=int(
                 data.get("max_turns", DEFAULT_MAX_TURNS) or DEFAULT_MAX_TURNS

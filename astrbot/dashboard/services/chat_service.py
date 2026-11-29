@@ -6502,6 +6502,7 @@ class ChatService:
                     username,
                     f"请继续完成目标：{state.goal}",
                     state.goal_id,
+                    state.epoch,
                 )
         else:
             raise ChatServiceError(f"Unknown goal action: {action}")
@@ -6566,7 +6567,9 @@ class ChatService:
             state = await goal_service.set_goal(umo, goal_text, max_turns=max_turns)
         except ValueError as e:
             raise ChatServiceError(str(e))
-        await self._queue_goal_kickoff_turn(session, username, goal_text, state.goal_id)
+        await self._queue_goal_kickoff_turn(
+            session, username, goal_text, state.goal_id, state.epoch
+        )
         return {"goal": state.to_public_dict()}
 
     async def _queue_goal_kickoff_turn(
@@ -6575,6 +6578,7 @@ class ChatService:
         username: str,
         goal_text: str,
         goal_id: str,
+        goal_epoch: int = 1,
     ) -> None:
         """Queue the internal goal kickoff turn (register-then-inject).
 
@@ -6587,6 +6591,7 @@ class ChatService:
             username: Dashboard user the run is attributed to.
             goal_text: User-role text of the synthetic turn.
             goal_id: Goal the turn belongs to.
+            goal_epoch: Goal revision at kickoff.
         """
         selection = await self.validate_chat_selection(username, session.session_id, {})
         message_id = str(uuid.uuid4().hex)
@@ -6617,6 +6622,7 @@ class ChatService:
                     "_dashboard_account": dashboard_account_context.get(),
                     "internal_turn": "goal",
                     "goal_id": goal_id,
+                    "goal_epoch": goal_epoch,
                     "persist_user_history": True,
                 },
             )

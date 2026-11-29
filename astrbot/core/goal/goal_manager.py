@@ -135,9 +135,8 @@ class GoalManager:
     ) -> GoalState | None:
         """Edit an existing goal in place without restarting its loop.
 
-        The identity (goal_id), status, turn count and epoch are preserved:
-        an edit is a correction, not a new run. Callers that want a fresh
-        loop must clear the goal and set a new one.
+        Editing the objective invalidates verdicts for the old text while
+        preserving the goal identity, run, status and turn count.
 
         Args:
             umo: Unified message origin of the session.
@@ -157,16 +156,36 @@ class GoalManager:
             state = await self.get(umo)
             if state is None:
                 return None
-            state.goal = goal
+            if state.goal != goal:
+                state.goal = goal
+                state.epoch += 1
             if max_turns is not None:
                 state.max_turns = max(1, int(max_turns))
             await self._save(umo, state)
             return state
 
-    async def pause(self, umo: str, reason: str = "user-paused") -> GoalState | None:
+    async def pause(
+        self,
+        umo: str,
+        reason: str = "user-paused",
+        *,
+        expected_turn: tuple[str, int] | None = None,
+    ) -> GoalState | None:
+        """Pause the session goal, conditionally for a turn interruption.
+
+        Args:
+            umo: Unified message origin of the session.
+            reason: Explanation stored with the pause.
+            expected_turn: Goal identity and epoch of the interrupted turn.
+
+        Returns:
+            The paused state, or None if no matching goal exists.
+        """
         async with self._lock_for(umo):
             state = await self.get(umo)
-            if state is None:
+            if state is None or (
+                expected_turn and not state.accepts_turn(*expected_turn)
+            ):
                 return None
             state.status = "paused"
             state.paused_reason = reason
@@ -183,6 +202,7 @@ class GoalManager:
             state.status = "active"
             state.paused_reason = None
             state.epoch += 1
+            state.resume_epoch = state.epoch
             if reset_budget:
                 state.turns_used = 0
             await self._save(umo, state)
@@ -241,6 +261,8 @@ class GoalManager:
         last_response: str,
         judge: JudgeFn,
         max_parse_failures: int | None = None,
+        *,
+        expected_turn: tuple[str, int] | None = None,
     ) -> dict:
         """Run the judge after a finished turn and decide what happens next.
 
@@ -255,11 +277,20 @@ class GoalManager:
                 transport_failed).
             max_parse_failures: Parse-failure threshold override; falls back
                 to the constructor default when None or falsy.
+            expected_turn: Goal identity and epoch bound before model execution.
 
         Returns:
-            Decision dict with keys: status, should_continue,
-            continuation_prompt, verdict, reason, message.
+            Decision with the status, verdict, reason, user message and optional
+            continuation prompt. Continuing decisions include the prompt's epoch.
         """
+        stale = {
+            "status": "stale",
+            "should_continue": False,
+            "continuation_prompt": None,
+            "verdict": "stale",
+            "reason": "goal run changed",
+            "message": "",
+        }
         lock = self._lock_for(umo)
         async with lock:
             state = await self.get(umo)
@@ -272,35 +303,34 @@ class GoalManager:
                     "reason": "no active goal",
                     "message": "",
                 }
+            snapshot = expected_turn or (state.goal_id, state.epoch)
+            if not state.accepts_turn(*snapshot):
+                return stale
             state.turns_used += 1
             state.last_turn_at = time.time()
             await self._save(umo, state)
-            snapshot = (state.goal_id, state.epoch)
             goal, subgoals = state.goal, list(state.subgoals)
 
         # The judge call may take seconds; never hold the lock across it, or
         # /goal pause would block for the whole judge timeout.
-        verdict, reason, parse_failed, transport_failed = await judge(
-            goal, last_response, subgoals
-        )
+        result = None
+        if state.epoch == snapshot[1]:
+            result = await judge(goal, last_response, subgoals)
 
         async with lock:
             state = await self.get(umo)
-            if (
-                state is None
-                or state.status != "active"
-                or (state.goal_id, state.epoch) != snapshot
-            ):
+            if state is None or not state.accepts_turn(*snapshot):
                 # The goal was cleared/paused/replaced while the judge was in
                 # flight: discard the verdict instead of resurrecting state.
-                return {
-                    "status": "stale",
-                    "should_continue": False,
-                    "continuation_prompt": None,
-                    "verdict": "stale",
-                    "reason": "state changed during evaluation",
-                    "message": "",
-                }
+                return stale
+
+            if result is None or state.epoch != snapshot[1]:
+                # An in-place edit has no kickoff of its own. Continue with the
+                # latest criteria rather than applying the superseded verdict.
+                verdict, reason = "continue", "goal criteria changed during the turn"
+                parse_failed = transport_failed = False
+            else:
+                verdict, reason, parse_failed, transport_failed = result
 
             state.last_verdict = verdict
             state.last_reason = reason
@@ -404,6 +434,7 @@ class GoalManager:
             return {
                 "status": "active",
                 "should_continue": True,
+                "goal_epoch": state.epoch,
                 "continuation_prompt": build_continuation_prompt(
                     state.goal, state.subgoals
                 ),

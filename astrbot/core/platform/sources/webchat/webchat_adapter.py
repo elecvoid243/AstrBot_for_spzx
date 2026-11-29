@@ -364,6 +364,9 @@ class WebChatAdapter(Platform):
                 goal_id = payload.get("goal_id")
                 if isinstance(goal_id, str) and goal_id.strip():
                     message_event.set_extra("goal_id", goal_id)
+                    goal_epoch = payload.get("goal_epoch")
+                    if isinstance(goal_epoch, int):
+                        message_event.set_extra("goal_epoch", goal_epoch)
 
         return message_event
 

@@ -1,30 +1,44 @@
 <template>
-  <v-card variant="outlined" class="human-todo my-3" data-testid="human-todo" :data-todo-id="todo.todo_id">
+  <v-card variant="outlined" class="human-todo" :class="workspace ? 'human-workspace' : 'my-3'" data-testid="human-todo" :data-todo-id="todo.todo_id">
     <v-card-text>
       <div v-if="dynamic && todo.choice_spec?.title" class="text-overline">
         {{ todo.choice_spec.title }}
       </div>
-      <strong>{{ todo.question }}</strong>
+      <header v-if="workspace" class="human-review-heading">
+        <v-icon :icon="workspaceApproval ? 'mdi-text-box-check-outline' : 'mdi-comment-question'" color="primary" size="24" aria-hidden="true" />
+        <div>
+          <h3>{{ todo.task_name || todo.question }}</h3>
+          <p v-if="todo.task_name">{{ todo.question }}</p>
+        </div>
+        <v-chip size="small" variant="tonal" :class="{ 'human-review-pending': todo.status === 'pending' }" :color="todo.status === 'approved' ? 'success' : undefined">
+          {{ tm(`human.status.${todo.status}`) }}
+        </v-chip>
+      </header>
+      <strong v-else>{{ todo.question }}</strong>
       <MarkdownView
         v-if="dynamic && todo.choice_spec?.extra_content"
         class="mt-3"
         :source="todo.choice_spec.extra_content"
       />
       <p
-        v-if="!restricted && (todo.run_name || todo.task_name)"
+        v-if="!workspace && !restricted && (todo.run_name || todo.task_name)"
         class="text-body-2 mt-2"
         data-testid="human-origin"
       >
         {{ tm("human.run") }}: {{ todo.run_name }} · {{ tm("human.task") }}:
         {{ todo.task_name }}
       </p>
-      <p class="text-caption mt-2">
+      <p v-if="!workspace" class="text-caption mt-2">
         {{ tm(`human.status.${todo.status}`) }}
       </p>
       <details v-if="!restricted" class="text-caption mt-2">
         <summary>{{ tm('workbench.identifiers') }}</summary>
+        <p v-if="workspace && (todo.run_name || todo.task_name)" class="mt-2" data-testid="human-origin">
+          {{ tm("human.run") }}: {{ todo.run_name }} · {{ tm("human.task") }}: {{ todo.task_name }}
+        </p>
         <p class="human-content">{{ todo.root_run_id }} / {{ todo.task_run_id }}</p>
         <p class="human-content">{{ tm("human.requestId") }}: {{ todo.todo_id }}</p>
+        <p v-if="todo.artifact_ref" class="human-content">{{ todo.artifact_ref.artifact_id }} · v{{ todo.artifact_ref.version }}</p>
       </details>
       <div class="text-caption mt-2" data-testid="human-deadline">
         <p>
@@ -113,31 +127,34 @@
         >{{ error }}</v-alert
       >
       <template v-if="todo.artifact_ref">
-        <p class="mt-3">
-          {{ todo.artifact_ref.artifact_id }} · v{{ todo.artifact_ref.version }}
+        <p v-if="!workspaceApproval || todo.status !== 'pending' || cancelled" class="human-artifact-version mt-3">
+          {{ tm("artifactReader.reviewVersion", { version: todo.artifact_ref.version }) }}
         </p>
         <v-btn
+          v-if="!workspace || !preview"
           variant="text"
           :loading="reading"
           data-testid="human-preview"
           @click="readPreview"
           >{{ tm("human.preview") }}</v-btn
         >
-        <pre v-if="preview" class="human-content">{{
-          Object.keys(preview.content).length === 1 &&
-          typeof preview.content.text === "string"
-            ? preview.content.text
-            : JSON.stringify(preview.content, null, 2)
-        }}</pre>
-        <div v-if="preview" class="d-flex flex-wrap ga-2">
-          <v-btn
-            v-for="file in preview.files"
-            :key="file.file_id"
-            variant="text"
-            @click="readFile(file.file_id, false)"
-            >{{ tm("v2.previewFile") }} · {{ file.filename }}</v-btn
-          >
-        </div>
+        <WorkflowArtifactView
+          v-if="preview"
+          :content="preview.content"
+          :files="preview.files"
+          :sections="workspace"
+          :can-download="todo.status === 'approved' && !restricted"
+          @file="readFile"
+        >
+          <template #file-preview>
+            <WorkflowArtifactFile
+              v-if="workspace && fileBlob"
+              :blob="fileBlob"
+              :filename="fileName"
+              content-test-id="human-file-content"
+            />
+          </template>
+        </WorkflowArtifactView>
         <template v-if="todo.status === 'approved' && !restricted">
           <v-btn
             variant="tonal"
@@ -146,16 +163,9 @@
             @click="exportVersion"
             >{{ tm("human.export") }} · v{{ todo.artifact_ref.version }}</v-btn
           >
-          <v-btn
-            v-for="file in preview?.files ?? []"
-            :key="file.file_id"
-            variant="text"
-            @click="readFile(file.file_id, true)"
-            >{{ tm("v2.downloadFile") }} · {{ file.filename }}</v-btn
-          >
         </template>
       </template>
-      <template v-if="todo.status === 'pending' && !cancelled">
+      <template v-if="todo.status === 'pending' && !cancelled && !workspaceApproval">
         <template v-if="dynamic">
           <fieldset class="choice-list mt-4" :disabled="busy">
             <legend class="text-body-2">{{ tm("human.answer") }}</legend>
@@ -285,29 +295,54 @@
         }}</strong>
         <p v-if="todo.response.free_text">{{ todo.response.free_text }}</p>
       </div>
-      <pre v-else-if="todo.response" class="human-content">{{
+      <p v-else-if="todo.response" class="human-content">{{
         todo.response.answer ?? todo.response.feedback ?? tm("human.approve")
-      }}</pre>
+      }}</p>
     </v-card-text>
-    <v-dialog v-model="previewingFile" max-width="900">
+    <footer v-if="workspaceApproval && todo.status === 'pending' && !cancelled" class="human-approval-bar">
+      <div class="d-flex align-center ga-2">
+        <v-icon icon="mdi-shield-check-outline" color="primary" />
+        <strong>{{ tm("artifactReader.reviewVersion", { version: todo.artifact_ref.version }) }}</strong>
+      </div>
+      <div class="d-flex flex-wrap ga-2">
+        <v-btn variant="text" :disabled="busy || !preview" data-testid="human-reject" @click="decision = 'reject'">{{ tm("human.returnForRevision") }}</v-btn>
+        <v-btn variant="flat" color="primary" :disabled="busy || !preview" data-testid="human-submit" @click="decision = 'approve'">
+          {{ tm("artifactReader.approveVersion", { version: todo.artifact_ref.version }) }}
+        </v-btn>
+      </div>
+    </footer>
+    <v-dialog v-if="workspaceApproval" :model-value="!!decision" max-width="520" @update:model-value="!$event && (decision = null)">
+      <v-card v-if="decision">
+        <v-card-title class="text-h3 pa-4 pb-0 pl-6">{{ tm(decision === "reject" ? "human.returnForRevision" : "human.approve") }}</v-card-title>
+        <v-card-text>
+          <p class="mb-3">{{ tm("artifactReader.reviewVersion", { version: todo.artifact_ref.version }) }} · {{ todo.question }}</p>
+          <v-textarea
+            v-model="feedback"
+            :label="tm(decision === 'reject' ? 'human.reworkFeedback' : 'human.optionalNote')"
+            :required="decision === 'reject'"
+            data-testid="human-feedback"
+          />
+        </v-card-text>
+        <v-card-actions>
+          <v-spacer />
+          <v-btn variant="text" @click="decision = null">{{ tm("v2.close") }}</v-btn>
+          <v-btn
+            variant="tonal"
+            color="primary"
+            :disabled="busy || (decision === 'reject' && !feedback.trim())"
+            data-testid="human-confirm-decision"
+            @click="submit(decision); decision = null"
+          >{{ tm(decision === "reject" ? "human.returnForRevision" : "human.approve") }}</v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
+    <v-dialog v-if="!workspace" v-model="previewingFile" max-width="900" scrollable>
       <v-card>
         <v-card-title class="text-h3 pa-4 pb-0 pl-6">{{
           tm("v2.previewFile")
         }}</v-card-title>
         <v-card-text>
-          <pre
-            v-if="fileText"
-            class="human-content"
-            data-testid="human-file-content"
-            >{{ fileText }}</pre
-          >
-          <iframe
-            v-else-if="fileUrl"
-            :src="fileUrl"
-            sandbox=""
-            :title="tm('v2.previewFile')"
-            style="width: 100%; height: 60vh; border: 0"
-          />
+          <WorkflowArtifactFile v-if="fileBlob" :blob="fileBlob" :filename="fileName" content-test-id="human-file-content" />
         </v-card-text>
         <v-card-actions
           ><v-btn variant="text" @click="previewingFile = false">{{
@@ -322,6 +357,8 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from "vue";
 import MarkdownView from "@/components/shared/MarkdownView.vue";
+import WorkflowArtifactView from "./WorkflowArtifactView.vue";
+import WorkflowArtifactFile from "./WorkflowArtifactFile.vue";
 import { workflowAssetsApi } from "@/api/workflowAssets";
 import type { HumanAnswerRequest } from "@/api/generated/openapi-v1";
 import { useModuleI18n } from "@/i18n/composables";
@@ -332,6 +369,8 @@ const props = defineProps<{
   paused: boolean;
   cancelled: boolean;
   busy: boolean;
+  workspace?: boolean;
+  active?: boolean;
   restricted?: boolean;
   previewLoader?: (todoId: string) => Promise<any>;
   fileLoader?: (todoId: string, fileId: string) => Promise<{ data: Blob }>;
@@ -344,15 +383,17 @@ const dynamic = computed(
   () =>
     props.todo.source_kind === "tool_call" && props.todo.kind === "question",
 );
+const workspaceApproval = computed(() => props.workspace && props.todo.kind === "approval" && !!props.todo.artifact_ref);
 const answer = ref("");
 const feedback = ref("");
+const decision = ref<"approve" | "reject" | null>(null);
 const preview = ref<any>(null);
 const reading = ref(false);
 const exporting = ref(false);
 const error = ref("");
 const previewingFile = ref(false);
-const fileText = ref("");
-const fileUrl = ref("");
+const fileBlob = ref<Blob | null>(null);
+const fileName = ref("");
 const requests = new Map<string, string>();
 let disposed = false;
 let fileRead = 0;
@@ -365,13 +406,23 @@ watch(
   ],
   () => {
     previewRead++;
+    fileRead++;
     preview.value = null;
+    fileBlob.value = null;
+    previewingFile.value = false;
+    decision.value = null;
     error.value = "";
     reading.value = false;
     feedback.value = "";
     answer.value = "";
   },
 );
+watch([() => props.active, () => props.todo.artifact_ref?.artifact_id, () => props.todo.artifact_ref?.version], () => {
+  if (props.workspace && props.active && props.todo.artifact_ref && !preview.value) void readPreview();
+}, { immediate: true });
+watch([() => props.todo.status, () => props.cancelled], ([status, cancelled]) => {
+  if (cancelled || status !== "pending") decision.value = null;
+});
 const urls: string[] = [];
 
 function submit(action: HumanAnswerRequest["action"]) {
@@ -466,12 +517,14 @@ async function exportVersion() {
 
 async function readFile(fileId: string, download: boolean) {
   const read = download ? null : ++fileRead;
+  const artifact = props.todo.artifact_ref;
+  const filename = preview.value?.files.find((file: any) => file.file_id === fileId)?.filename ?? fileId;
   try {
     const response = props.fileLoader
       ? await props.fileLoader(props.todo.todo_id, fileId)
       : await workflowAssetsApi.file(
-          props.todo.artifact_ref.artifact_id,
-          props.todo.artifact_ref.version,
+          artifact.artifact_id,
+          artifact.version,
           fileId,
           download,
         );
@@ -481,19 +534,12 @@ async function readFile(fileId: string, download: boolean) {
       urls.push(url);
       const link = document.createElement("a");
       link.href = url;
-      link.download =
-        preview.value?.files.find((file: any) => file.file_id === fileId)
-          ?.filename ?? fileId;
+      link.download = filename;
       link.click();
     } else {
-      const content = response.data.type.startsWith("text/")
-        ? await response.data.text()
-        : "";
-      if (disposed || read !== fileRead) return;
-      fileText.value = content;
-      fileUrl.value = content ? "" : URL.createObjectURL(response.data);
-      if (fileUrl.value) urls.push(fileUrl.value);
-      previewingFile.value = true;
+      fileName.value = filename;
+      fileBlob.value = response.data;
+      previewingFile.value = !props.workspace;
     }
   } catch (err) {
     if (!disposed && (download || read === fileRead))
@@ -545,6 +591,29 @@ onUnmounted(() => {
 
 .human-todo { min-width: 0; border-color: var(--at-line, rgba(var(--v-border-color), var(--v-border-opacity))); border-radius: var(--at-radius, 12px); background: var(--at-surface, rgb(var(--v-theme-surface))); color: var(--at-ink, rgb(var(--v-theme-on-surface))); }
 .human-todo :deep(.v-card-text) { padding: 18px; overflow-wrap: anywhere; }
+.human-workspace { overflow: visible; }
+.human-workspace :deep(.v-card-text) { font-size: 0.94rem; line-height: 1.6; }
+.human-review-heading { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: flex-start; margin-bottom: 12px; }
+.human-review-heading > div { flex: 1 1 180px; min-width: 0; }
+.human-review-heading h3 { font-size: 1.25rem; font-weight: 650; line-height: 1.4; }
+.human-review-heading p { color: var(--at-muted, rgba(var(--v-theme-on-surface), 0.72)); margin-top: 2px; }
+.human-review-pending { color: var(--at-ink, rgb(var(--v-theme-on-surface))); background: rgba(var(--v-theme-warning), 0.16); }
+.human-workspace .artifact-reader { margin-top: 12px; }
+.human-artifact-version { color: var(--at-muted, rgba(var(--v-theme-on-surface), 0.72)); font-size: 0.86rem; }
+.human-approval-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--at-line, rgba(var(--v-border-color), var(--v-border-opacity)));
+  border-radius: 0 0 var(--at-radius, 12px) var(--at-radius, 12px);
+  background: var(--at-surface, rgb(var(--v-theme-surface)));
+}
 .human-recommendation { padding: 12px; border: 1px solid var(--at-line, rgba(var(--v-border-color), var(--v-border-opacity))); border-radius: 8px; background: var(--at-accent-soft, rgba(var(--v-theme-primary), .06)); }
 .human-recommendation strong { color: var(--at-accent, #287fad); }
 .human-recommendation p { margin-top: 5px; }

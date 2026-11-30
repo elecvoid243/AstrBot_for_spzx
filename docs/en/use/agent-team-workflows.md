@@ -202,13 +202,13 @@ Choose **Start Run** on the asset card and fill in declared inputs and the team 
 
 **Runs → In progress** shows unfinished runs; **Needs attention** groups runs needing attention and human requests in **Needs my attention**; **History** pages through accessible asset runs. Choose **View Run** from the list.
 
-The desktop workbench organizes tasks, process, and todos and artifacts into columns. Select a task to read saved model responses, thinking actually supplied by the provider, tool activity and artifacts. Load earlier process records or expand actual model context and its assembly sources as needed. Context may be truncated or unavailable for a remote executor; sources precede plugin changes and may not all remain in the final request. Switch to the execution graph for the read-only run snapshot and task states; expand child scopes and loop rounds. On narrow screens, switch panels to see the same content. Background refresh preserves answers being entered.
+At the top of the workbench, switch between **Tasks**, **Execution**, and **Inbox & artifacts**. Select a task to read saved model responses, thinking supplied by the provider, and tool activity. Expand **Load older process** for process, message, event, and attempt history. The model context and its assembly sources can also be expanded. Context may be truncated or unavailable for a remote executor, and sources precede plugin changes. The read-only execution graph shows the run snapshot and task states, including child scopes and loop rounds.
 
-![Live run workbench](/images/agent-teams-live-workbench-en.png)
+The former right-hand **Inbox & artifacts** panel now opens from the workbench tabs. Under **This run**, select a request or an artifact. Expand the list on a narrow screen. Structured results appear as readable fields and lists. Choose **View original** to inspect the JSON for that version, then **Back to reading view** to return to the previous tab. Use **Attachments** to preview or download authorized files and **Version history** to open earlier results.
 
-Select a task on the left, read its process in the center, and handle human requests and artifacts on the right. Expand **Load older process** for separate process, message, event, and attempt history controls. On narrow screens, switching panels preserves the current view and answers being entered.
+![The workbench inbox and artifacts tab with the reading view and version approval controls](/images/agent-teams-artifact-review-en.png)
 
-Waits for predecessors, capacity or people show their reasons; a human wait blocks only the affected path. Choose **Open process** on a todo to check the evidence, then answer. For approval, first preview the specified version and files, then approve or reject with feedback. If the specified version is unavailable, create that version first; the system will not substitute the latest. After approval, export that approved version and its files. Answers can be saved while paused and are consumed after the run continues; cancellation closes requests and prevents late advancement.
+A human wait blocks only the affected path. Choose **Open process** on a todo to check the evidence. In an approval request, review the specified version and its attachments, then use **Approve vN** or **Return for revision** at the bottom and confirm the decision. A return requires feedback. If the specified version is unavailable, create that version first. After approval, you can export the approved version and its files. Answers saved while paused are consumed when the run continues. Cancelling the run closes its requests. Background refresh preserves answers being entered.
 
 Closing or refreshing the page does not cancel execution. Reopen the run to read saved process and results. Permission to answer a todo does not grant the run owner's process permissions.
 
@@ -286,7 +286,7 @@ Choose **Test whole team** to preview the saved team draft. If there is no draft
 
 In the Bot run workbench, choose **Open in Chat**. Dashboard Chat shows one conversation per root run, even when the same asset runs several times. Open a conversation from the Chat sidebar or its direct link (`#/chat/runs/<root-run-id>`) to see the asset, fixed version, root ID and current state. For draft tests, Chat shows the draft revision. Choose **Open run workbench** to return to that exact run.
 
-In Chat, the task list expands child workflows, team scopes and loop rounds. The execution panel shows the selected task's saved events, attempts and recorded input sources. Use **Load older process** to page back. On narrow screens, switch panels with **Tasks**, **Execution**, and **Inbox & artifacts**. The right panel opens exact artifact versions and downloads authorized files.
+In Chat, the task list expands child workflows, team scopes and loop rounds. The execution panel shows the selected task's saved events, attempts and recorded input sources. Use **Load older process** to page back. The **Inbox & artifacts** tab uses the same reading area as the Bot run workbench. It opens exact artifact versions, shows the original JSON, and downloads authorized files.
 
 In **Inbox & artifacts**, answer a specific human request or preview the exact version before approving or returning it with feedback. Bot and Chat show the same requests, including those from nested workflows. If another tab has already decided, the card refreshes to show the saved decision. A conflict from the Bot inbox opens the corresponding run if it is not already open. If the workflow sends revised work for review, open its new request and preview that version before deciding.
 
@@ -295,8 +295,6 @@ If the connection drops, the open conversation will resume from the last applied
 ![Chat sidebar filtered to workflow runs with the selected root run open](/images/agent-teams-chat-filter-en.png)
 
 ![Open a run conversation from the Bot workbench](/images/agent-teams-run-bot-en.png)
-
-![Run conversation showing saved execution, an artifact, and the link back to the workbench](/images/agent-teams-run-chat-en.png)
 
 In **Inbox & artifacts**, use **Whole run controls** to pause, continue or cancel the run. **Cancel run** moved here from beneath the Chat conversation heading. Select a failed task to retry it in the same conversation. The controls show the outcome and explain when you need to review a saved result or resolve a tool call in the Bot workbench.
 

@@ -471,12 +471,11 @@ describe("workflow workspace", () => {
         await flushPromises();
         const card = wrapper.get('[data-testid="human-todo"]');
         expect(card.text()).toContain("Review the child report?");
-        expect(card.get('[data-testid="human-submit"]').attributes("disabled")).toBeDefined();
-        await card.get('[data-testid="human-preview"]').trigger("click");
-        await flushPromises();
         expect(card.text()).toContain("Pinned report");
         expect(api.artifact).toHaveBeenCalledWith("report", 2);
         await card.get('[data-testid="human-submit"]').trigger("click");
+        expect(api.answer).not.toHaveBeenCalled();
+        await card.get('[data-testid="human-confirm-decision"]').trigger("click");
         await flushPromises();
         expect(api.answer).toHaveBeenCalledWith("run-1", "child-review", expect.objectContaining({
           action: "approve",
@@ -738,8 +737,8 @@ describe("workflow workspace", () => {
     await flushPromises();
     finishText("Old preview");
     await flushPromises();
-    expect(wrapper.get(".dialog").text()).toContain("Latest preview");
-    expect(wrapper.get(".dialog").text()).not.toContain("Old preview");
+    expect(wrapper.get(".artifact-file").text()).toContain("Latest preview");
+    expect(wrapper.get(".artifact-file").text()).not.toContain("Old preview");
     wrapper.unmount();
   });
 
@@ -1902,17 +1901,19 @@ describe("workflow workspace", () => {
         await flushPromises();
         if (action === "answer") {
           await wrapper.get('[data-testid="human-answer"]').setValue("Europe");
-        } else if (action === "approve") {
-          await wrapper.get('[data-testid="human-preview"]').trigger("click");
-          await flushPromises();
-        } else {
-          await wrapper.get('[data-testid="human-preview"]').trigger("click");
-          await flushPromises();
-          await wrapper
-            .get('[data-testid="human-feedback"]')
-            .setValue("Second report needs verified evidence.");
         }
         const button = action === "reject" ? "human-reject" : "human-submit";
+        const submitCurrent = async () => {
+          await wrapper.get(`[data-testid="${button}"]`).trigger("click");
+          if (action !== "answer") {
+            if (action === "reject") {
+              const confirm = wrapper.get('[data-testid="human-confirm-decision"]');
+              expect(confirm.attributes("disabled")).toBeDefined();
+              await wrapper.get('[data-testid="human-feedback"]').setValue("Second report needs verified evidence.");
+            }
+            await wrapper.get('[data-testid="human-confirm-decision"]').trigger("click");
+          }
+        };
         expect(
           wrapper.get(`[data-testid="${button}"]`).attributes("disabled"),
         ).toBeUndefined();
@@ -1922,7 +1923,7 @@ describe("workflow workspace", () => {
             failCurrent = reject;
           }),
         );
-        await wrapper.get(`[data-testid="${button}"]`).trigger("click");
+        await submitCurrent();
         await wrapper.get(`[data-testid="${button}"]`).trigger("click");
         expect(api.answer).toHaveBeenCalledTimes(firstCallCount + 1);
         expect(api.answer).toHaveBeenLastCalledWith(
@@ -1951,16 +1952,6 @@ describe("workflow workspace", () => {
         await flushPromises();
         if (action === "answer")
           await wrapper.get('[data-testid="human-answer"]').setValue("Europe");
-        else if (action === "approve") {
-          await wrapper.get('[data-testid="human-preview"]').trigger("click");
-          await flushPromises();
-        } else {
-          await wrapper.get('[data-testid="human-preview"]').trigger("click");
-          await flushPromises();
-          await wrapper
-            .get('[data-testid="human-feedback"]')
-            .setValue("Second report needs verified evidence.");
-        }
         if (outcome === "failure") {
           failCurrent(new Error("Current response failed"));
           await flushPromises();
@@ -2002,7 +1993,7 @@ describe("workflow workspace", () => {
               { ...secondTodo, status: "answered", response: { action } },
             ],
           });
-          await wrapper.get(`[data-testid="${button}"]`).trigger("click");
+          await submitCurrent();
           await flushPromises();
           expect(wrapper.text()).not.toContain("Current response failed");
         }

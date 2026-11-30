@@ -77,9 +77,7 @@
           />
           <template v-if="run.result !== null && run.result !== undefined">
             <h2 class="text-h5 mt-5 mb-3">{{ tm("chatRun.result") }}</h2>
-            <pre class="chat-result" data-testid="chat-final-result">{{
-              JSON.stringify(run.result, null, 2)
-            }}</pre>
+            <WorkflowArtifactView :content="run.result" content-test-id="chat-final-result" />
             <div
               v-for="file in run.result_files"
               :key="file.file_id"
@@ -129,6 +127,7 @@ import {
 } from "@/api/chatRun";
 import type { HumanAnswerRequest } from "@/api/generated/openapi-v1";
 import WorkflowHumanTodo from "@/components/agent_teams/WorkflowHumanTodo.vue";
+import WorkflowArtifactView from "@/components/agent_teams/WorkflowArtifactView.vue";
 import LanguageSwitcher from "@/components/shared/LanguageSwitcher.vue";
 import { useModuleI18n } from "@/i18n/composables";
 import { extractApiError } from "@/utils/extractApiError";

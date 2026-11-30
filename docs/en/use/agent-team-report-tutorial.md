@@ -34,14 +34,10 @@ Download the <a href="/examples/multi-document-report/multi-document-report.json
 
 ## Review, reopen and export
 
-1. In the Bot run workbench, expand the tasks and check that both extraction results reached **Collect results in source order**. Open **Inbox & artifacts**, preview the first report, and choose **Return for revision** with feedback such as `Add a Source index to the attachment with headings for both documents.`
-2. Open **Open in Chat** from the workbench. Wait for the second request and record its artifact ID and version. In a disposable instance, stop and restart AstrBot while this request is waiting. Sign in again if needed and reopen the run from the Chat sidebar. Confirm that the same request and exact report are still there.
-3. Preview the second report and its attachment. Check DOC-A and DOC-B, their headings and values, and the new **Source index**. Approve this request, then choose **Download file · report.md** to save the Markdown attachment. **Export approved version** saves the approved artifact as JSON. **Open run workbench** returns to the same run and decision. On a narrow screen, use **Tasks**, **Execution**, and **Inbox & artifacts** to switch panels.
+1. In the Bot run workbench, expand the tasks and check that both extraction results reached **Collect results in source order**. Open **Inbox & artifacts**, select the first request under **This run**, and read the report. Choose **Return for revision**, enter feedback such as `Add a Source index to the attachment with headings for both documents.`, and confirm.
+2. Choose **Open in Chat** from the workbench. Select the second request and expand **Execution identifiers** to record its artifact ID and version. In a disposable instance, stop and restart AstrBot while this request is waiting. Sign in again if needed and reopen the run from the Chat sidebar. Confirm that the same request and exact report are still there.
+3. Check DOC-A and DOC-B, their headings and values, and the new **Source index**. Choose **View original** if you need to check the JSON. Confirm approval, then open **Attachments** and choose **Download file** next to `report.md`. **Export approved version** saves the approved artifact as JSON. **Open run workbench** returns to the same run and decision. On a narrow screen, expand **This run** to select a request.
 4. To share the workflow definition, use **Assets → Workflows → Export asset JSON**. The report file comes from the approved run. From the completed Chat run, **Run again** opens a new run with the original fixed version and inputs.
-
-![The reopened Chat run with the approved version and report download](/images/agent-team-report-chat-approved-en.png)
-
-![The approved report and download action in the narrow Chat view](/images/agent-team-report-chat-narrow-en.png)
 
 ## Debug a report that failed citation review
 

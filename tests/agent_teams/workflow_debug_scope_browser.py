@@ -226,10 +226,10 @@ class DebugScopeAcceptance(DebugWriteAcceptance):
             approval = page.locator(
                 f'[data-testid="human-todo"][data-todo-id="{todo["todo_id"]}"]'
             )
-            await approval.get_by_test_id("human-preview").click()
             await expect(approval).to_contain_text("Edited report")
             await expect(approval).to_contain_text("Pinned source notes")
             await approval.get_by_test_id("human-submit").click()
+            await page.get_by_test_id("human-confirm-decision").click()
             await page.get_by_test_id("open-debug-write-preview").click()
             write = page.get_by_test_id("debug-write-preview")
             await expect(write).to_contain_text("team/reports")

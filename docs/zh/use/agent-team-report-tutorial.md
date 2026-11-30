@@ -32,12 +32,10 @@
 
 ## 审批、恢复与导出
 
-1. 在 Bot 运行工作台展开任务，检查两个抽取结果都进入 **Collect results in source order**。到 **待办与产物**预览首轮报告，填写 `Add a Source index to the attachment with headings for both documents.`，要求在附件加入带两个标题的来源索引，然后退回。
-2. 在工作台选择 **在 Chat 中打开**。看到第二轮待办后，记下产物 ID 和版本。在隔离实例上，趁该待办还在等待时停止并重启 AstrBot。按需重新登录，从 Chat 侧栏重开原运行，核对待办和精确报告引用。
-3. 预览第二轮报告及附件。核对 DOC-A、DOC-B 的标题、户数和新增 **Source index**。批准本轮，选择 **下载文件 · report.md** 保存 Markdown 附件。**导出已批准版本** 保存该批准产物的 JSON。通过 **打开运行工作台** 可以查看同一运行和决定。窄屏通过 **任务**、**执行过程**、**待办与产物** 切换面板。
+1. 在 Bot 运行工作台展开任务，检查两个抽取结果都进入 **Collect results in source order**。切换到 **待办与产物**，在 **本次运行** 选中首轮待办并阅读报告。选择 **退回修改**，填写 `Add a Source index to the attachment with headings for both documents.`，要求在附件加入带两个标题的来源索引，然后确认退回。
+2. 在工作台选择 **在 Chat 中打开**。选中第二轮待办后，展开 **执行标识**，记下产物 ID 和版本。在隔离实例上，趁该待办还在等待时停止并重启 AstrBot。按需重新登录，从 Chat 侧栏重开原运行，核对待办和精确报告引用。
+3. 核对 DOC-A、DOC-B 的标题、户数和新增 **Source index**，必要时点击 **查看原文** 检查 JSON。确认批准本轮后，切到 **附件**，选择 `report.md` 旁的 **下载文件**。**导出已批准版本** 保存该批准产物的 JSON。通过 **打开运行工作台** 查看同一运行和决定。窄屏可展开 **本次运行** 来选择待办。
 4. 分享工作流定义时，使用 **资产 → 工作流 → 导出资产 JSON**。报告文件从获批运行下载。在已完成的 Chat 运行选择 **再次启动**，新运行沿用原固定版本及输入。
-
-![重开的 Chat 运行会话显示获批版本和报告下载入口](/images/agent-team-report-chat-approved-zh.png)
 
 ## 排查引用核对失败的报告
 

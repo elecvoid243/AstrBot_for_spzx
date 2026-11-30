@@ -124,8 +124,17 @@ describe("persistent human request handling", () => {
       await flushPromises();
       expect(wrapper.text()).toContain("Report summary");
       expect(wrapper.text()).toContain("Complete evidence");
-      expect(wrapper.text()).toContain("review_score");
+      expect(wrapper.text()).toContain("review score");
       expect(wrapper.text()).toContain("42");
+      expect(wrapper.find('[data-testid="artifact-raw"]').exists()).toBe(false);
+      await wrapper.get('[data-testid="artifact-toggle-raw"]').trigger("click");
+      expect(JSON.parse(wrapper.get('[data-testid="artifact-raw"]').text())).toEqual({
+        text: "Report summary",
+        evidence: ["Complete evidence"],
+        review_score: 42,
+      });
+      await wrapper.get('[data-testid="artifact-toggle-raw"]').trigger("click");
+      expect(wrapper.find('[data-testid="artifact-raw"]').exists()).toBe(false);
     } finally {
       wrapper.unmount();
     }

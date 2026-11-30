@@ -424,18 +424,21 @@ class Acceptance:
         card = page.locator(f'[data-todo-id="{todo["todo_id"]}"]')
         if await page.locator(".workbench-panel-nav").is_visible():
             await page.locator(".workbench-panel-nav button").nth(2).click()
-        await card.get_by_test_id("human-preview").click()
-        await expect(card.locator("pre")).to_contain_text("DOC-A")
+        if not await card.is_visible():
+            queue_toggle = page.locator(".review-queue-toggle[aria-expanded=false]")
+            if await queue_toggle.is_visible():
+                await queue_toggle.click()
+            await page.locator(f'[data-review-todo-id="{todo["todo_id"]}"]').click()
+        await expect(card.locator(".artifact-content").first).to_contain_text("DOC-A")
+        await card.get_by_test_id("human-reject" if reject else "human-submit").click()
         if reject:
             await (
-                card.get_by_test_id("human-feedback").locator("textarea").fill(FEEDBACK)
+                page.get_by_test_id("human-feedback").locator("textarea").fill(FEEDBACK)
             )
         async with page.expect_response(
             lambda response: response.url.endswith("/answer")
         ) as deciding:
-            await card.get_by_test_id(
-                "human-reject" if reject else "human-submit"
-            ).click()
+            await page.get_by_test_id("human-confirm-decision").click()
         decision = await deciding.value
         assert decision.ok, await decision.text()
 
@@ -463,12 +466,16 @@ class Acceptance:
         if await page.locator(".workbench-panel-nav").is_visible():
             await page.locator(".workbench-panel-nav button").nth(2).click()
         card = page.locator(f'[data-todo-id="{todo["todo_id"]}"]')
+        if not await card.is_visible():
+            queue_toggle = page.locator(".review-queue-toggle[aria-expanded=false]")
+            if await queue_toggle.is_visible():
+                await queue_toggle.click()
+            await page.locator(f'[data-review-todo-id="{todo["todo_id"]}"]').click()
         await expect(card.get_by_test_id("human-export")).to_be_visible()
+        await card.get_by_role("button", name=re.compile("^(Attachments|附件)")).click()
         button = card.get_by_role(
             "button", name=re.compile("^(Download file|下载文件).*report.md")
         )
-        if not await button.count():
-            await card.get_by_test_id("human-preview").click()
         async with page.expect_download() as result:
             await button.click()
         download = await result.value

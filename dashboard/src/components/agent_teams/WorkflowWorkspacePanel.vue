@@ -290,7 +290,7 @@
             :busy="!!currentOperation"
             @refresh="rootId => refresh(false, rootId)"
           />
-          <nav v-show="runDisplay === 'workbench'" class="workbench-panel-nav mb-4" :aria-label="tm('workbench.panels')">
+          <nav v-show="runDisplay === 'workbench'" class="workbench-panel-nav" :aria-label="tm('workbench.panels')">
             <v-btn v-for="panel in ['tasks', 'process', 'results'] as const" :key="panel" :variant="activeRunPanel === panel ? 'tonal' : 'text'" :aria-pressed="activeRunPanel === panel" @click="activeRunPanel = panel">{{ tm(`workbench.panel${panel}`) }}</v-btn>
           </nav>
           <WorkflowRunCanvas
@@ -349,307 +349,318 @@
               />
             </div>
             <div class="workbench-column workbench-results">
-          <section
-            v-if="selectedRun.todos?.length"
-            :aria-label="tm('human.title')"
-            class="at-human-section"
-          >
-            <h3 class="text-h6">{{ tm("human.title") }}</h3>
-            <p class="text-body-2">{{ tm("human.localWait") }}</p>
-            <WorkflowHumanTodo
-              v-for="todo in selectedRun.todos"
-              :key="todo.todo_id"
-              :todo="todo"
-              :paused="selectedRun.control?.status === 'paused'"
-              :cancelled="selectedRun.control?.status === 'cancelled'"
-              :busy="!!currentOperation"
-              @submit="answerTodo"
-            />
-          </section>
-          <WorkflowRunControls
-            :key="selectedRun.run_id"
-            :run="selectedRun"
-            :task="detailRun"
-            :busy="!!currentOperation"
-            :feedback="visibleControlFeedback"
-            @submit="applyRunControl"
-          />
-          <details class="my-3 text-caption">
-            <summary>{{ tm('workbench.identifiers') }}</summary>
-            <p class="workflow-text mt-2">{{ tm('v2.attempt') }}: {{ detailRun.state.attempt_id }}</p>
-            <p class="workflow-text">{{ tm('v2.member') }}: {{ detailRun.snapshot.member?.member_id ?? '—' }}</p>
-            <p class="workflow-text">{{ tm('child.root') }}: {{ selectedRun.run_id }}</p>
-          </details>
-          <h3 class="at-artifacts-heading">{{ tm("progress.artifacts") }}</h3>
-          <v-btn
-            v-if="
-              ['workflow_call_v2', 'team_call_v2'].includes(detailRun.snapshot.engine) &&
-              detailRun.state.child_scope_run_id
-            "
-            variant="tonal"
-            data-testid="open-child-workflow"
-            @click="
-              selectRunTask(
-                selectedRun.scopes?.find(
-                  (scope: any) =>
-                    scope.run_id === detailRun.state.child_scope_run_id,
-                )?.tasks?.[0]?.run_id ?? null,
-              )
-            "
-            >{{ tm("workflowCall.open") }}</v-btn
-          >
-          <p
-            v-if="detailRun.state.child_result_ref"
-            class="text-caption my-2"
-            data-testid="child-return-reference"
-          >
-            {{ tm("workflowCall.returnTask") }}:
-            {{ detailRun.state.child_result_ref.artifact_id }} · v{{
-              detailRun.state.child_result_ref.version
-            }}
-          </p>
-          <template v-if="detailRun.snapshot.coordinator">
-            <v-btn
-              v-for="call in allRunTasks.filter(
-                (task: any) =>
-                  task.snapshot.workflow &&
-                  task.snapshot.created_by_task_id === detailRun.state.task_id,
-              )"
-              :key="call.run_id"
-              variant="tonal"
-              class="mr-2 mb-2"
-              data-testid="coordinator-workflow-call"
-              @click="selectRunTask(call.run_id)"
-              >{{ tm("workflowCall.open") }}:
-              {{ call.snapshot.definition.name }}</v-btn
-            >
-          </template>
-          <v-select
-            v-if="selectedRun.tasks?.length"
-            v-model="selectedTaskNode"
-            :items="
-              allRunTasks.map((task: any) => ({
-                title: `${task.snapshot.definition.name}${
-                  taskScopeNames[task.run_id]
-                    ? ` · ${tm('child.scope')}: ${taskScopeNames[task.run_id]}`
-                    : ''
-                }${
-                  task.snapshot.iteration
-                    ? ` · ${tm('loops.iteration')} ${task.snapshot.iteration}`
-                    : ''
-                }`,
-                value: task.run_id,
-              }))
-            "
-            :label="tm('graph.selectTask')"
-            class="mt-3"
-          />
-          <v-alert
-            v-if="
-              detailRun.state.resolution_pending &&
-              selectedRun.control?.status !== 'cancelled'
-            "
-            type="info"
-            variant="tonal"
-            class="my-3"
-            data-testid="resolution-saved"
-            >{{ tm("resolution.savedWaiting") }}</v-alert
-          >
-          <v-alert
-            v-if="showRecovery"
-            type="info"
-            variant="tonal"
-            class="my-3"
-            data-testid="recovery-info"
-          >
-            <p>{{ tm("recovery.sameAttempt") }}</p>
-            <RunnerCapabilities
-              :runner="detailRun.snapshot.effective?.runner"
-              :identity="detailRun.recovery.remote_identity"
-            />
-            <p class="mt-2">
-              {{
-                tm(
-                  `recovery.boundaries.${
-                    detailRun.recovery.boundary ?? "none"
-                  }`,
-                )
-              }}
-            </p>
-            <p v-if="detailRun.recovery.reason" class="mt-2">
-              {{ detailRun.recovery.reason }}
-            </p>
-            <p
-              v-if="!detailRun.recovery.remote_identity"
-              class="text-body-2 mt-2"
-            >
-              {{ tm("recovery.limits") }}
-            </p>
-            <v-btn
-              v-if="!conversationRunId && detailRun.recovery.available"
-              variant="tonal"
-              class="mt-3"
-              :loading="
-                currentOperation?.kind === 'recover' &&
-                currentOperation.taskId === detailRun.run_id
-              "
-              :disabled="
-                !!currentOperation ||
-                selectedRun.control?.status === 'paused' ||
-                selectedRun.control?.status === 'cancelled'
-              "
-              data-testid="recover-attempt"
-              @click="recoverAttempt"
-              >{{
-                tm(
-                  detailRun.recovery.capability === "remote_query"
-                    ? "runner.query"
-                    : "recovery.continue",
-                )
-              }}</v-btn
-            >
-          </v-alert>
-          <details v-if="!showRecovery" class="my-3">
-            <summary>{{ tm('workbench.executionDetails') }}</summary>
-          <RunnerCapabilities
-            :runner="detailRun.snapshot.effective?.runner"
-            :identity="detailRun.recovery?.remote_identity"
-            class="my-3"
-          />
-          </details>
-          <v-alert
-            v-if="detailRun.state.reason"
-            type="warning"
-            variant="tonal"
-            class="my-3"
-            >{{ detailRun.state.reason }}</v-alert
-          >
-          <details v-if="detailRun.run_id !== selectedRun.run_id" class="my-3">
-            <summary>{{ tm("usage.title") }}</summary>
-            <RunUsagePanel v-if="detailRun.usage" :key="detailRun.run_id" :run="detailRun" :signal="observation.signal" />
-            <p v-else-if="conversationRunId">{{ tm("usage.unknown") }}</p>
-          </details>
-          <p class="text-body-2 text-medium-emphasis mb-3">
-            {{ detailRun.snapshot.definition.name }} · {{ tm("v2.result") }}
-          </p>
-          <v-alert
-            v-if="detailRun.validation_errors?.length"
-            type="error"
-            variant="tonal"
-            class="my-3"
-          >
-            <p v-for="field in detailRun.validation_errors" :key="field.path">
-              {{ field.path }}: {{ field.message }}
-            </p>
-          </v-alert>
-          <v-select
-            v-if="detailRun.artifacts?.length"
-            v-model="artifactVersion"
-            :items="artifactVersions"
-            :label="tm('v2.artifactVersion')"
-            data-testid="artifact-version"
-            @update:model-value="historicalArtifact = null; loadArtifact()"
-          />
-          <p v-if="fileError" role="alert" class="text-error">{{ fileError }}</p>
-          <WorkflowSimulatedSources
-            v-if="!selectedArtifact || selectedArtifact.version === detailRun.result_ref?.version"
-            :sources="detailRun.state.simulated_sources"
-          />
-          <pre
-            v-if="
-              selectedArtifact || (!detailRun.result_ref && detailRun.result)
-            "
-            class="workflow-text workflow-result mt-2"
-            data-testid="result-text"
-            >{{ resultText }}</pre
-          >
-          <p v-else>{{ tm("v2.noResult") }}</p>
-          <div
-            v-for="file in selectedArtifact?.files ??
-            selectedArtifact?.content.files ??
-            []"
-            :key="file.file_id"
-            class="d-flex flex-wrap ga-2 my-2"
-          >
-            <span class="workflow-name">{{
-              file.filename ?? file.file_id
-            }}</span>
-            <v-btn variant="text" @click="readFile(file.file_id, false)">{{
-              tm("v2.previewFile")
-            }}</v-btn>
-            <v-btn variant="tonal" @click="readFile(file.file_id, true)">{{
-              tm("v2.downloadFile")
-            }}</v-btn>
-          </div>
-          <v-btn
-            v-if="!conversationRunId && selectedArtifact"
-            variant="tonal"
-            class="mt-2"
-            @click="prepareRevision"
-            >{{ tm("v2.revise") }}</v-btn
-          >
-          <details
-            v-if="detailRun.snapshot.input_artifacts?.length"
-            class="workflow-text mt-3"
-          >
-            <summary>{{ tm("v2.pinnedInputs") }}</summary>
-            <p v-for="ref in detailRun.snapshot.input_artifacts" :key="`${ref.artifact_id}:${ref.version}`" class="text-caption mt-2">{{ ref.artifact_id }} · v{{ ref.version }}</p>
-          </details>
-          <div v-if="boundSources.length" class="mt-4" data-testid="bound-port-sources">
-            <h4 class="text-subtitle-2">{{ tm("v2.boundPortSources") }}</h4>
-            <div v-for="source in boundSources" :key="source.key" class="d-flex flex-wrap align-center ga-2 my-2">
-              <span class="text-caption">
-                {{ source.label }} · {{ source.ref.artifact_id }} · v{{ source.ref.version }}
-                <template v-if="source.ref.file_id"> · {{ source.ref.file_id }}</template>
-              </span>
-              <template v-if="source.ref.file_id">
-                <v-btn variant="text" size="small" @click="readFile(source.ref.file_id, false, source)">
-                  {{ tm("v2.previewFile") }}
-                </v-btn>
-                <v-btn variant="tonal" size="small" @click="readFile(source.ref.file_id, true, source)">
-                  {{ tm("v2.downloadFile") }}
-                </v-btn>
-              </template>
-            </div>
-          </div>
-          <v-expansion-panels class="mt-4" variant="accordion">
-            <v-expansion-panel :title="tm('v2.contract')">
-              <v-expansion-panel-text>
-                <pre class="workflow-text">{{
-                  JSON.stringify(
-                    detailRun.snapshot.definition.output_contract ?? {
-                      type: "object",
-                      properties: { text: { type: "string", minLength: 1 } },
-                      required: ["text"],
-                      additionalProperties: false,
-                    },
-                    null,
-                    2,
-                  )
-                }}</pre>
-              </v-expansion-panel-text>
-            </v-expansion-panel>
-            <v-expansion-panel :title="tm('v2.submissions')">
-              <v-expansion-panel-text>
-                <pre class="workflow-text">{{
-                  JSON.stringify(
-                    detailRun.events?.filter((event: any) =>
-                      event.kind?.startsWith("result."),
-                    ),
-                    null,
-                    2,
-                  )
-                }}</pre>
-              </v-expansion-panel-text>
-            </v-expansion-panel>
-            <v-expansion-panel :title="tm('v2.effective')">
-              <v-expansion-panel-text>
-                <pre class="workflow-text">{{
-                  JSON.stringify(detailRun.snapshot.effective, null, 2)
-                }}</pre>
-              </v-expansion-panel-text>
-            </v-expansion-panel>
-          </v-expansion-panels>
+              <aside class="review-queue" :aria-label="tm('artifactReader.runItems')">
+                <h3 class="review-queue-title">{{ tm("artifactReader.runItems") }}</h3>
+                <button type="button" class="review-queue-toggle" :aria-expanded="reviewQueueOpen" :aria-controls="`review-queue-${selectedRun.run_id}`" @click="reviewQueueOpen = !reviewQueueOpen">
+                  {{ tm("artifactReader.runItems") }} <v-icon :icon="reviewQueueOpen ? 'mdi-chevron-up' : 'mdi-chevron-down'" size="18" />
+                </button>
+                <div :id="`review-queue-${selectedRun.run_id}`" class="review-queue-entries" :class="{ 'review-queue-expanded': reviewQueueOpen }">
+                  <template v-if="orderedRunTodos.length">
+                    <h3>{{ tm("human.title") }} <span>{{ orderedRunTodos.length }}</span></h3>
+                    <button
+                      v-for="todo in orderedRunTodos"
+                      :key="todo.todo_id"
+                      type="button"
+                      class="review-item"
+                      :data-review-todo-id="todo.todo_id"
+                      :aria-current="focusedTodo?.todo_id === todo.todo_id ? 'true' : undefined"
+                      @click="reviewTodoId = todo.todo_id; reviewQueueOpen = false"
+                    >
+                      <v-icon :icon="todo.kind === 'approval' ? 'mdi-text-box-check-outline' : 'mdi-comment-question'" size="19" aria-hidden="true" />
+                      <span><strong>{{ todo.task_name || todo.question }}</strong><small>{{ tm(`human.status.${todo.status}`) }}<template v-if="todo.artifact_ref"> · v{{ todo.artifact_ref.version }}</template></small></span>
+                    </button>
+                  </template>
+                  <h3>{{ tm("progress.artifacts") }} <span>{{ reviewTasks.length }}</span></h3>
+                  <button
+                    v-for="task in reviewTasks"
+                    :key="task.run_id"
+                    type="button"
+                    class="review-item"
+                    :aria-current="!focusedTodo && detailRun.run_id === task.run_id ? 'true' : undefined"
+                    @click="selectRunTask(task.run_id); activeRunPanel = 'results'; reviewQueueOpen = false"
+                  >
+                    <v-icon icon="mdi-file-document-outline" size="19" aria-hidden="true" />
+                    <span><strong>{{ task.snapshot.definition.name }}</strong><small>{{ taskScopeNames[task.run_id] }}<template v-if="taskScopeNames[task.run_id] && task.result_ref"> · </template><template v-if="task.result_ref">v{{ task.result_ref.version }}</template></small></span>
+                  </button>
+                  <p v-if="!reviewTasks.length" class="review-empty">{{ tm("v2.noResult") }}</p>
+                </div>
+              </aside>
+              <div class="review-main">
+                <v-alert v-if="fileError" type="error" variant="tonal" class="mb-3" role="alert">{{ fileError }}</v-alert>
+                <WorkflowHumanTodo
+                  v-for="todo in orderedRunTodos"
+                  v-show="focusedTodo?.todo_id === todo.todo_id"
+                  :key="todo.todo_id"
+                  :todo="todo"
+                  :paused="selectedRun.control?.status === 'paused'"
+                  :cancelled="selectedRun.control?.status === 'cancelled'"
+                  :busy="!!currentOperation"
+                  :active="runDisplay === 'workbench' && activeRunPanel === 'results' && focusedTodo?.todo_id === todo.todo_id"
+                  workspace
+                  @submit="answerTodo"
+                />
+                <section v-show="!focusedTodo" class="review-result" :aria-label="tm('progress.artifacts')">
+                  <header class="review-result-heading">
+                    <v-icon icon="mdi-file-document-outline" color="primary" size="26" aria-hidden="true" />
+                    <div>
+                      <h3>{{ detailRun.snapshot.definition.name }}</h3>
+                      <p class="text-medium-emphasis">{{ tm("v2.result") }}</p>
+                    </div>
+                  </header>
+                  <v-alert v-if="detailRun.validation_errors?.length" type="error" variant="tonal" class="my-3">
+                    <p v-for="field in detailRun.validation_errors" :key="field.path">{{ field.path }}: {{ field.message }}</p>
+                  </v-alert>
+                  <WorkflowSimulatedSources
+                    v-if="!selectedArtifact || selectedArtifact.version === detailRun.result_ref?.version"
+                    :sources="detailRun.state.simulated_sources"
+                  />
+                  <WorkflowArtifactView
+                    v-if="selectedArtifact || detailRun.result_ref || detailRun.result != null"
+                    :key="detailRun.run_id"
+                    :content="selectedArtifact?.content ?? (detailRun.result_ref ? undefined : detailRun.result)"
+                    :files="selectedArtifact?.files ?? selectedArtifact?.content?.files"
+                    :versions="artifactVersions"
+                    :version="artifactVersion"
+                    :loading="artifactLoading"
+                    content-test-id="result-text"
+                    sections
+                    can-download
+                    @select-version="selectArtifactVersion"
+                    @file="readFile"
+                  >
+                    <template #versions>
+                      <v-select
+                        v-if="artifactVersions.length"
+                        class="review-version"
+                        :model-value="artifactVersion"
+                        :items="artifactVersions"
+                        :label="tm('v2.artifactVersion')"
+                        density="compact"
+                        hide-details
+                        data-testid="artifact-version"
+                        @update:model-value="selectArtifactVersion"
+                      />
+                    </template>
+                    <template #file-preview>
+                      <WorkflowArtifactFile v-if="previewBlob && !previewing" :blob="previewBlob" :filename="previewFilename" />
+                    </template>
+                  </WorkflowArtifactView>
+                  <p v-else class="my-3">{{ tm("v2.noResult") }}</p>
+                  <v-btn v-if="!conversationRunId && selectedArtifact" class="mt-2" variant="tonal" @click="prepareRevision">{{ tm("v2.revise") }}</v-btn>
+                </section>
+                <WorkflowRunControls
+                  :key="selectedRun.run_id"
+                  :run="selectedRun"
+                  :task="detailRun"
+                  :busy="!!currentOperation"
+                  :feedback="visibleControlFeedback"
+                  class="mt-4"
+                  @submit="applyRunControl"
+                />
+                <details class="review-diagnostics mt-4" :open="showRecovery || undefined">
+                  <summary>{{ tm("workbench.executionDetails") }}</summary>
+                  <details class="my-3 text-caption">
+                    <summary>{{ tm('workbench.identifiers') }}</summary>
+                    <p class="workflow-text mt-2">{{ tm('v2.attempt') }}: {{ detailRun.state.attempt_id }}</p>
+                    <p class="workflow-text">{{ tm('v2.member') }}: {{ detailRun.snapshot.member?.member_id ?? '—' }}</p>
+                    <p class="workflow-text">{{ tm('child.root') }}: {{ selectedRun.run_id }}</p>
+                  </details>
+                  <v-btn
+                    v-if="
+                      ['workflow_call_v2', 'team_call_v2'].includes(detailRun.snapshot.engine) &&
+                      detailRun.state.child_scope_run_id
+                    "
+                    variant="tonal"
+                    data-testid="open-child-workflow"
+                    @click="
+                      selectRunTask(
+                        selectedRun.scopes?.find(
+                          (scope: any) =>
+                            scope.run_id === detailRun.state.child_scope_run_id,
+                        )?.tasks?.[0]?.run_id ?? null,
+                      )
+                    "
+                    >{{ tm("workflowCall.open") }}</v-btn
+                  >
+                  <p
+                    v-if="detailRun.state.child_result_ref"
+                    class="text-caption my-2"
+                    data-testid="child-return-reference"
+                  >
+                    {{ tm("workflowCall.returnTask") }}:
+                    {{ detailRun.state.child_result_ref.artifact_id }} · v{{
+                      detailRun.state.child_result_ref.version
+                    }}
+                  </p>
+                  <template v-if="detailRun.snapshot.coordinator">
+                    <v-btn
+                      v-for="call in allRunTasks.filter(
+                        (task: any) =>
+                          task.snapshot.workflow &&
+                          task.snapshot.created_by_task_id === detailRun.state.task_id,
+                      )"
+                      :key="call.run_id"
+                      variant="tonal"
+                      class="mr-2 mb-2"
+                      data-testid="coordinator-workflow-call"
+                      @click="selectRunTask(call.run_id)"
+                      >{{ tm("workflowCall.open") }}:
+                      {{ call.snapshot.definition.name }}</v-btn
+                    >
+                  </template>
+                  <v-select
+                    v-if="selectedRun.tasks?.length"
+                    v-model="selectedTaskNode"
+                    :items="
+                      allRunTasks.map((task: any) => ({
+                        title: `${task.snapshot.definition.name}${
+                          taskScopeNames[task.run_id]
+                            ? ` · ${tm('child.scope')}: ${taskScopeNames[task.run_id]}`
+                            : ''
+                        }${
+                          task.snapshot.iteration
+                            ? ` · ${tm('loops.iteration')} ${task.snapshot.iteration}`
+                            : ''
+                        }`,
+                        value: task.run_id,
+                      }))
+                    "
+                    :label="tm('graph.selectTask')"
+                    class="mt-3"
+                  />
+                  <v-alert
+                    v-if="
+                      detailRun.state.resolution_pending &&
+                      selectedRun.control?.status !== 'cancelled'
+                    "
+                    type="info"
+                    variant="tonal"
+                    class="my-3"
+                    data-testid="resolution-saved"
+                    >{{ tm("resolution.savedWaiting") }}</v-alert
+                  >
+                  <v-alert
+                    v-if="showRecovery"
+                    type="info"
+                    variant="tonal"
+                    class="my-3"
+                    data-testid="recovery-info"
+                  >
+                    <p>{{ tm("recovery.sameAttempt") }}</p>
+                    <RunnerCapabilities
+                      :runner="detailRun.snapshot.effective?.runner"
+                      :identity="detailRun.recovery.remote_identity"
+                    />
+                    <p class="mt-2">
+                      {{
+                        tm(
+                          `recovery.boundaries.${
+                            detailRun.recovery.boundary ?? "none"
+                          }`,
+                        )
+                      }}
+                    </p>
+                    <p v-if="detailRun.recovery.reason" class="mt-2">
+                      {{ detailRun.recovery.reason }}
+                    </p>
+                    <p
+                      v-if="!detailRun.recovery.remote_identity"
+                      class="text-body-2 mt-2"
+                    >
+                      {{ tm("recovery.limits") }}
+                    </p>
+                    <v-btn
+                      v-if="!conversationRunId && detailRun.recovery.available"
+                      variant="tonal"
+                      class="mt-3"
+                      :loading="
+                        currentOperation?.kind === 'recover' &&
+                        currentOperation.taskId === detailRun.run_id
+                      "
+                      :disabled="
+                        !!currentOperation ||
+                        selectedRun.control?.status === 'paused' ||
+                        selectedRun.control?.status === 'cancelled'
+                      "
+                      data-testid="recover-attempt"
+                      @click="recoverAttempt"
+                      >{{
+                        tm(
+                          detailRun.recovery.capability === "remote_query"
+                            ? "runner.query"
+                            : "recovery.continue",
+                        )
+                      }}</v-btn
+                    >
+                  </v-alert>
+                  <RunnerCapabilities
+                    v-if="!showRecovery"
+                    :runner="detailRun.snapshot.effective?.runner"
+                    :identity="detailRun.recovery?.remote_identity"
+                    class="my-3"
+                  />
+                  <v-alert
+                    v-if="detailRun.state.reason"
+                    type="warning"
+                    variant="tonal"
+                    class="my-3"
+                    >{{ detailRun.state.reason }}</v-alert
+                  >
+                  <details v-if="detailRun.run_id !== selectedRun.run_id" class="my-3">
+                    <summary>{{ tm("usage.title") }}</summary>
+                    <RunUsagePanel v-if="detailRun.usage" :key="detailRun.run_id" :run="detailRun" :signal="observation.signal" />
+                    <p v-else-if="conversationRunId">{{ tm("usage.unknown") }}</p>
+                  </details>
+                  <details
+                    v-if="detailRun.snapshot.input_artifacts?.length"
+                    class="workflow-text mt-3"
+                  >
+                    <summary>{{ tm("v2.pinnedInputs") }}</summary>
+                    <p v-for="ref in detailRun.snapshot.input_artifacts" :key="`${ref.artifact_id}:${ref.version}`" class="text-caption mt-2">{{ ref.artifact_id }} · v{{ ref.version }}</p>
+                  </details>
+                  <div v-if="boundSources.length" class="mt-4" data-testid="bound-port-sources">
+                    <h4 class="text-subtitle-2">{{ tm("v2.boundPortSources") }}</h4>
+                    <div v-for="source in boundSources" :key="source.key" class="d-flex flex-wrap align-center ga-2 my-2">
+                      <span class="text-caption">
+                        {{ source.label }} · {{ source.ref.artifact_id }} · v{{ source.ref.version }}
+                        <template v-if="source.ref.file_id"> · {{ source.ref.file_id }}</template>
+                      </span>
+                      <template v-if="source.ref.file_id">
+                        <v-btn variant="text" size="small" @click="readFile(source.ref.file_id, false, source)">
+                          {{ tm("v2.previewFile") }}
+                        </v-btn>
+                        <v-btn variant="tonal" size="small" @click="readFile(source.ref.file_id, true, source)">
+                          {{ tm("v2.downloadFile") }}
+                        </v-btn>
+                      </template>
+                    </div>
+                  </div>
+                  <v-expansion-panels class="mt-4" variant="accordion">
+                    <v-expansion-panel :title="tm('v2.contract')">
+                      <v-expansion-panel-text>
+                        <WorkflowArtifactView
+                          :content="detailRun.snapshot.definition.output_contract ?? {
+                              type: 'object',
+                              properties: { text: { type: 'string', minLength: 1 } },
+                              required: ['text'],
+                              additionalProperties: false,
+                            }"
+                        />
+                      </v-expansion-panel-text>
+                    </v-expansion-panel>
+                    <v-expansion-panel :title="tm('v2.submissions')">
+                      <v-expansion-panel-text>
+                        <WorkflowArtifactView :content="detailRun.events?.filter((event: any) => event.kind?.startsWith('result.')) ?? []" />
+                      </v-expansion-panel-text>
+                    </v-expansion-panel>
+                    <v-expansion-panel :title="tm('v2.effective')">
+                      <v-expansion-panel-text>
+                        <WorkflowArtifactView :content="detailRun.snapshot.effective" />
+                      </v-expansion-panel-text>
+                    </v-expansion-panel>
+                  </v-expansion-panels>
+                </details>
+              </div>
             </div>
           </div>
         </v-card-text>
@@ -801,16 +812,7 @@
           tm("v2.previewFile")
         }}</v-card-title>
         <v-card-text>
-          <pre v-if="previewText" class="workflow-text">{{ previewText }}</pre>
-          <ImagePreview v-else-if="previewBlob?.type.startsWith('image/')" :blob="previewBlob" :filename="previewFilename" />
-          <PdfPreview v-else-if="previewBlob?.type === 'application/pdf'" :blob="previewBlob" />
-          <iframe
-            v-else-if="previewUrl"
-            :src="previewUrl"
-            sandbox=""
-            :title="tm('v2.previewFile')"
-            style="width: 100%; height: 60vh; border: 0"
-          />
+          <WorkflowArtifactFile v-if="previewBlob" :blob="previewBlob" :filename="previewFilename" />
         </v-card-text>
         <v-card-actions
           ><v-spacer /><v-btn variant="text" @click="clearFilePreview">{{
@@ -840,8 +842,8 @@
 
 <script setup lang="ts">
 import UnifiedRunHistory from "./UnifiedRunHistory.vue";
-import ImagePreview from "@/components/chat/message_list_comps/binary_preview/ImagePreview.vue";
-import PdfPreview from "@/components/chat/message_list_comps/binary_preview/PdfPreview.vue";
+import WorkflowArtifactView from "./WorkflowArtifactView.vue";
+import WorkflowArtifactFile from "./WorkflowArtifactFile.vue";
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { isAxiosError } from "axios";
@@ -991,6 +993,7 @@ async function openRequest(todo: any) {
     task.result_ref?.version === todo.recommendation_ref.version,
   );
   selectRunTask(source?.run_id ?? todo.task_run_id);
+  reviewTodoId.value = todo.todo_id;
 }
 async function answerInbox(
   rootId: string,
@@ -1110,6 +1113,20 @@ watch(
   },
 );
 const activeRunPanel = ref<'tasks' | 'process' | 'results'>('process');
+const reviewTodoId = ref<string | null>();
+const reviewQueueOpen = ref(false);
+const orderedRunTodos = computed(() => [
+  ...(selectedRun.value?.todos ?? []),
+].sort((left, right) => Number(right.status === "pending") - Number(left.status === "pending")));
+const focusedTodo = computed(() => reviewTodoId.value === undefined
+  ? orderedRunTodos.value.find((todo) => todo.status === "pending") ?? orderedRunTodos.value[0]
+  : orderedRunTodos.value.find((todo) => todo.todo_id === reviewTodoId.value));
+watch(() => selectedRun.value?.run_id, () => {
+  const pending = orderedRunTodos.value.find((todo) => todo.status === "pending");
+  reviewTodoId.value = pending?.todo_id;
+  reviewQueueOpen.value = false;
+  activeRunPanel.value = pending ? "results" : "process";
+});
 const runOperations = ref(
   new Map<
     string,
@@ -1145,7 +1162,7 @@ watch(() => selectedRun.value?.cursor, async () => {
 const allRunTasks = computed<any[]>(() => [
   ...new Map(
     [
-      ...(props.conversationRunId && selectedRun.value ? [selectedRun.value] : []),
+      ...(selectedRun.value ? [selectedRun.value] : []),
       ...(selectedRun.value?.tasks ?? []),
       ...(selectedRun.value?.scopes ?? []).flatMap((scope: any) => scope.tasks),
       ...[selectedRun.value, ...(selectedRun.value?.scopes ?? [])].flatMap((scope: any) =>
@@ -1156,6 +1173,7 @@ const allRunTasks = computed<any[]>(() => [
     ].map((task: any) => [task.run_id, task]),
   ).values(),
 ]);
+const reviewTasks = computed(() => allRunTasks.value.filter((task) => task.result_ref || task.result != null || task.artifacts?.length));
 const taskScopeNames = computed<Record<string, string>>(() => Object.fromEntries(
   (selectedRun.value?.scopes ?? []).flatMap((scope: any) => [
     ...(scope.tasks ?? []),
@@ -1418,22 +1436,19 @@ async function reloadLatestProcess() {
 }
 const teamEditing = ref(false);
 const selectedArtifact = ref<any>(null);
+const artifactLoading = ref(false);
 const historicalArtifact = ref<{ taskId: string; ref: PortArtifactReference } | null>(null);
 const historicalResult = computed(() =>
   historicalArtifact.value?.taskId === detailRun.value?.run_id ? historicalArtifact.value?.ref : undefined,
 );
-const artifactVersions = computed(() =>
-  (detailRun.value?.artifacts ?? []).map(
-    (item: { version: number }) => item.version,
-  ),
-);
-const resultText = computed(() => {
-  const content = selectedArtifact.value?.content ?? detailRun.value?.result;
-  return content &&
-    Object.keys(content).length === 1 &&
-    typeof content.text === "string"
-    ? content.text
-    : JSON.stringify(content, null, 2);
+const artifactVersions = computed(() => {
+  const ref = historicalResult.value ?? detailRun.value?.result_ref;
+  return [...new Set<number>([
+    ...(ref ? [ref.version] : []),
+    ...(detailRun.value?.artifacts ?? [])
+      .filter((item: PortArtifactReference) => !item.artifact_id || !ref || item.artifact_id === ref.artifact_id)
+      .map((item: PortArtifactReference) => item.version),
+  ])].sort((a, b) => b - a);
 });
 type PortArtifactReference = { artifact_id: string; version: number; file_id?: string };
 type BoundPortSource = { artifact?: PortArtifactReference; reference?: PortArtifactReference };
@@ -1462,17 +1477,12 @@ const fileError = ref("");
 let previewRead = 0;
 let boundPreview = false;
 const previewing = ref(false);
-const previewText = ref("");
-const previewUrl = ref("");
 const previewBlob = ref<Blob | null>(null);
 const previewFilename = ref("");
 function clearFilePreview() {
   previewRead++;
   boundPreview = false;
   previewing.value = false;
-  if (previewUrl.value) URL.revokeObjectURL(previewUrl.value);
-  previewUrl.value = "";
-  previewText.value = "";
   previewBlob.value = null;
 }
 const inputSourceRuns = ref<any[]>([]);
@@ -1733,7 +1743,10 @@ function editTeam(asset: any) {
 }
 
 function selectRunTask(nodeId: string | null) {
+  const pinned = historicalResult.value;
+  const previousTaskId = detailRun.value?.run_id;
   historicalArtifact.value = null;
+  reviewTodoId.value = null;
   inspectionFocus.value = null;
   runDisplay.value = 'workbench';
   activeRunPanel.value = 'process';
@@ -1743,6 +1756,12 @@ function selectRunTask(nodeId: string | null) {
       selectedRun.value?.tasks?.find((task: any) => task.node_id === nodeId)
         ?.run_id ??
       nodeId;
+  if (pinned && previousTaskId === detailRun.value?.run_id)
+    void nextTick(() => {
+      if (historicalArtifact.value || previousTaskId !== detailRun.value?.run_id) return;
+      artifactVersion.value = detailRun.value?.result_ref?.version ?? 1;
+      void loadArtifact();
+    });
 }
 function inspectRunAttempt(attemptId: string) {
   const taskId = detailRun.value.run_id;
@@ -1767,6 +1786,11 @@ function openIterationArtifact(taskId: string, ref: PortArtifactReference) {
   historicalArtifact.value = { taskId, ref };
   activeRunPanel.value = "results";
   artifactVersion.value = ref.version;
+  void loadArtifact();
+}
+function selectArtifactVersion(version: number) {
+  if (version === artifactVersion.value) return;
+  artifactVersion.value = version;
   void loadArtifact();
 }
 watch(
@@ -1985,6 +2009,7 @@ async function openRun(runId: string) {
   const signal = observation.value.signal;
   historyBusy.value = false;
   selectedArtifact.value = null;
+  artifactLoading.value = false;
   clearFilePreview();
   const read = ++runRead;
   openingRunId.value = runId;
@@ -2091,6 +2116,7 @@ async function resolveTool(recordId: string, payload: ToolResolutionRequest) {
 async function answerTodo(todoId: string, payload: HumanAnswerRequest) {
   const rootId = selectedRun.value?.run_id;
   if (!rootId || openingRunId.value || currentOperation.value) return;
+  reviewTodoId.value = todoId;
   const read = ++runRead;
   runOperations.value.set(rootId, { kind: "answer", taskId: todoId });
   loading.value = true;
@@ -2216,8 +2242,10 @@ async function loadArtifact() {
   selectedArtifact.value = null;
   if (!ref) {
     pendingArtifact = undefined;
+    artifactLoading.value = false;
     return true;
   }
+  artifactLoading.value = true;
   const result = Promise.resolve()
     .then(() => workflowAssetsApi.artifact(ref.artifact_id, version, signal))
     .then((artifact) => {
@@ -2231,7 +2259,10 @@ async function loadArtifact() {
       return false;
     })
     .finally(() => {
-      if (pendingArtifact?.result === result) pendingArtifact = undefined;
+      if (pendingArtifact?.result === result) {
+        pendingArtifact = undefined;
+        artifactLoading.value = false;
+      }
     });
   pendingArtifact = { key, signal, result };
   return result;
@@ -2267,7 +2298,7 @@ async function saveRevision() {
         content,
       },
     );
-    artifactVersion.value = ref.version;
+    selectArtifactVersion(ref.version);
     revising.value = false;
     await loadArtifact();
     await refresh();
@@ -2318,18 +2349,11 @@ async function readFile(
       link.click();
       URL.revokeObjectURL(url);
     } else {
-      const text = response.data.type.startsWith("text/") ? await response.data.text() : "";
-      if (!isCurrent()) return;
       clearFilePreview();
       boundPreview = !!source;
-      previewText.value = text;
-      previewBlob.value = response.data.type.startsWith("image/") || response.data.type === "application/pdf"
-        ? response.data : null;
+      previewBlob.value = response.data;
       previewFilename.value = filename;
-      previewUrl.value = previewText.value || previewBlob.value
-        ? ""
-        : URL.createObjectURL(response.data);
-      previewing.value = true;
+      previewing.value = !!source;
     }
   } catch (err) {
     const data = (err as { response?: { data?: unknown } })?.response?.data;
@@ -2389,7 +2413,7 @@ onUnmounted(() => {
 .at-run-filters :deep(.v-select .v-field) { font-size: 12px; }
 .workflow-run-list > summary { cursor: pointer; font-size: 12px !important; font-weight: 550; color: var(--at-muted); padding: 8px 0; }
 .workflow-run-list :deep(.v-card) { border: 1px solid var(--at-line); }
-.at-run-workspace { overflow: hidden; box-shadow: var(--at-shadow); }
+.at-run-workspace { overflow: clip; box-shadow: var(--at-shadow); }
 .workbench-body { padding: 0 !important; }
 .at-run-header { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 20px 22px 10px; }
 .at-run-header h2 { font-size: 18px !important; font-weight: 650 !important; color: var(--at-ink); line-height: 1.5; }
@@ -2398,38 +2422,78 @@ onUnmounted(() => {
 .at-run-goal { padding: 0 22px; color: var(--at-muted); font-size: 12px; line-height: 1.7; margin: 0; }
 .at-run-goal:empty { display: none; }
 .at-run-snapshot { margin: 0; padding: 10px 22px 16px; color: var(--at-muted); font-size: 11px; border-bottom: 1px solid var(--at-line); }
-.workbench-columns { display: grid; grid-template-columns: 220px minmax(0, 1fr) 310px; align-items: stretch; gap: 0; }
+.workbench-columns { display: grid; grid-template-columns: 220px minmax(0, 1fr); align-items: stretch; }
+.workbench-columns[data-active-panel='tasks'], .workbench-columns[data-active-panel='results'] { grid-template-columns: minmax(0, 1fr); }
+.workbench-columns[data-active-panel='tasks'] > .workbench-process,
+.workbench-columns[data-active-panel='results'] > :is(.workbench-tasks, .workbench-process),
+.workbench-columns:not([data-active-panel='results']) > .workbench-results { display: none; }
 .workbench-column { min-width: 0; max-height: max(520px, calc(100dvh - 300px)); overflow: auto; scrollbar-width: thin; scrollbar-color: var(--at-line) transparent; }
 .workbench-tasks { padding: 18px 12px; background: color-mix(in srgb, var(--at-paper) 45%, var(--at-surface)); border-right: 1px solid var(--at-line); }
 .workbench-process { padding: 18px 22px 26px; min-height: 520px; }
-.workbench-results { padding: 20px 16px; border-left: 1px solid var(--at-line); background: color-mix(in srgb, var(--at-paper) 25%, var(--at-surface)); font-size: 12px; }
-.workbench-results :deep(.text-h6), .at-artifacts-heading { font-size: 13px !important; font-weight: 650; }
-.workbench-results :deep(.text-body-2) { font-size: 12px !important; line-height: 1.8; }
-.workbench-results > details { border-top: 1px solid var(--at-line); padding-top: 12px; color: var(--at-muted); font-size: 11px; }
-.workbench-results summary { cursor: pointer; }
-.at-human-section { margin-bottom: 22px; }
-.at-human-section > p { color: var(--at-muted); font-size: 11px !important; line-height: 1.75; margin: 6px 0 14px; }
-.at-artifacts-heading { margin: 24px 0 14px; padding-top: 18px; border-top: 1px solid var(--at-line); }
+.workbench-results {
+  display: grid;
+  grid-template-columns: minmax(180px, 22%) minmax(0, 1fr);
+  align-items: start;
+  gap: 16px;
+  padding: 16px;
+  max-height: none;
+  overflow: visible;
+  background: var(--at-paper);
+}
+.review-main { min-width: 0; }
+.review-queue, .review-result { min-width: 0; border: 1px solid var(--at-line); border-radius: var(--at-radius, 12px); background: var(--at-surface); }
+.review-result { padding: 20px; }
+.review-result-heading { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.review-result-heading h3 { font-size: 1.22rem; line-height: 1.4; overflow-wrap: anywhere; }
+.review-result-heading p { font-size: 0.8rem; }
+.review-version { flex: 0 1 145px; min-width: min(135px, 100%); }
+.review-queue-title { padding: 12px; font-size: 0.92rem; border-bottom: 1px solid var(--at-line); }
+.review-queue-toggle { display: none; }
+.review-queue-entries { padding: 8px; }
+.review-queue-entries h3 { display: flex; justify-content: space-between; gap: 8px; padding: 7px 6px; color: var(--at-muted); font-size: 0.8rem; font-weight: 600; }
+.review-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 46px;
+  padding: 6px 8px;
+  border-inline-start: 2px solid transparent;
+  border-radius: 7px;
+  text-align: start;
+}
+.review-item :is(strong, small) { display: block; overflow-wrap: anywhere; }
+.review-item small, .review-empty { color: var(--at-muted); font-size: 0.78rem; }
+.review-item small:empty { display: none; }
+.review-item:hover, .review-item[aria-current='true'] { background: var(--at-accent-soft); }
+.review-item[aria-current='true'] { color: var(--at-accent); border-inline-start-color: var(--at-accent); }
+.review-empty { margin: 7px 6px; }
+.review-diagnostics { padding: 10px 12px; border: 1px solid var(--at-line); border-radius: var(--at-radius, 12px); background: var(--at-surface); }
+.review-diagnostics summary { cursor: pointer; }
 .at-process-history { border-bottom: 1px solid var(--at-line); padding-bottom: 12px; margin-bottom: 18px; color: var(--at-muted); }
 .at-process-history > summary { display: flex; align-items: center; gap: 6px; cursor: pointer; width: fit-content; font-size: 11px; }
 .at-process-history > p { font-size: 11px !important; margin-top: 10px; }
 .at-history-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .at-history-actions :deep(.v-btn) { height: 30px; padding-inline: 8px; font-size: 11px; }
-.workbench-panel-nav { display: none; }
+.workbench-panel-nav { display: flex; flex-wrap: wrap; gap: 4px; padding: 10px 18px; border-bottom: 1px solid var(--at-line); }
 .workflow-text { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; max-width: 100%; font: inherit; }
 .workflow-name { min-width: 0; overflow-wrap: anywhere; }
-.workflow-result { max-height: 28rem; overflow: auto; padding: 14px; background: var(--at-paper); border: 1px solid var(--at-line); border-radius: 9px; line-height: 1.8; font-size: 12px; }
 @container (max-width: 1000px) {
   .workbench-columns { grid-template-columns: minmax(0, 1fr); }
   .workbench-column { max-height: 70vh; }
   .workbench-process { min-height: 400px; }
-  .workbench-panel-nav { display: flex; flex-wrap: wrap; gap: 4px; padding: 12px 18px; margin-bottom: 0 !important; border-bottom: 1px solid var(--at-line); }
   .workbench-columns:not([data-active-panel='tasks']) > .workbench-tasks,
   .workbench-columns:not([data-active-panel='process']) > .workbench-process,
   .workbench-columns:not([data-active-panel='results']) > .workbench-results { display: none; }
   .workbench-tasks, .workbench-results { border: 0; }
+  .workbench-results { max-height: none; }
 }
-@media (max-width: 1000px) {
+@container (max-width: 680px) {
+  .workbench-results { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .review-queue-title { display: none; }
+  .review-queue-toggle { display: flex; width: 100%; min-height: 44px; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; text-align: start; }
+  .review-queue-entries:not(.review-queue-expanded) { display: none; }
+  .review-result { padding: 14px; }
 }
 @media (max-width: 600px) {
   .at-card-icon-action { width: 34px; height: 38px; }

@@ -1314,6 +1314,27 @@
     "requiredCapabilities": "Required capabilities",
     "differentSource": "Source fingerprint differs; review before choosing."
   },
+  "artifactReader": {
+    "runItems": "This run",
+    "views": "Artifact views",
+    "result": "Result",
+    "files": "Attachments",
+    "history": "Version history",
+    "raw": "View original",
+    "readingView": "Back to reading view",
+    "loading": "Loading artifact",
+    "currentVersion": "Currently viewing",
+    "openVersion": "View v{version}",
+    "reviewVersion": "Review version v{version}",
+    "approveVersion": "Approve v{version}",
+    "emptyList": "Empty list",
+    "emptyObject": "No fields",
+    "emptyValue": "Empty value",
+    "emptyFile": "This file is empty.",
+    "unnamedField": "Unnamed field",
+    "yes": "Yes",
+    "no": "No"
+  },
   "workbench": {
     "workspace": "Run workspace",
     "identifiers": "Execution identifiers",

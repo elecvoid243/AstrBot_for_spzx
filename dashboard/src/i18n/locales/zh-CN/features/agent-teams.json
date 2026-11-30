@@ -1314,6 +1314,27 @@
     "requiredCapabilities": "所需能力",
     "differentSource": "来源指纹不同，请选择前核对。"
   },
+  "artifactReader": {
+    "runItems": "本次运行",
+    "views": "产物查看方式",
+    "result": "结果正文",
+    "files": "附件",
+    "history": "版本记录",
+    "raw": "查看原文",
+    "readingView": "返回阅读视图",
+    "loading": "正在加载产物",
+    "currentVersion": "当前查看",
+    "openVersion": "查看 v{version}",
+    "reviewVersion": "审批版本 v{version}",
+    "approveVersion": "批准 v{version}",
+    "emptyList": "空列表",
+    "emptyObject": "无字段",
+    "emptyValue": "空值",
+    "emptyFile": "此文件没有内容。",
+    "unnamedField": "未命名字段",
+    "yes": "是",
+    "no": "否"
+  },
   "workbench": {
     "workspace": "运行工作台",
     "identifiers": "执行标识",

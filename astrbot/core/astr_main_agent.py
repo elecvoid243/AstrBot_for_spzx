@@ -807,6 +807,7 @@ async def _ensure_persona_and_skills(
             else:
                 allowed = set(node_skills)
                 skills = [skill for skill in skills if skill.name in allowed]
+        skills = [skill for skill in skills if not skill.disable_model_invocation]
         if skills:
             skills_prompt = build_skills_prompt(skills)
             skills_block = f"\n{skills_prompt}\n"

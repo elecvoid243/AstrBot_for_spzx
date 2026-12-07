@@ -148,3 +148,25 @@ def test_clear_drops_the_queue(client) -> None:
     assert resp.status_code == 200
     assert resp.json()["data"] == {"cleared": ["alpha"]}
     assert skill_guide.guide_state.drain(umo) == []
+
+
+def test_invocation_flags_only_filter_slash_menu(client, monkeypatch):
+    manual = _skill("manual")
+    manual.disable_model_invocation = True
+    manual.user_invocable = True
+    hidden = _skill("hidden")
+    hidden.user_invocable = False
+    monkeypatch.setattr(
+        "astrbot.core.skills.skill_manager.SkillManager",
+        lambda: _FakeSkillManager([manual, hidden]),
+    )
+    umo = "webchat:FriendMessage:webchat!alice!s1"
+    for endpoint in ("active", "inventory"):
+        response = client.get(f"/skill-guide/{endpoint}", params={"umo": umo})
+        assert [item["name"] for item in response.json()["data"]["skills"]] == [
+            "manual"
+        ]
+    response = client.post(
+        "/skill-guide/load", json={"umo": umo, "skill_name": "manual"}
+    )
+    assert response.json()["data"]["queued"] is True

@@ -20,6 +20,14 @@ AstrBot 在 v4.13.0 之后引入了对 Anthropic Skills 的支持，使得用户
 2. 解压后可以是一个或多个 Skill 文件夹，Skill 文件夹的名字即为这个 Skill 在 AstrBot 中的标识，请用英文、数字、点、下划线或短横线命名。
 3. Skill 文件夹内必须包含一个名为 `SKILL.md` 的文件，且文件名大小写需要完全一致。该文件内容最好符合 Anthropic Skills 规范。你可以参考 [Anthropic 技能](https://code.claude.com/docs/zh-CN/skills)
 
+Skill 的 frontmatter 支持两个可选布尔字段：
+
+- `disable-model-invocation: true`：不将 Skill 自动加入模型上下文列表；它仍可出现在 ChatUI 的 `/` Skill 菜单中，供用户手动选择。
+- `user-invocable: false`：不在 ChatUI 的 `/` Skill 菜单中显示该 Skill，但模型仍可自动发现它。
+
+这两个字段默认允许对应行为；它们控制发现和显示，不限制对 Skill 文件的访问。
+
+
 ## Skill 商店
 
 打开 `插件 → 技能`，点击 `打开 Skill 商店`，浏览器会在新标签页打开更新服务器提供的商店。只有商店可访问时，才会显示此链接；不可用时仍可管理、上传本地技能。

@@ -111,10 +111,14 @@ class SkillInfo:
     plugin_name: str = ""
     readonly: bool = False
     preset: bool = False
+    disable_model_invocation: bool = False
+    user_invocable: bool = True
 
 
-def _parse_frontmatter_description(text: str) -> str:
-    """Extract the ``description`` value from YAML frontmatter.
+def _parse_frontmatter_description(
+    text: str, *, field: str = "description"
+) -> str | bool:
+    """Extract a skill metadata field from YAML frontmatter.
 
     Expects the standard SKILL.md format used by OpenAI Codex CLI and
     Anthropic Claude Skills::
@@ -123,31 +127,47 @@ def _parse_frontmatter_description(text: str) -> str:
         name: my-skill
         description: What this skill does and when to use it.
         ---
+
+    Args:
+        text: Full skill markdown or its frontmatter.
+        field: Metadata field to extract.
+
+    Returns:
+        The field value or its default when missing or invalid.
     """
+    default = {
+        "description": "",
+        "disable-model-invocation": False,
+        "user-invocable": True,
+    }[field]
     if not text.startswith("---"):
-        return ""
+        return default
     lines = text.splitlines()
     if not lines or lines[0].strip() != "---":
-        return ""
+        return default
     end_idx = None
     for i in range(1, len(lines)):
         if lines[i].strip() == "---":
             end_idx = i
             break
     if end_idx is None:
-        return ""
+        return default
 
     frontmatter = "\n".join(lines[1:end_idx])
     try:
         payload = yaml.safe_load(frontmatter) or {}
     except yaml.YAMLError:
-        return ""
+        return default
     if not isinstance(payload, dict):
-        return ""
+        return default
+
+    if field != "description":
+        value = payload.get(field)
+        return value if isinstance(value, bool) else default
 
     description = payload.get("description", "")
     if not isinstance(description, str):
-        return ""
+        return default
     return description.strip()
 
 
@@ -446,10 +466,18 @@ class SkillManager:
                 continue
 
             description = ""
+            disable_model_invocation = False
+            user_invocable = True
             try:
                 with resolved_skill_md.open(encoding="utf-8") as f:
                     content = f.read(WORKSPACE_SKILL_FRONTMATTER_MAX_CHARS)
                 description = _parse_frontmatter_description(content)
+                disable_model_invocation = _parse_frontmatter_description(
+                    content, field="disable-model-invocation"
+                )
+                user_invocable = _parse_frontmatter_description(
+                    content, field="user-invocable"
+                )
             except (OSError, UnicodeError):
                 description = ""
 
@@ -463,6 +491,8 @@ class SkillManager:
                     source_label="workspace",
                     local_exists=True,
                     readonly=True,
+                    disable_model_invocation=disable_model_invocation,
+                    user_invocable=user_invocable,
                 )
             )
 
@@ -509,7 +539,7 @@ class SkillManager:
 
     def set_sandbox_skills_cache(self, skills: list[dict]) -> None:
         """Persist sandbox skill metadata discovered from runtime side."""
-        deduped: dict[str, dict[str, str]] = {}
+        deduped: dict[str, dict] = {}
         for item in skills:
             if not isinstance(item, dict):
                 continue
@@ -524,6 +554,9 @@ class SkillManager:
                 "name": name,
                 "description": description,
                 "path": path,
+                "disable_model_invocation": item.get("disable_model_invocation")
+                is True,
+                "user_invocable": item.get("user_invocable") is not False,
             }
         cache = {
             "version": _SANDBOX_SKILLS_CACHE_VERSION,
@@ -603,9 +636,17 @@ class SkillManager:
             if active_only and not active:
                 continue
             description = ""
+            disable_model_invocation = False
+            user_invocable = True
             try:
                 content = skill_md.read_text(encoding="utf-8")
                 description = _parse_frontmatter_description(content)
+                disable_model_invocation = _parse_frontmatter_description(
+                    content, field="disable-model-invocation"
+                )
+                user_invocable = _parse_frontmatter_description(
+                    content, field="user-invocable"
+                )
             except Exception:
                 description = ""
             sandbox_exists = (
@@ -629,6 +670,8 @@ class SkillManager:
                 source_label=source_label,
                 local_exists=True,
                 sandbox_exists=sandbox_exists,
+                disable_model_invocation=disable_model_invocation,
+                user_invocable=user_invocable,
             )
 
         for (
@@ -657,9 +700,17 @@ class SkillManager:
             if active_only and not active:
                 continue
             description = ""
+            disable_model_invocation = False
+            user_invocable = True
             try:
                 content = skill_md.read_text(encoding="utf-8")
                 description = _parse_frontmatter_description(content)
+                disable_model_invocation = _parse_frontmatter_description(
+                    content, field="disable-model-invocation"
+                )
+                user_invocable = _parse_frontmatter_description(
+                    content, field="user-invocable"
+                )
             except Exception:
                 description = ""
             sandbox_exists = (
@@ -680,6 +731,8 @@ class SkillManager:
                 source_label=plugin_name,
                 local_exists=True,
                 sandbox_exists=sandbox_exists,
+                disable_model_invocation=disable_model_invocation,
+                user_invocable=user_invocable,
                 plugin_name=plugin_name,
                 readonly=True,
                 preset=preset,
@@ -719,6 +772,9 @@ class SkillManager:
                     source_label="sandbox_preset",
                     local_exists=False,
                     sandbox_exists=True,
+                    disable_model_invocation=item.get("disable_model_invocation")
+                    is True,
+                    user_invocable=item.get("user_invocable") is not False,
                 )
 
         if modified:

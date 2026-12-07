@@ -640,6 +640,7 @@ async def skill_guide_inventory(
     umo = await _owned_skill_origin(request, auth, umo)
     context = service.core_lifecycle.star_context
     skills = await resolve_all_skills(context, umo)
+    skills = [skill for skill in skills if getattr(skill, "user_invocable", True)]
     from astrbot.core.star.star import star_registry
 
     available = {
@@ -681,6 +682,7 @@ async def skill_guide_active(
     except Exception as exc:
         logger.error(f"skill guide: failed to resolve active skills: {exc}")
         return error("resolve failed")
+    skills = [skill for skill in skills if getattr(skill, "user_invocable", True)]
     return ok(build_active_payload(skills, persona))
 
 

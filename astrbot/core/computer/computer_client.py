@@ -300,7 +300,7 @@ def _build_scan_command() -> str:
 
     The scan resolves the absolute path of the skills root at runtime so
     that the LLM can reliably ``cat`` skill files regardless of cwd.
-    Only the ``description`` field is extracted from frontmatter.
+    Extract the description and invocation policies from frontmatter.
     """
     script = f"""
 import json
@@ -315,36 +315,41 @@ root_abs = str(root.resolve())
 
 # NOTE: This parser mirrors skill_manager._parse_frontmatter_description.
 # Keep the two implementations in sync when changing parsing logic.
-def parse_description(text: str) -> str:
+def parse_description(text: str, field: str = "description") -> str | bool:
+    default = {{"description": "", "disable-model-invocation": False, "user-invocable": True}}[field]
     if not text.startswith("---"):
-        return ""
+        return default
     lines = text.splitlines()
     if not lines or lines[0].strip() != "---":
-        return ""
+        return default
     end_idx = None
     for i in range(1, len(lines)):
         if lines[i].strip() == "---":
             end_idx = i
             break
     if end_idx is None:
-        return ""
+        return default
 
     frontmatter = "\\n".join(lines[1:end_idx])
     try:
         import yaml
     except ImportError:
-        return ""
+        return default
 
     try:
         payload = yaml.safe_load(frontmatter) or dict()
     except yaml.YAMLError:
-        return ""
+        return default
     if not isinstance(payload, dict):
-        return ""
+        return default
+
+    if field != "description":
+        value = payload.get(field)
+        return value if isinstance(value, bool) else default
 
     description = payload.get("description", "")
     if not isinstance(description, str):
-        return ""
+        return default
     return description.strip()
 
 
@@ -378,15 +383,21 @@ def collect_skills() -> list[dict[str, str]]:
         if not skill_md.is_file():
             continue
         description = ""
+        disable_model_invocation = False
+        user_invocable = True
         try:
             text = skill_md.read_text(encoding="utf-8")
             description = parse_description(text)
+            disable_model_invocation = parse_description(text, "disable-model-invocation")
+            user_invocable = parse_description(text, "user-invocable")
         except Exception:
             description = ""
         skills.append(
             {{
                 "name": skill_dir.name,
                 "description": description,
+                "disable_model_invocation": disable_model_invocation,
+                "user_invocable": user_invocable,
                 "path": f"{{root_abs}}/{{skill_dir.name}}/SKILL.md",
             }}
         )

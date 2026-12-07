@@ -92,3 +92,32 @@ def test_list_skills_tolerates_unreadable_skills_root(monkeypatch, tmp_path: Pat
     monkeypatch.setattr(Path, "iterdir", fake_iterdir)
 
     assert mgr.list_skills() == []
+
+
+def test_invocation_metadata_for_local_workspace_and_sandbox(monkeypatch, tmp_path):
+    _isolate_data_paths(monkeypatch, tmp_path)
+    root = tmp_path / "skills"
+    root.mkdir()
+    _write_skill(root, "manual", "Manual skill")
+    (root / "manual" / "SKILL.md").write_text(
+        "---\ndescription: Manual skill\ndisable-model-invocation: true\nuser-invocable: false\n---\n",
+        encoding="utf-8",
+    )
+    manager = SkillManager(skills_root=str(root))
+    manager.set_sandbox_skills_cache(
+        [{"name": "sandbox", "disable_model_invocation": True, "user_invocable": False}]
+    )
+    skills = {skill.name: skill for skill in manager.list_skills(runtime="sandbox")}
+    for name in ("manual", "sandbox"):
+        assert skills[name].disable_model_invocation is True
+        assert skills[name].user_invocable is False
+
+    workspace = tmp_path / "workspace"
+    _write_skill(workspace / "skills", "workspace", "Workspace skill")
+    (workspace / "skills" / "workspace" / "SKILL.md").write_text(
+        "---\ndescription: Workspace skill\ndisable-model-invocation: true\nuser-invocable: false\n---\n",
+        encoding="utf-8",
+    )
+    skill = manager.list_workspace_skills(str(workspace))[0]
+    assert skill.disable_model_invocation is True
+    assert skill.user_invocable is False

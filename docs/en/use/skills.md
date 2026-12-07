@@ -20,6 +20,14 @@ You can upload Skills with the following requirements:
 2. After extraction, it can contain one or more Skill folders. Each folder name is used as the Skill identifier in AstrBot. Use English letters, numbers, dots, underscores, or hyphens.
 3. Each Skill folder must include a file named exactly `SKILL.md`. The filename is case-sensitive. Its contents should preferably follow the Anthropic Skills specification. You can refer to Anthropic's documentation: https://code.claude.com/docs/en/skills
 
+Skill frontmatter supports two optional boolean fields:
+
+- `disable-model-invocation: true` excludes the Skill from the automatic model context inventory. It can still appear in the ChatUI `/` Skill menu for manual selection.
+- `user-invocable: false` hides the Skill from the ChatUI `/` Skill menu, while leaving it available for automatic model discovery.
+
+Both fields default to allowing the respective behavior. They control discovery and display, not access to Skill files.
+
+
 ## Skill Store
 
 In `Extensions → Skills`, click `Open Skill Store` to open your update server's store in a new browser tab. This link appears only when the store is reachable; installed skill management and uploads remain available when it is offline.

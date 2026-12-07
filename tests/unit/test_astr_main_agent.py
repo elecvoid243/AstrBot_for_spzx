@@ -1418,6 +1418,17 @@ class TestEnsurePersonaAndSkills:
             encoding="utf-8",
         )
 
+        manual_skill_dir = workspace_root / "skills" / "manual-only"
+        manual_skill_dir.mkdir(parents=True)
+        (manual_skill_dir / "SKILL.md").write_text(
+            "---\ndescription: Manual only.\ndisable-model-invocation: true\n---\n",
+            encoding="utf-8",
+        )
+        (workspace_skill_dir / "SKILL.md").write_text(
+            "---\ndescription: Workspace scoped skill.\nuser-invocable: false\n---\n",
+            encoding="utf-8",
+        )
+
         monkeypatch.setattr(
             module,
             "get_astrbot_workspaces_path",
@@ -1444,6 +1455,7 @@ class TestEnsurePersonaAndSkills:
             req, runtime_config, mock_context, mock_event
         )
 
+        assert "manual-only" not in req.system_prompt
         assert "**workspace-skill**" in req.system_prompt
         assert "Workspace scoped skill." in req.system_prompt
         assert "Global scoped skill." not in req.system_prompt

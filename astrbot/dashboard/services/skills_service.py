@@ -284,6 +284,8 @@ class SkillsService:
         serialized_skills = []
         for skill in skills:
             skill_data = dict(skill.__dict__)
+            skill_data.pop("disable_model_invocation", None)
+            skill_data.pop("user_invocable", None)
             if skill.source_type == "plugin":
                 plugin_active = plugin_activation_by_root_name.get(
                     skill.plugin_name,

@@ -1536,3 +1536,31 @@ class TestTokenBudgetStrategy:
         )
 
         assert manager.last_remaining_tokens == 0
+
+
+@pytest.mark.asyncio
+async def test_compaction_notifications_fire_only_when_needed():
+    manager = ContextManager(ContextConfig(max_context_tokens=100, truncate_turns=1))
+    manager.compressor = AsyncMock(return_value=[Message(role="user", content="short")])
+    calls = []
+
+    async def before(info):
+        calls.append(("before", info))
+
+    async def after(info):
+        calls.append(("after", info))
+
+    await manager.process(
+        [Message(role="user", content="short")],
+        before_compaction=before,
+        after_compaction=after,
+    )
+    assert calls == []
+    await manager.process(
+        [Message(role="user", content="x" * 300)],
+        before_compaction=before,
+        after_compaction=after,
+    )
+    assert [name for name, _ in calls] == ["before", "after"]
+    assert calls[0][1]["reason"] == "threshold"
+    assert calls[1][1]["tokens_after"] < calls[0][1]["tokens_before"]

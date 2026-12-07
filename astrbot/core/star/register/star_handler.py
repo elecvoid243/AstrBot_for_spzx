@@ -476,6 +476,42 @@ def register_on_llm_response(**kwargs):
     return decorator
 
 
+def register_before_context_compaction(**kwargs):
+    """Register a notification before context compression."""
+
+    def decorator(awaitable):
+        get_handler_or_create(
+            awaitable, EventType.BeforeContextCompactionEvent, **kwargs
+        )
+        return awaitable
+
+    return decorator
+
+
+def register_after_context_compaction(**kwargs):
+    """Register a notification after context compression."""
+
+    def decorator(awaitable):
+        get_handler_or_create(
+            awaitable, EventType.AfterContextCompactionEvent, **kwargs
+        )
+        return awaitable
+
+    return decorator
+
+
+def register_on_chatui_session_created(**kwargs):
+    """Register a notification after a ChatUI session is created."""
+
+    def decorator(awaitable):
+        get_handler_or_create(
+            awaitable, EventType.OnChatUISessionCreatedEvent, **kwargs
+        )
+        return awaitable
+
+    return decorator
+
+
 def register_on_agent_begin(**kwargs):
     """当 Agent 开始运行时的事件
 

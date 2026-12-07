@@ -11,6 +11,16 @@ from astrbot.core.star.star_handler import EventType
 
 
 class MainAgentHooks(BaseAgentRunHooks[AstrAgentContext]):
+    async def before_context_compaction(self, run_context, info) -> None:
+        await call_event_hook(
+            run_context.context.event, EventType.BeforeContextCompactionEvent, info
+        )
+
+    async def after_context_compaction(self, run_context, info) -> None:
+        await call_event_hook(
+            run_context.context.event, EventType.AfterContextCompactionEvent, info
+        )
+
     async def on_agent_begin(
         self, run_context: ContextWrapper[AstrAgentContext]
     ) -> None:

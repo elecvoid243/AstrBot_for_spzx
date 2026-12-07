@@ -2946,7 +2946,11 @@ class SQLiteDatabase(BaseDatabase):
                 session.add(new_session)
                 await session.flush()
                 await session.refresh(new_session)
-                return new_session
+        if platform_id == "webchat":
+            from astrbot.core.star.star_handler import notify_chatui_session_created
+
+            await notify_chatui_session_created(new_session.session_id, creator)
+        return new_session
 
     async def get_platform_session_by_id(
         self, session_id: str

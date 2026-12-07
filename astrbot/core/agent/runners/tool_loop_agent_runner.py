@@ -8,6 +8,7 @@ import typing as T
 import uuid
 from contextlib import aclosing, suppress
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 
 from mcp.types import (
@@ -2135,6 +2136,9 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             tokens_before = self.request_context_manager.token_counter.count_tokens(
                 contexts
             )
+            await self.agent_hooks.before_context_compaction(
+                self.run_context, {"reason": "manual", "tokens_before": tokens_before}
+            )
             self._on_context_reset(truncator.discarded_prefix(contexts))
             contexts = retain_discovered_tool_ids(
                 contexts, truncator.reset_to_latest_round(contexts)
@@ -2153,6 +2157,9 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 "shadowed_tokens": max(0, tokens_before - tokens_after),
                 "reason": "manual",
             }
+            await self.agent_hooks.after_context_compaction(
+                self.run_context, dict(self._output_compression_report)
+            )
             manual_reset = True
         unchanged = (
             previous_request is not None
@@ -2195,6 +2202,12 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                         prune_tool_results=self._prune_tool_results_for_context
                         if stage == "main" and self.custom_compressor is None
                         else None,
+                        before_compaction=partial(
+                            self.agent_hooks.before_context_compaction, self.run_context
+                        ),
+                        after_compaction=partial(
+                            self.agent_hooks.after_context_compaction, self.run_context
+                        ),
                         protected_messages=[
                             self.run_context.messages[item["context_position"]]
                             for item in (

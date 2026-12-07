@@ -509,6 +509,31 @@ async def helloworld(self, event: AstrMessageEvent):
 > [!TIP]
 > 事件钩子不支持与上面的 @filter.command, @filter.command_group, @filter.event_message_type, @filter.platform_adapter_type, @filter.permission_type 一起使用。
 
+
+##### 上下文压缩前后
+
+`before_context_compaction` 在自动压缩尝试或手动重置之前触发；`after_context_compaction` 在尝试完成之后触发，不包括抛出异常或取消的尝试。两者接收 `event` 和统计字典 `info`，不传递消息正文。前者包含 `reason` 和 `tokens_before`；后者通常还包含 `strategy` 和 `tokens_after`。若压缩未产生报告，后者只包含原因和压缩前 token 数。这些钩子仅用于通知，修改字典不会改变压缩结果。
+
+```python
+@filter.before_context_compaction()
+async def before_compaction(self, event, info):
+    print(info)
+
+@filter.after_context_compaction()
+async def after_compaction(self, event, info):
+    print(info)
+```
+
+##### ChatUI 会话创建后
+
+`on_chatui_session_created` 在 ChatUI 会话成功写入数据库后触发，包括导入会话。它不接收消息事件；参数为会话 ID 和创建者名称。插件抛出异常不会回滚已创建的会话。
+
+```python
+@filter.on_chatui_session_created()
+async def session_created(self, session_id: str, creator: str):
+    print(session_id, creator)
+```
+
 ##### Bot 初始化完成时
 
 > v3.4.34 后

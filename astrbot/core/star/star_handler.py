@@ -229,6 +229,9 @@ class EventType(enum.Enum):
     OnWaitingLLMRequestEvent = enum.auto()  # 等待调用 LLM（在获取锁之前，仅通知）
     OnLLMRequestEvent = enum.auto()  # 收到 LLM 请求（可以是用户也可以是插件）
     OnLLMResponseEvent = enum.auto()  # LLM 响应后
+    BeforeContextCompactionEvent = enum.auto()
+    AfterContextCompactionEvent = enum.auto()
+    OnChatUISessionCreatedEvent = enum.auto()
     OnAgentBeginEvent = enum.auto()  # Agent 开始运行
     OnAgentDoneEvent = enum.auto()  # Agent 运行完成
     OnDecoratingResultEvent = enum.auto()  # 发送消息前
@@ -239,6 +242,24 @@ class EventType(enum.Enum):
     OnPluginErrorEvent = enum.auto()  # 插件处理消息异常时
     OnPluginLoadedEvent = enum.auto()  # 插件加载完成
     OnPluginUnloadedEvent = enum.auto()  # 插件卸载完成
+
+
+async def notify_chatui_session_created(session_id: str, creator: str) -> None:
+    """Notify active plugins after a ChatUI session is committed.
+
+    Args:
+        session_id: ID of the created session.
+        creator: Owner of the created session.
+    """
+    from astrbot import logger
+
+    for handler in star_handlers_registry.get_handlers_by_event_type(
+        EventType.OnChatUISessionCreatedEvent
+    ):
+        try:
+            await handler.handler(session_id, creator)
+        except Exception:
+            logger.exception("ChatUI session created hook failed")
 
 
 H = TypeVar("H", bound=Callable[..., Any])

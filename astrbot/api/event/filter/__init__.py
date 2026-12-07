@@ -8,7 +8,13 @@ from astrbot.core.star.filter.platform_adapter_type import (
     PlatformAdapterType,
     PlatformAdapterTypeFilter,
 )
+from astrbot.core.star.register import (
+    register_after_context_compaction as after_context_compaction,
+)
 from astrbot.core.star.register import register_after_message_sent as after_message_sent
+from astrbot.core.star.register import (
+    register_before_context_compaction as before_context_compaction,
+)
 from astrbot.core.star.register import register_command as command
 from astrbot.core.star.register import register_command_group as command_group
 from astrbot.core.star.register import register_custom_filter as custom_filter
@@ -17,6 +23,9 @@ from astrbot.core.star.register import register_llm_tool as llm_tool
 from astrbot.core.star.register import register_on_agent_begin as on_agent_begin
 from astrbot.core.star.register import register_on_agent_done as on_agent_done
 from astrbot.core.star.register import register_on_astrbot_loaded as on_astrbot_loaded
+from astrbot.core.star.register import (
+    register_on_chatui_session_created as on_chatui_session_created,
+)
 from astrbot.core.star.register import (
     register_on_decorating_result as on_decorating_result,
 )
@@ -48,6 +57,9 @@ __all__ = [
     "PlatformAdapterType",
     "PlatformAdapterTypeFilter",
     "after_message_sent",
+    "before_context_compaction",
+    "after_context_compaction",
+    "on_chatui_session_created",
     "command",
     "command_group",
     "custom_filter",

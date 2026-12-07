@@ -1,7 +1,9 @@
 from .star import register_star
 from .star_handler import (
+    register_after_context_compaction,
     register_after_message_sent,
     register_agent,
+    register_before_context_compaction,
     register_command,
     register_command_group,
     register_custom_filter,
@@ -10,6 +12,7 @@ from .star_handler import (
     register_on_agent_begin,
     register_on_agent_done,
     register_on_astrbot_loaded,
+    register_on_chatui_session_created,
     register_on_decorating_result,
     register_on_llm_request,
     register_on_llm_response,
@@ -27,6 +30,9 @@ from .star_handler import (
 
 __all__ = [
     "register_after_message_sent",
+    "register_before_context_compaction",
+    "register_after_context_compaction",
+    "register_on_chatui_session_created",
     "register_agent",
     "register_command",
     "register_command_group",

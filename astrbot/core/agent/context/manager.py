@@ -122,6 +122,8 @@ class ContextManager:
         prune_tool_results: Callable[[list[Message]], Awaitable[list[Message]]]
         | None = None,
         protected_messages: list[Message] | None = None,
+        before_compaction: Callable[[dict], Awaitable[None]] | None = None,
+        after_compaction: Callable[[dict], Awaitable[None]] | None = None,
     ) -> list[Message]:
         """Process the messages.
 
@@ -144,6 +146,8 @@ class ContextManager:
             prune_tool_results: Optional runner-owned result offloading, invoked
                 only after compression or capacity pressure is established.
             protected_messages: Inputs awaiting durable delivery confirmation.
+            before_compaction: Optional notification before a compression attempt.
+            after_compaction: Optional notification after a successful attempt.
 
         Returns:
             The processed message list.
@@ -219,6 +223,11 @@ class ContextManager:
                     < self._last_compaction_tokens + spec.min_growth_tokens
                 ):
                     return result
+                reason = "capacity" if capacity_pressure else "threshold"
+                if before_compaction is not None:
+                    await before_compaction(
+                        {"reason": reason, "tokens_before": total_tokens}
+                    )
                 result = await self._run_compression(
                     spec,
                     result,
@@ -228,8 +237,15 @@ class ContextManager:
                     modalities,
                     prune_tool_results,
                     protected_messages,
-                    reason="capacity" if capacity_pressure else "threshold",
+                    reason=reason,
                 )
+                if after_compaction is not None:
+                    await after_compaction(
+                        dict(
+                            self.last_compression
+                            or {"reason": reason, "tokens_before": total_tokens}
+                        )
+                    )
                 usage_snapshot = None
 
             total_tokens = self._count_request_tokens(result, func_tool, usage_snapshot)

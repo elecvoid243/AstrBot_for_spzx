@@ -9,6 +9,12 @@ from .run_context import ContextWrapper, TContext
 
 
 class BaseAgentRunHooks(Generic[TContext]):
+    async def before_context_compaction(
+        self, run_context: ContextWrapper[TContext], info: dict
+    ) -> None: ...
+    async def after_context_compaction(
+        self, run_context: ContextWrapper[TContext], info: dict
+    ) -> None: ...
     async def on_agent_begin(self, run_context: ContextWrapper[TContext]) -> None: ...
     async def on_tool_start(
         self,

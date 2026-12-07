@@ -1380,6 +1380,13 @@ class SessionTransferService:
                     # commit time must never leave a phantom "created"
                     # session that Tasks 5/8 would render or link.
                     created.append(imported)
+                    from astrbot.core.star.star_handler import (
+                        notify_chatui_session_created,
+                    )
+
+                    await notify_chatui_session_created(
+                        imported["new_session_id"], username
+                    )
                 except Exception as exc:
                     logger.error(f"Session import failed: {exc!s}", exc_info=True)
                     # The entry may not even be a dict: reporting the failure

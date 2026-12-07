@@ -570,7 +570,12 @@ class CronJobManager:
         tool_call_timeout = misc_config.get("tool_call_timeout", 120)
         tool_call_timeout_exclude = misc_config.get(
             "tool_call_timeout_exclude",
-            ["wait_for_subagent", "orchestrate_tasks", "ask_user_choice"],
+            [
+                "wait_for_subagent",
+                "orchestrate_tasks",
+                "ask_user_choice",
+                "wait_for_chat_message",
+            ],
         )
         notice_cfg = misc_config.get("repeated_tool_call_notice", {})
         agent_max_step = coerce_int_config(

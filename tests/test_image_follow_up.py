@@ -16,7 +16,7 @@ from astrbot.core.agent.message import (
 from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.runners import tool_loop_agent_runner as module
 from astrbot.core.agent.tool import FunctionTool, ToolSet
-from astrbot.core.message.components import Image, Plain, Reply
+from astrbot.core.message.components import File, Image, Plain, Record, Reply, Video
 from astrbot.core.pipeline.process_stage import follow_up
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
@@ -185,6 +185,38 @@ async def test_file_only_follow_up_delivers_attachment_to_the_running_model(
         await follow_up.finalize_follow_up_capture(
             capture, activated=False, consumed_marked=True
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "component",
+    [
+        Record(file="audio"),
+        Video(file="video"),
+        File(name="remote", url="https://example.com/file"),
+    ],
+)
+@pytest.mark.parametrize("waiting", [False, True])
+@pytest.mark.parametrize("agent_message", [False, True])
+async def test_uncaptured_media_only_notifies_active_wait_for_human_input(
+    image_run, monkeypatch, component, waiting, agent_message
+):
+    """Uncapturable media keeps its normal turn and wakes only an active human wait."""
+    runner, _, event = image_run
+    runner._chat_message_waiters = int(waiting)
+    runner._uncaptured_user_input = False
+    runner._follow_up_event = asyncio.Event()
+    event.message_obj.message = [component]
+    if agent_message:
+        event.set_extra("_agent_message_source", object())
+    monkeypatch.setitem(
+        follow_up._ACTIVE_AGENT_RUNNERS, event.unified_msg_origin, runner
+    )
+
+    assert follow_up.try_capture_follow_up(event) is None
+    assert runner._uncaptured_user_input is (waiting and not agent_message)
+    assert runner._follow_up_event.is_set() is (waiting and not agent_message)
+    assert not runner._pending_follow_ups
 
 
 @pytest.mark.asyncio

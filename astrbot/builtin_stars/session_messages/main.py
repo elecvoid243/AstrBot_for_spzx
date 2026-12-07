@@ -6,6 +6,7 @@ from astrbot.builtin_stars.session_messages.tools import (
     ListChatSessionsTool,
     ReadChatSessionTool,
     SendChatMessageTool,
+    WaitForChatMessageTool,
 )
 
 
@@ -16,5 +17,6 @@ class Main(star.Star):
             ListChatSessionsTool(),
             ReadChatSessionTool(),
             SendChatMessageTool(),
+            WaitForChatMessageTool(),
             CreateChatSessionTool(),
         )

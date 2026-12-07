@@ -154,7 +154,12 @@ class InternalAgentSubStage(Stage):
         self.tool_call_timeout: int = misc_config.get("tool_call_timeout", 120)
         self.tool_call_timeout_exclude: list[str] = misc_config.get(
             "tool_call_timeout_exclude",
-            ["wait_for_subagent", "orchestrate_tasks", "ask_user_choice"],
+            [
+                "wait_for_subagent",
+                "orchestrate_tasks",
+                "ask_user_choice",
+                "wait_for_chat_message",
+            ],
         )
         notice_cfg: dict = misc_config.get("repeated_tool_call_notice", {})
         if isinstance(self.max_step, bool):  # workaround: #2622

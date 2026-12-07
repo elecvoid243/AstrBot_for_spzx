@@ -2145,6 +2145,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             raise ValueError("Tool must have a valid handler or override 'run' method.")
 
         effective_timeout = tool_call_timeout or run_context.tool_call_timeout
+        from astrbot.builtin_stars.session_messages.tools import WaitForChatMessageTool
         from astrbot.core.agent_teams.autonomous_tools import TeamManageTool
 
         waiting_for_members = (
@@ -2174,6 +2175,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                     if (
                         tool.name in run_context.tool_call_timeout_exclude
                         or waiting_for_members
+                        or isinstance(tool, WaitForChatMessageTool)
                     ):
                         # Excluded tools wait indefinitely: they manage their own
                         # waiting (e.g. polling a subagent or waiting for user

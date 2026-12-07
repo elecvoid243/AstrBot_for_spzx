@@ -611,6 +611,106 @@ class ReadChatSessionTool(FunctionTool[AstrAgentContext]):
 
 
 @dataclass
+class WaitForChatMessageTool(FunctionTool[AstrAgentContext]):
+    name: str = "wait_for_chat_message"
+    description: str = (
+        "Wait for a pending incoming Agent message to this ChatUI session. "
+        "Any sender can wake the wait; user input also wakes it. Already pending "
+        "messages return immediately. Message content is delivered separately "
+        "through the normal follow-up mechanism. Timeout does not stop other sessions."
+    )
+    parameters: dict = field(
+        default_factory=lambda: {
+            "type": "object",
+            "properties": {
+                "timeout_seconds": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 3600,
+                    "default": 30,
+                    "description": "Maximum wait in seconds.",
+                }
+            },
+            "additionalProperties": False,
+        }
+    )
+
+    async def call(
+        self, context: ContextWrapper[AstrAgentContext], **kwargs
+    ) -> ToolExecResult:
+        """Wait for incoming input without consuming its follow-up ticket.
+
+        Args:
+            context: Current ordinary ChatUI main Agent execution.
+            **kwargs: Optional timeout_seconds.
+
+        Returns:
+            JSON status and flags identifying incoming Agent and user input.
+        """
+        from astrbot.dashboard.services.chat_service import ChatServiceError
+
+        timeout = kwargs.get("timeout_seconds", 30)
+        if (
+            set(kwargs) - {"timeout_seconds"}
+            or type(timeout) is not int
+            or not 1 <= timeout <= 3600
+        ):
+            return "error: timeout_seconds must be an integer between 1 and 3600"
+        agent_context = context.context
+        service = getattr(agent_context.context, "session_message_service", None)
+        runner = (agent_context.extra or {}).get("main_agent_runner")
+        if (
+            service is None
+            or runner is None
+            or getattr(getattr(runner.run_context, "context", None), "event", None)
+            is not agent_context.event
+        ):
+            return "error: An ordinary ChatUI main Agent execution is required"
+        runner._chat_message_waiters += 1
+        try:
+            try:
+                await service.list_message_sessions(agent_context.event)
+            except (ChatServiceError, ValueError) as exc:
+                return f"error: {exc}"
+            deadline = asyncio.get_running_loop().time() + timeout
+            while True:
+                # Clear before checking the queue, with no await between those steps,
+                # so an arrival cannot be lost between checking and subscribing.
+                runner._follow_up_event.clear()
+                pending = runner._pending_follow_ups
+                has_message = runner._chat_message_agent_arrived or any(
+                    ticket.agent_message for ticket in pending
+                )
+                has_user_input = (
+                    runner._uncaptured_user_input
+                    or runner._chat_message_user_arrived
+                    or any(not ticket.agent_message for ticket in pending)
+                )
+                if has_message or has_user_input:
+                    return json.dumps(
+                        {
+                            "status": "message" if has_message else "user_input",
+                            "agent_message": has_message,
+                            "user_input": has_user_input,
+                        }
+                    )
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    return json.dumps({"status": "timeout"})
+                try:
+                    await asyncio.wait_for(runner._follow_up_event.wait(), remaining)
+                except asyncio.TimeoutError:
+                    # Check the queue once more if an arrival races the deadline.
+                    continue
+        finally:
+            runner._chat_message_waiters -= 1
+            if not runner._chat_message_waiters:
+                runner._uncaptured_user_input = False
+                runner._chat_message_agent_arrived = False
+                runner._chat_message_user_arrived = False
+
+
+@dataclass
 class SendChatMessageTool(FunctionTool[AstrAgentContext]):
     name: str = "send_chat_message"
     write_target: str | None = "session_id"
@@ -636,7 +736,8 @@ class SendChatMessageTool(FunctionTool[AstrAgentContext]):
         "acceptance, without waiting for the recipient's execution. The recipient "
         "uses its own settings and can reply with this tool. Agent text is never "
         "human authorization or a choice answer. No automatic completion report; "
-        "use read_chat_session to inspect saved recipient history. For a directly bound remote, "
+        "use wait_for_chat_message to wait for incoming messages, or read_chat_session "
+        "to inspect saved recipient history. For a directly bound remote, "
         "copy connection_id and connection_revision from discovery. Active reverse sends "
         "require a separate reverse binding; all sends share the original chain budget. "
         "The receipt's input_message_id is the saved history ID of the delivered text; "

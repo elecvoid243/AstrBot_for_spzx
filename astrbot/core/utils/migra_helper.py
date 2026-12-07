@@ -235,7 +235,12 @@ def _migrate_agent_runner_config(
                 "tool_call_timeout": provider_settings.get("tool_call_timeout", 120),
                 "tool_call_timeout_exclude": provider_settings.get(
                     "tool_call_timeout_exclude",
-                    ["wait_for_subagent", "orchestrate_tasks", "ask_user_choice"],
+                    [
+                        "wait_for_subagent",
+                        "orchestrate_tasks",
+                        "ask_user_choice",
+                        "wait_for_chat_message",
+                    ],
                 ),
                 "repeated_tool_call_notice": provider_settings.get(
                     "repeated_tool_call_notice", {"enable": True, "threshold": 3}

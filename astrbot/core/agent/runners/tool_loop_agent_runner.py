@@ -742,6 +742,11 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         ):
             self._manual_seen_revision = boundary[1]
         self._pending_follow_ups: list[FollowUpTicket] = []
+        self._follow_up_event = asyncio.Event()
+        self._uncaptured_user_input = False
+        self._chat_message_waiters = 0
+        self._chat_message_agent_arrived = False
+        self._chat_message_user_arrived = False
         self._pending_system_notices: list[str] = []
         """Dashboard-originated notices (e.g. user shell-session actions),
         merged into the next tool result with their own [SYSTEM NOTICE]
@@ -3059,6 +3064,13 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         )
         self._follow_up_seq += 1
         self._pending_follow_ups.append(ticket)
+        if getattr(self, "_chat_message_waiters", 0):
+            if agent_message:
+                self._chat_message_agent_arrived = True
+            else:
+                self._chat_message_user_arrived = True
+        if event := getattr(self, "_follow_up_event", None):
+            event.set()
         self._all_follow_ups.append((ticket.seq, text))
         return ticket
 

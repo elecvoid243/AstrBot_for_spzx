@@ -11,7 +11,10 @@ import pytest_asyncio
 from jsonschema import Draft202012Validator
 
 from astrbot.builtin_stars.session_messages.main import Main
-from astrbot.builtin_stars.session_messages.tools import SendChatMessageTool
+from astrbot.builtin_stars.session_messages.tools import (
+    SendChatMessageTool,
+    WaitForChatMessageTool,
+)
 from astrbot.core import astr_main_agent as ama
 from astrbot.core import sp
 from astrbot.core.agent.tool import FunctionTool
@@ -806,34 +809,26 @@ async def test_concurrent_admissions_recheck_limit_and_stop(
 
 
 @pytest.mark.asyncio
-async def test_roundtrip_uses_real_main_tools_target_settings_and_history(messaging):
+async def test_roundtrip_uses_real_main_tools_target_settings_and_history(
+    messaging, monkeypatch
+):
     """Verify bidirectional tool delivery, recipient choices and saved provenance.
 
     Args:
         messaging: Isolated production chat path and controlled model registry.
+        monkeypatch: Observes when the real waiting tool starts.
     """
     m = messaging
     a, b = m.ids
-    reply_accepted = asyncio.Event()
+    waiting = asyncio.Event()
     results = []
+    original_wait = WaitForChatMessageTool.call
 
-    class WaitForReply(FunctionTool):
-        async def call(self, context, **kwargs):
-            await reply_accepted.wait()
-            await wait_until(
-                lambda: bool(
-                    context.context.extra["main_agent_runner"]._pending_follow_ups
-                )
-            )
-            return "reply accepted"
+    async def observe_wait(tool, context, **kwargs):
+        waiting.set()
+        return await original_wait(tool, context, **kwargs)
 
-    m.context.add_llm_tools(
-        WaitForReply(
-            name="wait_for_reply",
-            description="Hold the sending run until reply admission.",
-            parameters={"type": "object", "properties": {}},
-        )
-    )
+    monkeypatch.setattr(WaitForChatMessageTool, "call", observe_wait)
 
     async def respond_a(kwargs):
         contexts = kwargs.get("contexts", [])
@@ -849,7 +844,7 @@ async def test_roundtrip_uses_real_main_tools_target_settings_and_history(messag
             )
         if len(tools) == 2:
             assert "accepted" in text
-            return tool_call("wait_for_reply", {})
+            return tool_call("wait_for_chat_message", {"timeout_seconds": 5})
         assert "reply from B" in text
         assert "server-verified source" in text
         assert "Incoming Agent messages" in text
@@ -864,11 +859,11 @@ async def test_roundtrip_uses_real_main_tools_target_settings_and_history(messag
         assert kwargs["llm_params"]["thinking_effort"] == "xhigh"
         assert "Recipient profile only" in text
         if not any(item.get("role") == "tool" for item in kwargs.get("contexts", [])):
+            await asyncio.wait_for(waiting.wait(), 5)
             return tool_call(
                 "send_chat_message", {"session_id": a, "text": "reply from B"}
             )
         assert "accepted_follow_up" in text
-        reply_accepted.set()
         return LLMResponse(role="assistant", completion_text="B complete")
 
     m.providers.update(

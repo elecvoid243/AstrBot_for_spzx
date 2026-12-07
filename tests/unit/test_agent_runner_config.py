@@ -37,6 +37,16 @@ def test_agent_runner_defaults_are_isolated_and_normalized(runner_type: str):
         assert "persona_id" not in second
 
 
+def test_chat_message_wait_is_in_default_timeout_exclusions():
+    exclusions = get_agent_runner_config_default("local")["misc"][
+        "tool_call_timeout_exclude"
+    ]
+    assert exclusions.count("wait_for_chat_message") == 1
+    assert DEFAULT_CONFIG["agent_runner"]["config"]["misc"][
+        "tool_call_timeout_exclude"
+    ] == exclusions
+
+
 @pytest.mark.parametrize("saved_mode", [None, "full", "skills_like", "tool_discovery"])
 def test_tool_schema_mode_config_defaults_and_round_trips(tmp_path, saved_mode):
     config = copy.deepcopy(DEFAULT_CONFIG)
@@ -341,6 +351,7 @@ def test_local_migration_replaces_default_root_inserted_before_version_bump():
                     "wait_for_subagent",
                     "orchestrate_tasks",
                     "ask_user_choice",
+                    "wait_for_chat_message",
                 ],
                 "repeated_tool_call_notice": {"enable": True, "threshold": 3},
                 "sanitize_context_by_modalities": True,

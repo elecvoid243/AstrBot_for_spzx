@@ -227,11 +227,21 @@ def try_capture_follow_up(event: AstrMessageEvent) -> FollowUpCapture | None:
     for component in components:
         if isinstance(component, (Record, Video)):
             # The normal turn can process media that remains after preprocessing.
+            if not event.get_extra("_agent_message_source") and getattr(
+                runner, "_chat_message_waiters", 0
+            ):
+                runner._uncaptured_user_input = True
+                runner._follow_up_event.set()
             return None
         if isinstance(component, File):
             path = component.file
             if not path:
                 # Let the normal request builder resolve remote files.
+                if not event.get_extra("_agent_message_source") and getattr(
+                    runner, "_chat_message_waiters", 0
+                ):
+                    runner._uncaptured_user_input = True
+                    runner._follow_up_event.set()
                 return None
             attachments.append(
                 f"[File Attachment: name {component.name or Path(path).name}, path {path}]"

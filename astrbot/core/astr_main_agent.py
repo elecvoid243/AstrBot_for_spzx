@@ -211,7 +211,11 @@ class MainAgentBuildConfig:
     a timeout error as a tool result will be returned.
     """
     tool_call_timeout_exclude: list[str] = field(
-        default_factory=lambda: ["wait_for_subagent", "orchestrate_tasks"]
+        default_factory=lambda: [
+            "wait_for_subagent",
+            "orchestrate_tasks",
+            "wait_for_chat_message",
+        ]
     )
     """Tool names excluded from tool_call_timeout; these tools wait indefinitely."""
     tool_schema_mode: str = "full"

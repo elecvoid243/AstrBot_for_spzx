@@ -21,23 +21,20 @@ PLANNING_NOTICE = (
 
 WRAP_UP_NOTICE = (
     f"{SYSTEM_NOTICE_PREFIX} 75% of this window's context budget is used. "
-    "Finish or safely pause the current step and update the handoff note "
-    "before any tool call likely to return a large result. If more work remains "
-    "and a fresh window will help, confirm the note was written and call new_context."
+    "Keep work scoped and update the handoff note with verified progress and next "
+    "steps. Continue with small, useful steps while they fit. Call new_context only "
+    "if the remaining budget is insufficient for the next task step and its result; "
+    "confirm the handoff note was written first."
 )
 
 HANDOFF_NOTICE = (
     f"{SYSTEM_NOTICE_PREFIX} 90% of this window's context budget is used. "
-    "You must hand off any unfinished task now. Stop starting new work. "
-    "Use notes_write to write or update a detailed handoff note. "
-    "Choose a descriptive path if you are creating it. "
-    "Include the user's goal and constraints, completed work and verification results, "
-    "decisions and reasons, unverified work, blockers, and the exact next "
-    "action and completion criteria. Include the current window ID and "
-    "references to relevant user requests, files, and tool results. "
-    "Confirm the write succeeded before calling new_context. Continue the "
-    "unfinished task in the fresh window if it frees space. If the retained "
-    "round still leaves no room, avoid repeated resets."
+    "Prepare to switch windows: use notes_write to record the user's goal and "
+    "constraints, verified progress and results, decisions and reasons, unfinished "
+    "work, blockers, exact next action and completion criteria, current window ID, "
+    "and relevant request, file, and tool-result references. Confirm the note was "
+    "written, then call new_context and continue the task in the fresh window. "
+    "If the retained context still leaves no room, avoid repeated resets."
 )
 
 EXHAUSTED_TEXT = (

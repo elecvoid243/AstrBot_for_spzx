@@ -19,6 +19,15 @@ Agent 根据当前任务，从当前可用的插件或 MCP 工具中按需查找
 **已发现工具（Discovered tool）**
 当前会话中已取得完整调用定义的额外工具。后续请求可在权限允许时复用；若上下文压缩已移除其定义，可按工具标识取回。
 
+**Skill 命名空间（Skill namespace）**
+Skill 明确指定的系列归属，不依赖其安装来源或存放位置。Skill 可以不属于任何命名空间；命名空间保留声明时的大小写，比较时不区分大小写。
+
+**Skill 完整名称（Qualified skill name）**
+用户可见的 Skill 名称：有命名空间时包含命名空间和 Skill 名称，无命名空间时只含 Skill 名称。同一命名空间内发生同名冲突时，名称还包含用于区分的目录名，必要时包含来源。
+
+**Skill 稳定标识（Stable skill ID）**
+用于在 AstrBot 中持续引用同一个 Skill 的标识，不因其命名空间或用户可见名称变化而改变。
+
 ### Agent Teams
 
 **工作流资产（Workflow asset）**

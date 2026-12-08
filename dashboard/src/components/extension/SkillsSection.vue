@@ -124,15 +124,15 @@
           <div v-else class="skills-list">
             <OutlinedActionListItem
               v-for="skill in filteredSkills"
-              :key="skill.name"
-              :title="skill.name"
+              :key="skill.skill_id || skill.name"
+              :title="skill.qualified_name || skill.name"
               class="skill-list-item"
               :class="{
                 'skill-list-item--inactive':
                   skill.active === false || isInactivePluginSkill(skill),
                 'skill-list-item--selected':
                   batchSelectionEnabled &&
-                  selectedSkillNames.includes(skill.name),
+                  selectedSkillNames.includes(skill.skill_id || skill.name),
               }"
               :clickable="!batchSelectionEnabled"
               @click="openSkillEditor(skill)"
@@ -141,7 +141,7 @@
                 <v-checkbox-btn
                   v-if="batchSelectionEnabled && !isReadOnlySourceSkill(skill)"
                   v-model="selectedSkillNames"
-                  :value="skill.name"
+                  :value="skill.skill_id || skill.name"
                   density="compact"
                   hide-details
                   :disabled="batchDeleting"
@@ -186,6 +186,9 @@
               <div class="skill-description text-body-2 text-medium-emphasis">
                 {{ skill.description || tm("skills.noDescription") }}
               </div>
+              <div v-if="skill.error" class="text-error text-caption">
+                {{ skill.error }}
+              </div>
 
               <div class="skill-path text-caption text-medium-emphasis">
                 <v-icon size="small" class="me-1">mdi-file-document</v-icon>
@@ -193,6 +196,18 @@
               </div>
 
               <template v-if="!batchSelectionEnabled" #actions>
+                <v-tooltip :text="tm('skills.namespaceEdit')" location="top">
+                  <template #activator="{ props }">
+                    <v-btn
+                      v-bind="props"
+                      icon="mdi-tag-edit-outline"
+                      variant="text"
+                      size="small"
+                      :disabled="isReadOnlySourceSkill(skill)"
+                      @click.stop="openNamespaceDialog(skill)"
+                    />
+                  </template>
+                </v-tooltip>
                 <v-tooltip :text="tm('skills.download')" location="top">
                   <template #activator="{ props }">
                     <v-btn
@@ -202,7 +217,8 @@
                       size="small"
                       class="list-action-icon-btn"
                       :disabled="
-                        itemLoading[skill.name] || isReadOnlySourceSkill(skill)
+                        itemLoading[skill.skill_id || skill.name] ||
+                        isReadOnlySourceSkill(skill)
                       "
                       @click.stop="downloadSkill(skill)"
                     />
@@ -221,7 +237,8 @@
                       size="small"
                       class="list-action-icon-btn"
                       :disabled="
-                        itemLoading[skill.name] || isReadOnlySourceSkill(skill)
+                        itemLoading[skill.skill_id || skill.name] ||
+                        isReadOnlySourceSkill(skill)
                       "
                       @click.stop="confirmDelete(skill)"
                     />
@@ -248,9 +265,11 @@
                           ? tm('skills.disable')
                           : tm('skills.enable')
                       "
-                      :loading="itemLoading[skill.name] || false"
+                      :loading="
+                        itemLoading[skill.skill_id || skill.name] || false
+                      "
                       :disabled="
-                        itemLoading[skill.name] ||
+                        itemLoading[skill.skill_id || skill.name] ||
                         isSandboxPresetSkill(skill) ||
                         isInactivePluginSkill(skill)
                       "
@@ -536,6 +555,13 @@
             <v-icon size="18">mdi-information-outline</v-icon>
             <span>{{ tm("skills.structureRequirement") }}</span>
           </div>
+          <v-text-field
+            v-model="uploadNamespace"
+            :label="tm('skills.namespaceOptional')"
+            variant="outlined"
+            density="compact"
+            clearable
+          />
 
           <div class="skills-upload-capabilities">
             <div class="skills-upload-capability">
@@ -715,6 +741,40 @@
       </v-card>
     </v-dialog>
 
+    <v-dialog
+      v-model="namespaceDialog.show"
+      max-width="480px"
+      :persistent="namespaceDialog.saving"
+    >
+      <v-card>
+        <v-card-title class="text-h3 pa-4 pb-0 pl-6">{{
+          tm("skills.namespaceEdit")
+        }}</v-card-title>
+        <v-card-text
+          ><v-text-field
+            v-model="namespaceDialog.value"
+            :label="tm('skills.namespaceOptional')"
+            variant="outlined"
+            density="compact"
+            clearable
+        /></v-card-text>
+        <v-card-actions class="justify-end">
+          <v-btn
+            variant="text"
+            :disabled="namespaceDialog.saving"
+            @click="namespaceDialog.show = false"
+            >{{ tm("skills.cancel") }}</v-btn
+          >
+          <v-btn
+            variant="tonal"
+            :loading="namespaceDialog.saving"
+            @click="saveNamespace"
+            >{{ t("core.common.save") }}</v-btn
+          >
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
+
     <v-dialog v-model="deleteDialog" max-width="400px">
       <v-card>
         <v-card-title class="text-h3 pa-4 pb-0 pl-6">{{
@@ -801,7 +861,7 @@
         >
           <div>
             <div>
-              {{ editorDialog.skillName }}
+              {{ editorDialog.skillLabel }}
             </div>
           </div>
           <v-btn
@@ -959,7 +1019,7 @@
 
 <script>
 import { computed, nextTick, onMounted, reactive, ref, watch } from "vue";
-import { LazyMonacoEditor as VueMonacoEditor } from '@/components/shared/LazyMonacoEditor';
+import { LazyMonacoEditor as VueMonacoEditor } from "@/components/shared/LazyMonacoEditor";
 import { skillApi, systemConfigApi } from "@/api/v1";
 import { useI18n, useModuleI18n } from "@/i18n/composables";
 import OutlinedActionListItem from "@/components/shared/OutlinedActionListItem.vue";
@@ -991,6 +1051,13 @@ export default {
     const sandboxCache = reactive({ ready: false, count: 0, updated_at: null });
     const uploading = ref(false);
     const uploadDialog = ref(false);
+    const uploadNamespace = ref("");
+    const namespaceDialog = reactive({
+      show: false,
+      value: "",
+      skillId: "",
+      saving: false,
+    });
     const uploadInput = ref(null);
     const uploadItems = ref([]);
     const isUploadDragging = ref(false);
@@ -1021,6 +1088,7 @@ export default {
     const editorDialog = reactive({
       show: false,
       skillName: "",
+      skillLabel: "",
       currentDir: "",
       entries: [],
       filePath: "",
@@ -1141,6 +1209,38 @@ export default {
       snackbar.show = true;
     };
 
+    const openNamespaceDialog = (skill) => {
+      namespaceDialog.skillId = skill.skill_id || skill.name;
+      namespaceDialog.value = skill.namespace || "";
+      namespaceDialog.show = true;
+    };
+
+    const saveNamespace = async () => {
+      namespaceDialog.saving = true;
+      try {
+        const res = await skillApi.setNamespace(
+          namespaceDialog.skillId,
+          namespaceDialog.value || "",
+        );
+        if (res?.data?.status !== "ok") {
+          showMessage(
+            res?.data?.message || tm("skills.namespaceSaveFailed"),
+            "error",
+          );
+          return;
+        }
+        namespaceDialog.show = false;
+        await fetchSkills();
+      } catch (error) {
+        showMessage(
+          error?.response?.data?.message || tm("skills.namespaceSaveFailed"),
+          "error",
+        );
+      } finally {
+        namespaceDialog.saving = false;
+      }
+    };
+
     const normalizeSkillsPayload = (res) => {
       const payload = res?.data?.data || [];
       if (Array.isArray(payload)) {
@@ -1196,9 +1296,13 @@ export default {
       const query = buildSearchQuery(skillSearch.value);
       if (!query) return skills.value;
       return skills.value.filter((skill) =>
-        [skill.name, skill.description, skill.path].some((field) =>
-          matchesText(field, query),
-        ),
+        [
+          skill.name,
+          skill.qualified_name,
+          skill.namespace,
+          skill.description,
+          skill.path,
+        ].some((field) => matchesText(field, query)),
       );
     });
 
@@ -1210,7 +1314,7 @@ export default {
       () =>
         visibleDeletableSkills.value.length > 0 &&
         visibleDeletableSkills.value.every((skill) =>
-          selectedSkillNames.value.includes(skill.name),
+          selectedSkillNames.value.includes(skill.skill_id || skill.name),
         ),
     );
 
@@ -1407,7 +1511,7 @@ export default {
         const deletableNames = new Set(
           skills.value
             .filter((skill) => !isReadOnlySourceSkill(skill))
-            .map((skill) => skill.name),
+            .map((skill) => skill.skill_id || skill.name),
         );
         selectedSkillNames.value = selectedSkillNames.value.filter((name) =>
           deletableNames.has(name),
@@ -1456,6 +1560,7 @@ export default {
       try {
         const res = await skillApi.uploadBatch(
           attemptedItems.map((item) => item.file),
+          uploadNamespace.value || "",
         );
 
         const payload = res?.data?.data || {};
@@ -1512,7 +1617,7 @@ export default {
         return;
       }
       selectedSkillNames.value = visibleDeletableSkills.value.map(
-        (skill) => skill.name,
+        (skill) => skill.skill_id || skill.name,
       );
     };
 
@@ -1521,8 +1626,8 @@ export default {
       batchDeleteTargets.value = [
         ...new Set(
           visibleDeletableSkills.value
-            .filter((skill) => selectedNames.has(skill.name))
-            .map((skill) => skill.name),
+            .filter((skill) => selectedNames.has(skill.skill_id || skill.name))
+            .map((skill) => skill.skill_id || skill.name),
         ),
       ];
       if (batchDeleteTargets.value.length === 0) return;
@@ -1556,7 +1661,7 @@ export default {
           const currentDeletableNames = new Set(
             skills.value
               .filter((skill) => !isReadOnlySourceSkill(skill))
-              .map((skill) => skill.name),
+              .map((skill) => skill.skill_id || skill.name),
           );
           selectedSkillNames.value = failed.filter((name) =>
             currentDeletableNames.has(name),
@@ -1600,9 +1705,12 @@ export default {
         return;
       }
       const nextActive = !skill.active;
-      itemLoading[skill.name] = true;
+      itemLoading[skill.skill_id || skill.name] = true;
       try {
-        const res = await skillApi.setEnabled(skill.name, nextActive);
+        const res = await skillApi.setEnabled(
+          skill.skill_id || skill.name,
+          nextActive,
+        );
         handleApiResponse(
           res,
           tm("skills.updateSuccess"),
@@ -1614,7 +1722,7 @@ export default {
       } catch (_err) {
         showMessage(tm("skills.updateFailed"), "error");
       } finally {
-        itemLoading[skill.name] = false;
+        itemLoading[skill.skill_id || skill.name] = false;
       }
     };
 
@@ -1635,7 +1743,9 @@ export default {
       if (!skillToDelete.value) return;
       deleting.value = true;
       try {
-        const res = await skillApi.delete(skillToDelete.value.name);
+        const res = await skillApi.delete(
+          skillToDelete.value.skill_id || skillToDelete.value.name,
+        );
         handleApiResponse(
           res,
           tm("skills.deleteSuccess"),
@@ -1661,9 +1771,9 @@ export default {
         showMessage(tm("skills.pluginReadonly"), "warning");
         return;
       }
-      itemLoading[skill.name] = true;
+      itemLoading[skill.skill_id || skill.name] = true;
       try {
-        const res = await skillApi.download(skill.name);
+        const res = await skillApi.download(skill.skill_id || skill.name);
         const blob = new Blob([res.data], { type: "application/zip" });
         const url = window.URL.createObjectURL(blob);
         const link = document.createElement("a");
@@ -1677,7 +1787,7 @@ export default {
       } catch (_err) {
         showMessage(tm("skills.downloadFailed"), "error");
       } finally {
-        itemLoading[skill.name] = false;
+        itemLoading[skill.skill_id || skill.name] = false;
       }
     };
 
@@ -1756,7 +1866,8 @@ export default {
         return;
       }
       resetEditorDialog();
-      editorDialog.skillName = skill.name;
+      editorDialog.skillName = skill.skill_id || skill.name;
+      editorDialog.skillLabel = skill.qualified_name || skill.name;
       editorDialog.show = true;
       const entries = await loadSkillDir("");
       const skillMd = entries.find((entry) => entry.path === "SKILL.md");
@@ -1869,8 +1980,7 @@ export default {
         const res = await systemConfigApi.get();
         const config = res?.data?.data?.config || {};
         const providerSettings = config?.provider_settings || {};
-        const currentRuntime =
-          providerSettings?.computer_use_runtime || "none";
+        const currentRuntime = providerSettings?.computer_use_runtime || "none";
         const booter = providerSettings?.sandbox?.booter || "";
         neoEnabled.value =
           currentRuntime === "sandbox" && booter === "shipyard_neo";
@@ -2104,7 +2214,9 @@ export default {
     // by the search can never be included in a batch delete.
     watch(visibleDeletableSkills, (visibleSkills) => {
       if (!batchSelectionEnabled.value) return;
-      const visibleNames = new Set(visibleSkills.map((skill) => skill.name));
+      const visibleNames = new Set(
+        visibleSkills.map((skill) => skill.skill_id || skill.name),
+      );
       selectedSkillNames.value = selectedSkillNames.value.filter((name) =>
         visibleNames.has(name),
       );
@@ -2133,6 +2245,10 @@ export default {
       runtime,
       sandboxCache,
       uploadDialog,
+      uploadNamespace,
+      namespaceDialog,
+      openNamespaceDialog,
+      saveNamespace,
       uploadInput,
       uploadItems,
       uploadStateCounts,

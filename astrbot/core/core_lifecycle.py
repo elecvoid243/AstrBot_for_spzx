@@ -262,6 +262,8 @@ class AstrBotCoreLifecycle:
         # 扫描、注册插件、实例化插件类
         await self.plugin_manager.reload()
 
+        await self.persona_mgr.migrate_skill_references()
+
         # 根据配置实例化各个 Provider
         self._default_chat_provider_warning_emitted = False
         await self.provider_manager.initialize()

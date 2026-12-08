@@ -39,6 +39,10 @@ import { accountSessionRevision, assertCurrentAccount } from '@/utils/accountSes
 /** One entry of GET /api/v1/skill-guide/active -> data.skills[]. */
 export interface SkillGuideSkill {
   name: string
+  skill_id?: string
+  namespace?: string
+  qualified_name?: string
+  error?: string
   description: string
   path: string
   source_type: string
@@ -123,9 +127,9 @@ const displaySkills = computed<SkillGuideDisplaySkill[]>(() => {
   if (!showAll.value) {
     return skills.value.map((skill) => ({ ...skill, mounted: true }))
   }
-  const mountedNames = new Set(skills.value.map((skill) => skill.name))
+  const mountedNames = new Set(skills.value.map((skill) => skill.skill_id || skill.name))
   return allSkills.value
-    .map((skill) => ({ ...skill, mounted: mountedNames.has(skill.name) }))
+    .map((skill) => ({ ...skill, mounted: mountedNames.has(skill.skill_id || skill.name) }))
     .sort(
       (a, b) =>
         Number(b.mounted) - Number(a.mounted) || a.name.localeCompare(b.name),
@@ -141,15 +145,15 @@ const displaySkills = computed<SkillGuideDisplaySkill[]>(() => {
 const candidateSkills = computed<SkillGuideDisplaySkill[]>(() => {
   const byName = new Map<string, SkillGuideDisplaySkill>()
   for (const skill of skills.value) {
-    byName.set(skill.name, { ...skill, mounted: true })
+    byName.set(skill.skill_id || skill.name, { ...skill, mounted: true })
   }
   for (const skill of allSkills.value) {
-    if (byName.has(skill.name)) continue
+    if (byName.has(skill.skill_id || skill.name)) continue
     const globallyEnabled =
       skill.active !== false &&
       (skill.source_type !== "plugin" || skill.plugin_active !== false)
-    if (!showAll.value && !globallyEnabled) continue
-    byName.set(skill.name, { ...skill, mounted: false })
+    if ((!showAll.value && !globallyEnabled) || skill.error) continue
+    byName.set(skill.skill_id || skill.name, { ...skill, mounted: false })
   }
   return [...byName.values()].sort(
     (a, b) =>
@@ -270,8 +274,16 @@ export function useSkillGuide() {
             source_type?: unknown
             active?: unknown
             plugin_active?: unknown
+            skill_id?: unknown
+            namespace?: unknown
+            qualified_name?: unknown
+            error?: unknown
           }) => ({
             name: String(skill?.name ?? ''),
+            skill_id: String(skill?.skill_id ?? ''),
+            namespace: String(skill?.namespace ?? ''),
+            qualified_name: String(skill?.qualified_name ?? ''),
+            error: String(skill?.error ?? ''),
             description: String(skill?.description ?? ''),
             path: String(skill?.path ?? ''),
             source_type: String(skill?.source_type ?? ''),
@@ -305,8 +317,8 @@ export function useSkillGuide() {
   async function toggleSkill(name: string): Promise<boolean> {
     const umo = sessionUmo.value
     const known =
-      skills.value.some((s) => s.name === name) ||
-      allSkills.value.some((s) => s.name === name)
+      skills.value.some((s) => (s.skill_id || s.name) === name) ||
+      allSkills.value.some((s) => (s.skill_id || s.name) === name)
     if (!umo || !known) return false
     if (queued.value.includes(name)) {
       const remaining = queued.value.filter((n) => n !== name)

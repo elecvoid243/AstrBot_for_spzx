@@ -88,7 +88,7 @@ your_plugin/
     SKILL.md
 ```
 
-这种情况下 Skill 名称会使用插件目录名。插件提供的 Skill 由插件管理，在 WebUI 的 `插件 → 技能` 页面中作为只读来源展示；可以启用或禁用，但不能从本地 Skills 页面删除或编辑。插件卸载或更新后，对应 Skill 会随插件文件变化。
+Skill 名称优先使用 `SKILL.md` frontmatter 中的 `name`；没有声明时，这种直接放置方式使用插件目录名。可选的 `namespace` 字段声明 Skill 的系列归属，不会自动取插件名。插件提供的 Skill 由插件管理，在 WebUI 的 `插件 → 技能` 页面中作为只读来源展示；可以启用或禁用，但不能从本地 Skills 页面删除或编辑。插件卸载或更新后，对应 Skill 会随插件文件变化。
 
 ### 声明支持平台（Optional）
 

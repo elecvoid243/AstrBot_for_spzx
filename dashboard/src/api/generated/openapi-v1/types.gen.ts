@@ -1801,7 +1801,7 @@ export type SkillGuideLoadRequest = {
      */
     umo: string;
     /**
-     * Name of the skill to nudge (any skill on disk).
+     * Stable skill ID, qualified name, or unambiguous legacy name.
      */
     skill_name: string;
 };
@@ -5585,12 +5585,30 @@ export type GetSkillStoreError = unknown;
 export type UploadSkillsBatchData = {
     body: {
         files: Array<((Blob | File))>;
+        /**
+         * Namespace assigned to imported skills that do not declare one.
+         */
+        namespace?: string;
     };
 };
 
 export type UploadSkillsBatchResponse = (SuccessEnvelope);
 
 export type UploadSkillsBatchError = unknown;
+
+export type UpdateSkillNamespaceData = {
+    body: {
+        skill_id: string;
+        /**
+         * New namespace, or an empty string to remove it.
+         */
+        namespace: string;
+    };
+};
+
+export type UpdateSkillNamespaceResponse = (SuccessEnvelope);
+
+export type UpdateSkillNamespaceError = unknown;
 
 export type UpdateSkillByNameData = {
     body: {

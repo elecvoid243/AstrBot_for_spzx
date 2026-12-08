@@ -6855,6 +6855,49 @@
                       "type": "string",
                       "format": "binary"
                     }
+                  },
+                  "namespace": {
+                    "type": "string",
+                    "description": "Namespace assigned to imported skills that do not declare one."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Ok"
+          }
+        },
+        "description": "**Required scope:** `skill`"
+      }
+    },
+    "/api/v1/skills/namespace": {
+      "post": {
+        "tags": [
+          "Skills"
+        ],
+        "summary": "Change the namespace of a local skill",
+        "operationId": "updateSkillNamespace",
+        "x-astrbot-scope": "skill",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "skill_id",
+                  "namespace"
+                ],
+                "properties": {
+                  "skill_id": {
+                    "type": "string"
+                  },
+                  "namespace": {
+                    "type": "string",
+                    "description": "New namespace, or an empty string to remove it."
                   }
                 }
               }
@@ -8648,6 +8691,7 @@
           "Subagents"
         ],
         "summary": "Get subagent orchestrator configuration",
+        "description": "The context mode is chosen per delegation.\n\n**Required scope:** `config`",
         "operationId": "getSubagentConfig",
         "x-astrbot-scope": "config",
         "parameters": [
@@ -8664,14 +8708,14 @@
           "200": {
             "$ref": "#/components/responses/Ok"
           }
-        },
-        "description": "**Required scope:** `config`"
+        }
       },
       "put": {
         "tags": [
           "Subagents"
         ],
         "summary": "Update subagent orchestrator configuration",
+        "description": "The former context_inherit_mode field is ignored.\n\n**Required scope:** `config`",
         "operationId": "updateSubagentConfig",
         "x-astrbot-scope": "config",
         "parameters": [
@@ -8698,8 +8742,7 @@
           "200": {
             "$ref": "#/components/responses/Ok"
           }
-        },
-        "description": "**Required scope:** `config`"
+        }
       }
     },
     "/api/v1/subagents/available-tools": {
@@ -9087,7 +9130,7 @@
           },
           "skill_name": {
             "type": "string",
-            "description": "Name of the skill to nudge (any skill on disk)."
+            "description": "Stable skill ID, qualified name, or unambiguous legacy name."
           }
         }
       },

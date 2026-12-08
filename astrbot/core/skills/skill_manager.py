@@ -98,6 +98,47 @@ def _normalize_skill_markdown_path(
     return canonical
 
 
+def _validate_local_skill_target(root: Path, target: Path) -> None:
+    """Reject paths outside the skill root or nested within another skill.
+
+    Args:
+        root: The configured local skill root.
+        target: Proposed skill directory.
+
+    Raises:
+        ValueError: The path is unsafe or would contain another skill.
+    """
+    root = root.absolute()
+    target = target.absolute()
+    if (
+        not target.is_relative_to(root)
+        or not target.resolve().is_relative_to(root.resolve())
+        or target.resolve() == root.resolve()
+    ):
+        raise ValueError("Skill destination is outside the skill root")
+    current = target
+    while current != root:
+        if current.is_symlink():
+            raise ValueError("Symbolic links are not supported for skill destinations")
+        current = current.parent
+        if current != root and (
+            (current / "SKILL.md").exists() or (current / "skill.md").exists()
+        ):
+            raise ValueError("A skill cannot be installed inside another skill")
+    if target.is_dir():
+        for descendant in target.rglob("*"):
+            if descendant.is_symlink():
+                raise ValueError(
+                    "Symbolic links are not supported inside skill directories"
+                )
+            if (
+                descendant.is_file()
+                and descendant.name in {"SKILL.md", "skill.md"}
+                and descendant.parent != target
+            ):
+                raise ValueError("A skill cannot contain another skill")
+
+
 @dataclass
 class SkillInfo:
     name: str
@@ -113,6 +154,159 @@ class SkillInfo:
     preset: bool = False
     disable_model_invocation: bool = False
     user_invocable: bool = True
+    skill_id: str = ""
+    namespace: str = ""
+    qualified_name: str = ""
+    directory_name: str = ""
+    error: str = ""
+
+
+def resolve_skill_reference(
+    skills: list[SkillInfo], reference: str
+) -> SkillInfo | None:
+    """Resolve a stable ID, complete name, or unambiguous legacy name.
+
+    Args:
+        skills: Available skills.
+        reference: Stored identifier or user-entered name.
+
+    Returns:
+        The unique matching skill, or None when missing or ambiguous.
+    """
+    ref = str(reference or "").strip()
+    for field in ("skill_id", "qualified_name"):
+        matches = [
+            s
+            for s in skills
+            if getattr(s, field, "") and getattr(s, field).casefold() == ref.casefold()
+        ]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            return None
+    matches = [s for s in skills if s.name.casefold() == ref.casefold()]
+    plain = [s for s in matches if not getattr(s, "namespace", "")]
+    if len(plain) == 1:
+        return plain[0]
+    if plain:
+        return None
+    return matches[0] if len(matches) == 1 else None
+
+
+def _skill_identity_metadata(text: str, fallback: str) -> tuple[str, str, str]:
+    """Read the optional declared name and namespace.
+
+    Args:
+        text: Skill markdown.
+        fallback: Directory name used when no name is declared.
+
+    Returns:
+        The name, namespace, and validation error.
+    """
+    data = {}
+    lines = text.splitlines()
+    if lines and lines[0].strip() == "---":
+        try:
+            end = next(i for i in range(1, len(lines)) if lines[i].strip() == "---")
+            data = yaml.safe_load("\n".join(lines[1:end])) or {}
+        except (StopIteration, yaml.YAMLError):
+            return fallback, "", "Invalid skill frontmatter"
+    if not isinstance(data, dict):
+        data = {}
+    name = data.get("name", fallback)
+    namespace = data.get("namespace", "")
+    if not isinstance(name, str) or not _SKILL_NAME_RE.fullmatch(name.strip()):
+        return fallback, "", "Invalid skill name"
+    if not isinstance(namespace, str) or (
+        namespace and not re.fullmatch(r"[A-Za-z0-9-]+", namespace)
+    ):
+        return name.strip(), str(namespace or ""), "Invalid skill namespace"
+    return name.strip(), namespace, ""
+
+
+def _registered_skill_id(
+    identities: dict, key: str, directory: Path, *, writable: bool = False
+) -> tuple[str, bool]:
+    """Bind an ID to a filesystem directory object, detecting replacements.
+
+    Args:
+        identities: Persisted registry keyed by normalized skill path.
+        key: Registry path key.
+        directory: Actual skill directory.
+        writable: Whether an identity marker may be persisted in this directory.
+
+    Returns:
+        The stable identifier and whether the registry changed.
+    """
+    stat = directory.stat(follow_symlinks=False)
+    record = identities.get(key)
+    if stat.st_ino:
+        fingerprint = [stat.st_dev, stat.st_ino]
+    else:
+        marker = ""
+        marker_file = directory / ".astrbot-skill-identity"
+        if writable:
+            try:
+                if not marker_file.exists():
+                    marker_file.write_text(uuid.uuid4().hex, encoding="ascii")
+                marker = marker_file.read_text(encoding="ascii").strip()
+                stat = directory.stat(follow_symlinks=False)
+            except OSError:
+                marker = ""
+        fingerprint = [stat.st_dev, 0, stat.st_ctime_ns, marker]
+    if isinstance(record, dict) and record.get("fingerprint") == fingerprint:
+        return record["id"], False
+    if isinstance(record, str):
+        skill_id = record
+    else:
+        skill_id = "skill_" + uuid.uuid4().hex
+    identities[key] = {"id": skill_id, "fingerprint": fingerprint}
+    return skill_id, True
+
+
+def qualify_skills(skills: list[SkillInfo]) -> list[SkillInfo]:
+    """Assign unique human-readable names to an inventory.
+
+    Args:
+        skills: Skill records to name.
+
+    Returns:
+        The same records with their qualified names populated.
+    """
+    for skill in skills:
+        base = f"{skill.namespace}:{skill.name}" if skill.namespace else skill.name
+        matches = [
+            other
+            for other in skills
+            if other.namespace.casefold() == skill.namespace.casefold()
+            and other.name.casefold() == skill.name.casefold()
+        ]
+        if len(matches) > 1:
+            duplicate_dir = (
+                sum(
+                    other.directory_name.casefold() == skill.directory_name.casefold()
+                    for other in matches
+                )
+                > 1
+            )
+            suffix = (
+                f"{skill.source_label}/{skill.directory_name}"
+                if duplicate_dir
+                else skill.directory_name
+            )
+            if (
+                duplicate_dir
+                and sum(
+                    other.directory_name.casefold() == skill.directory_name.casefold()
+                    and other.source_label.casefold() == skill.source_label.casefold()
+                    for other in matches
+                )
+                > 1
+            ):
+                suffix += f"/{skill.skill_id}"
+            base += f"({suffix})"
+        skill.qualified_name = base
+    return skills
 
 
 def _parse_frontmatter_description(
@@ -211,7 +405,7 @@ def _sanitize_prompt_description(description: str) -> str:
 
 
 def _sanitize_skill_display_name(name: str) -> str:
-    if _SKILL_NAME_RE.fullmatch(name):
+    if re.fullmatch(r"[\w.:-]+(?:\([\w./-]+\))?", name):
         return name
     return "<invalid_skill_name>"
 
@@ -240,7 +434,7 @@ def build_skills_prompt(skills: list[SkillInfo]) -> str:
     skills_lines: list[str] = []
     example_path = ""
     for skill in skills:
-        display_name = _sanitize_skill_display_name(skill.name)
+        display_name = _sanitize_skill_display_name(skill.qualified_name or skill.name)
 
         description = skill.description or "No description"
         if skill.source_type in {"sandbox_only", "workspace"}:
@@ -441,8 +635,29 @@ class SkillManager:
         except OSError:
             return []
 
+        expanded_dirs = []
+        for entry in skill_dirs:
+            if (
+                entry.is_dir()
+                and not entry.is_symlink()
+                and entry.resolve().is_relative_to(resolved_skills_root)
+            ):
+                expanded_dirs.append(entry)
+                try:
+                    expanded_dirs.extend(
+                        child
+                        for child in entry.iterdir()
+                        if child.is_dir()
+                        and not child.is_symlink()
+                        and child.resolve().is_relative_to(resolved_skills_root)
+                    )
+                except OSError:
+                    pass
+        config = self._load_config()
+        identities = config.setdefault("skill_identities", {})
+        modified = False
         skills: list[SkillInfo] = []
-        for skill_dir in skill_dirs:
+        for skill_dir in expanded_dirs:
             if not skill_dir.is_dir():
                 continue
             skill_name = skill_dir.name
@@ -468,6 +683,7 @@ class SkillManager:
             description = ""
             disable_model_invocation = False
             user_invocable = True
+            content = ""
             try:
                 with resolved_skill_md.open(encoding="utf-8") as f:
                     content = f.read(WORKSPACE_SKILL_FRONTMATTER_MAX_CHARS)
@@ -481,9 +697,19 @@ class SkillManager:
             except (OSError, UnicodeError):
                 description = ""
 
+            name, namespace, error = _skill_identity_metadata(content, skill_name)
+            key = resolved_skill_md.as_posix()
+            skill_id, changed = _registered_skill_id(
+                identities, key, resolved_skill_md.parent
+            )
+            modified |= changed
             skills.append(
                 SkillInfo(
-                    name=skill_name,
+                    name=name,
+                    namespace=namespace,
+                    directory_name=skill_name,
+                    skill_id=skill_id,
+                    error=error,
                     description=description,
                     path=resolved_skill_md.as_posix(),
                     active=True,
@@ -496,7 +722,9 @@ class SkillManager:
                 )
             )
 
-        return skills
+        if modified:
+            self._save_config(config)
+        return qualify_skills(skills)
 
     def _load_config(self) -> dict:
         if not os.path.exists(self.config_path):
@@ -547,11 +775,16 @@ class SkillManager:
             if not name or not _SKILL_NAME_RE.match(name):
                 continue
             description = str(item.get("description", "") or "")
+            skill_id = str(item.get("skill_id", "") or "")
+            directory_name = str(item.get("directory_name", "") or name)
             path = _normalize_cached_sandbox_skill_path(
-                name, str(item.get("path", "") or "")
+                skill_id or directory_name, str(item.get("path", "") or "")
             )
-            deduped[name] = {
+            deduped[skill_id or name] = {
                 "name": name,
+                "skill_id": skill_id,
+                "namespace": str(item.get("namespace", "") or ""),
+                "directory_name": directory_name,
                 "description": description,
                 "path": path,
                 "disable_model_invocation": item.get("disable_model_invocation")
@@ -582,206 +815,186 @@ class SkillManager:
         runtime: str = "local",
         show_sandbox_path: bool = True,
     ) -> list[SkillInfo]:
-        """List all skills.
+        """List installed and plugin skills using stable per-location identities.
 
-        show_sandbox_path: If True and runtime is "sandbox",
-            return the path as it would appear in the sandbox environment,
-            otherwise return the local filesystem path.
+        Args:
+            active_only: Return only enabled and valid skills.
+            runtime: Current computer runtime.
+            show_sandbox_path: Return sandbox paths when available.
+
+        Returns:
+            Available skill records, including invalid records for management.
         """
         config = self._load_config()
-        skill_configs = config.get("skills", {})
-        modified = False
-        skills_by_name: dict[str, SkillInfo] = {}
-
-        sandbox_cached_paths: dict[str, str] = {}
-        sandbox_cached_descriptions: dict[str, str] = {}
-        cache_for_paths = self._load_sandbox_skills_cache()
-        for item in cache_for_paths.get("skills", []):
-            if not isinstance(item, dict):
-                continue
-            name = str(item.get("name", "") or "").strip()
-            path = _normalize_cached_sandbox_skill_path(
-                name, str(item.get("path", "") or "")
-            )
-            if not name or not _SKILL_NAME_RE.match(name):
-                continue
-            sandbox_cached_descriptions[name] = str(item.get("description", "") or "")
-            sandbox_cached_paths[name] = path
-
+        configs = config.setdefault("skills", {})
+        identities = config.setdefault("skill_identities", {})
+        candidates = []
         try:
-            local_skill_dirs = sorted(Path(self.skills_root).iterdir())
+            entries = sorted(Path(self.skills_root).iterdir())
         except OSError as exc:
-            # An unreadable skills root must not kill the whole agent request;
-            # mirror list_workspace_skills and continue with the other sources.
-            logger.warning(
-                f"Skill root {self.skills_root} is not readable, skipping local skills: {exc}"
-            )
-            local_skill_dirs = []
-
-        for entry in local_skill_dirs:
+            logger.warning(f"Cannot list local skills: {exc}")
+            entries = []
+        for entry in entries:
             try:
-                if not entry.is_dir():
-                    continue
-                skill_name = entry.name
-                skill_md = _normalize_skill_markdown_path(entry)
-                if skill_md is None:
-                    continue
-            except OSError as exc:
-                logger.warning(f"Skip unreadable skill directory {entry}: {exc}")
-                continue
-            active = skill_configs.get(skill_name, {}).get("active", True)
-            if skill_name not in skill_configs:
-                skill_configs[skill_name] = {"active": active}
-                modified = True
-            if active_only and not active:
-                continue
-            description = ""
-            disable_model_invocation = False
-            user_invocable = True
-            try:
-                content = skill_md.read_text(encoding="utf-8")
-                description = _parse_frontmatter_description(content)
-                disable_model_invocation = _parse_frontmatter_description(
-                    content, field="disable-model-invocation"
-                )
-                user_invocable = _parse_frontmatter_description(
-                    content, field="user-invocable"
-                )
-            except Exception:
-                description = ""
-            sandbox_exists = (
-                runtime == "sandbox" and skill_name in sandbox_cached_descriptions
-            )
-            source_type = "both" if sandbox_exists else "local_only"
-            source_label = "synced" if sandbox_exists else "local"
-            if runtime == "sandbox" and show_sandbox_path:
-                path_str = sandbox_cached_paths.get(
-                    skill_name
-                ) or _default_sandbox_skill_path(skill_name)
-            else:
-                path_str = str(skill_md)
-            path_str = path_str.replace("\\", "/")
-            skills_by_name[skill_name] = SkillInfo(
-                name=skill_name,
-                description=description,
-                path=path_str,
-                active=active,
-                source_type=source_type,
-                source_label=source_label,
-                local_exists=True,
-                sandbox_exists=sandbox_exists,
-                disable_model_invocation=disable_model_invocation,
-                user_invocable=user_invocable,
-            )
-
-        for (
-            skill_name,
-            plugin_name,
-            skill_dir,
-            preset,
-        ) in self._iter_plugin_skill_dirs():
-            if skill_name in skills_by_name:
-                continue
-            try:
-                skill_md = _normalize_skill_markdown_path(
-                    skill_dir, rename_legacy=False
-                )
-            except OSError as exc:
-                logger.warning(
-                    f"Skip unreadable plugin skill directory {skill_dir}: {exc}"
-                )
-                continue
-            if skill_md is None:
-                continue
-            active = skill_configs.get(skill_name, {}).get("active", True)
-            if skill_name not in skill_configs:
-                skill_configs[skill_name] = {"active": active}
-                modified = True
-            if active_only and not active:
-                continue
-            description = ""
-            disable_model_invocation = False
-            user_invocable = True
-            try:
-                content = skill_md.read_text(encoding="utf-8")
-                description = _parse_frontmatter_description(content)
-                disable_model_invocation = _parse_frontmatter_description(
-                    content, field="disable-model-invocation"
-                )
-                user_invocable = _parse_frontmatter_description(
-                    content, field="user-invocable"
-                )
-            except Exception:
-                description = ""
-            sandbox_exists = (
-                runtime == "sandbox" and skill_name in sandbox_cached_descriptions
-            )
-            if runtime == "sandbox" and show_sandbox_path:
-                path_str = sandbox_cached_paths.get(
-                    skill_name
-                ) or _default_sandbox_skill_path(skill_name)
-            else:
-                path_str = str(skill_md)
-            skills_by_name[skill_name] = SkillInfo(
-                name=skill_name,
-                description=description,
-                path=path_str.replace("\\", "/"),
-                active=active,
-                source_type="plugin",
-                source_label=plugin_name,
-                local_exists=True,
-                sandbox_exists=sandbox_exists,
-                disable_model_invocation=disable_model_invocation,
-                user_invocable=user_invocable,
-                plugin_name=plugin_name,
-                readonly=True,
-                preset=preset,
-            )
-
-        if runtime == "sandbox":
-            cache = self._load_sandbox_skills_cache()
-            for item in cache.get("skills", []):
-                if not isinstance(item, dict):
-                    continue
-                skill_name = str(item.get("name", "")).strip()
                 if (
-                    not skill_name
-                    or skill_name in skills_by_name
-                    or not _SKILL_NAME_RE.match(skill_name)
+                    entry.is_symlink()
+                    or not entry.is_dir()
+                    or not entry.resolve().is_relative_to(
+                        Path(self.skills_root).resolve()
+                    )
                 ):
                     continue
-                active = skill_configs.get(skill_name, {}).get("active", True)
-                if skill_name not in skill_configs:
-                    skill_configs[skill_name] = {"active": active}
-                    modified = True
-                if active_only and not active:
+                direct = _normalize_skill_markdown_path(entry)
+                if direct and not direct.is_symlink():
+                    candidates.append((entry.name, "", entry, False))
+                if direct:
                     continue
-                description = sandbox_cached_descriptions.get(skill_name, "")
-                # For sandbox_only skills, show_sandbox_path is implicitly True
-                # since there is no local path to show. Always prefer the
-                # actual path from sandbox cache.
-                path_str = sandbox_cached_paths.get(
-                    skill_name
-                ) or _default_sandbox_skill_path(skill_name)
-                skills_by_name[skill_name] = SkillInfo(
-                    name=skill_name,
-                    description=description,
-                    path=path_str.replace("\\", "/"),
-                    active=active,
-                    source_type="sandbox_only",
-                    source_label="sandbox_preset",
-                    local_exists=False,
-                    sandbox_exists=True,
-                    disable_model_invocation=item.get("disable_model_invocation")
-                    is True,
-                    user_invocable=item.get("user_invocable") is not False,
+                for child in sorted(entry.iterdir()):
+                    if child.is_symlink() or not child.resolve().is_relative_to(
+                        Path(self.skills_root).resolve()
+                    ):
+                        continue
+                    if (
+                        child.is_dir()
+                        and (md := _normalize_skill_markdown_path(child))
+                        and not md.is_symlink()
+                    ):
+                        candidates.append((child.name, "", child, False))
+            except OSError as exc:
+                logger.warning(f"Cannot list skill directory {entry}: {exc}")
+        candidates.extend(self._iter_plugin_skill_dirs())
+        skills = []
+        modified = False
+        cache = self._load_sandbox_skills_cache()
+        cached = {
+            str(item.get("skill_id") or item.get("name", "")): item
+            for item in cache.get("skills", [])
+            if isinstance(item, dict)
+        }
+        for directory_name, plugin_name, skill_dir, preset in candidates:
+            skill_md = _normalize_skill_markdown_path(
+                skill_dir, rename_legacy=not bool(plugin_name)
+            )
+            if skill_md is None:
+                continue
+            try:
+                content = skill_md.read_text(encoding="utf-8")
+            except (OSError, UnicodeError):
+                content = ""
+                name, namespace, error = (
+                    directory_name,
+                    "",
+                    "Cannot read skill as UTF-8",
                 )
-
+            else:
+                name, namespace, error = _skill_identity_metadata(
+                    content, directory_name
+                )
+            key = str(skill_md.resolve()).replace("\\", "/")
+            skill_id, changed = _registered_skill_id(
+                identities, key, skill_dir, writable=not bool(plugin_name)
+            )
+            modified |= changed
+            if skill_id not in configs:
+                configs[skill_id] = dict(configs.pop(directory_name, {"active": True}))
+                modified = True
+            active = configs[skill_id].get("active", True)
+            cache_item = cached.get(skill_id)
+            if (
+                cache_item is None
+                and sum(candidate[0] == directory_name for candidate in candidates) == 1
+            ):
+                cache_item = cached.get(directory_name)
+            sandbox_exists = bool(runtime == "sandbox" and cache_item)
+            path = str(skill_md).replace("\\", "/")
+            if runtime == "sandbox" and show_sandbox_path:
+                path = _normalize_cached_sandbox_skill_path(
+                    str((cache_item or {}).get("skill_id") or directory_name),
+                    str((cache_item or {}).get("path", "")),
+                )
+            skills.append(
+                SkillInfo(
+                    name=name,
+                    namespace=namespace,
+                    skill_id=skill_id,
+                    directory_name=directory_name,
+                    error=error,
+                    description=_parse_frontmatter_description(content),
+                    path=path,
+                    active=active,
+                    source_type="plugin"
+                    if plugin_name
+                    else ("both" if sandbox_exists else "local_only"),
+                    source_label=plugin_name
+                    or ("synced" if sandbox_exists else "local"),
+                    plugin_name=plugin_name,
+                    readonly=bool(plugin_name),
+                    preset=preset,
+                    sandbox_exists=sandbox_exists,
+                    disable_model_invocation=_parse_frontmatter_description(
+                        content, field="disable-model-invocation"
+                    ),
+                    user_invocable=_parse_frontmatter_description(
+                        content, field="user-invocable"
+                    ),
+                )
+            )
+        if runtime == "sandbox":
+            for cache_key, item in cached.items():
+                directory_name = str(
+                    item.get("directory_name") or item.get("name") or ""
+                )
+                declared_id = str(item.get("skill_id") or "")
+                if any(
+                    (declared_id and s.skill_id == declared_id)
+                    or (not declared_id and s.directory_name == directory_name)
+                    for s in skills
+                ) or not _SKILL_NAME_RE.fullmatch(directory_name):
+                    continue
+                key = "sandbox:" + str(item.get("path") or directory_name)
+                if key not in identities:
+                    identities[key] = "skill_" + uuid.uuid4().hex
+                    modified = True
+                skill_id = declared_id or identities[key]
+                if skill_id not in configs:
+                    configs[skill_id] = dict(
+                        configs.pop(directory_name, {"active": True})
+                    )
+                    modified = True
+                namespace = str(item.get("namespace") or "")
+                error = (
+                    ""
+                    if not namespace or re.fullmatch(r"[A-Za-z0-9-]+", namespace)
+                    else "Invalid skill namespace"
+                )
+                skills.append(
+                    SkillInfo(
+                        name=str(item.get("name") or directory_name),
+                        namespace=namespace,
+                        error=error,
+                        directory_name=directory_name,
+                        skill_id=skill_id,
+                        description=str(item.get("description", "")),
+                        path=_normalize_cached_sandbox_skill_path(
+                            declared_id or directory_name, str(item.get("path", ""))
+                        ),
+                        active=configs[skill_id].get("active", True),
+                        source_type="sandbox_only",
+                        source_label="sandbox_preset",
+                        local_exists=False,
+                        sandbox_exists=True,
+                        disable_model_invocation=item.get("disable_model_invocation")
+                        is True,
+                        user_invocable=item.get("user_invocable") is not False,
+                    )
+                )
+        qualify_skills(skills)
         if modified:
-            config["skills"] = skill_configs
             self._save_config(config)
-
-        return [skills_by_name[name] for name in sorted(skills_by_name)]
+        return sorted(
+            (s for s in skills if not active_only or (s.active and not s.error)),
+            key=lambda s: (s.qualified_name.casefold(), s.skill_id),
+        )
 
     def is_sandbox_only_skill(self, name: str) -> bool:
         skill_dir = Path(self.skills_root) / name
@@ -800,29 +1013,144 @@ class SkillManager:
         return False
 
     def is_plugin_skill(self, name: str) -> bool:
-        return self._get_plugin_skill_dir(name) is not None
+        skill = resolve_skill_reference(self.list_skills(show_sandbox_path=False), name)
+        return bool(skill and skill.source_type == "plugin")
 
     def set_skill_active(self, name: str, active: bool) -> None:
-        if self.is_sandbox_only_skill(name):
+        skill = resolve_skill_reference(
+            self.list_skills(runtime="sandbox", show_sandbox_path=False), name
+        )
+        if skill is None:
+            raise ValueError("Skill not found or ambiguous")
+        if skill and skill.source_type == "sandbox_only":
             raise PermissionError(
                 "Sandbox preset skill cannot be enabled/disabled from local skill management."
             )
         config = self._load_config()
         config.setdefault("skills", {})
-        config["skills"][name] = {"active": bool(active)}
+        config["skills"][skill.skill_id] = {"active": bool(active)}
         self._save_config(config)
 
-    def _remove_skill_from_sandbox_cache(self, name: str) -> None:
+    def update_skill_namespace(self, skill_id: str, namespace: str) -> SkillInfo:
+        """Move an editable skill to its declared namespace and preserve its ID.
+
+        Args:
+            skill_id: Stable identifier of the skill.
+            namespace: New namespace, or empty for no namespace.
+
+        Returns:
+            Updated skill record.
+
+        Raises:
+            ValueError: The skill, namespace, or destination is invalid.
+            PermissionError: The skill is read-only.
+        """
+        if not isinstance(namespace, str) or (
+            namespace and not re.fullmatch(r"[A-Za-z0-9-]+", namespace)
+        ):
+            raise ValueError("Invalid skill namespace")
+        skills = self.list_skills(show_sandbox_path=False)
+        skill = resolve_skill_reference(skills, skill_id)
+        if skill is None:
+            raise ValueError("Skill not found or ambiguous")
+        if skill.readonly or not skill.local_exists:
+            raise PermissionError("Skill is read-only")
+        path = Path(skill.path)
+        _validate_local_skill_target(Path(self.skills_root), path.parent)
+        old_key = str(path.resolve()).replace("\\", "/")
+        content = path.read_text(encoding="utf-8")
+        lines = content.splitlines(keepends=True)
+        if lines and lines[0].strip() == "---":
+            end = next(
+                (i for i in range(1, len(lines)) if lines[i].strip() == "---"), None
+            )
+        else:
+            end = None
+        if end is None:
+            lines = [
+                "---\n",
+                f"namespace: {namespace}\n" if namespace else "",
+                "---\n",
+                *lines,
+            ]
+        else:
+            index = next(
+                (i for i in range(1, end) if re.match(r"^namespace\s*:", lines[i])),
+                None,
+            )
+            if index is not None:
+                if namespace:
+                    lines[index] = f"namespace: {namespace}\n"
+                else:
+                    lines.pop(index)
+            elif namespace:
+                lines.insert(end, f"namespace: {namespace}\n")
+        root = Path(self.skills_root)
+        parent = root
+        if namespace:
+            parent = next(
+                (
+                    p
+                    for p in root.iterdir()
+                    if p.is_dir() and p.name.casefold() == namespace.casefold()
+                ),
+                root / namespace,
+            )
+        target = parent / skill.directory_name
+        _validate_local_skill_target(root, target)
+        if target.resolve() != path.parent.resolve() and target.exists():
+            raise ValueError("Skill destination already exists")
+        parent.mkdir(parents=True, exist_ok=True)
+        if target.resolve() != path.parent.resolve():
+            shutil.move(str(path.parent), str(target))
+        new_path = target / path.name
+        try:
+            new_path.write_text("".join(lines), encoding="utf-8")
+        except Exception:
+            if new_path.parent.resolve() != path.parent.resolve():
+                shutil.move(str(new_path.parent), str(path.parent))
+            raise
+        config = self._load_config()
+        identities = config.setdefault("skill_identities", {})
+        identities.pop(old_key, None)
+        new_key = str(new_path.resolve()).replace("\\", "/")
+        identities[new_key] = skill.skill_id
+        _registered_skill_id(identities, new_key, new_path.parent, writable=True)
+        self._save_config(config)
+        return next(
+            s
+            for s in self.list_skills(show_sandbox_path=False)
+            if s.skill_id == skill.skill_id
+        )
+
+    def _remove_skill_from_sandbox_cache(
+        self, skill_id: str, name: str, *, unique: bool
+    ) -> None:
         cache = self._load_sandbox_skills_cache()
         skills = cache.get("skills", [])
         if not isinstance(skills, list):
             return
 
+        legacy_matches = sum(
+            isinstance(item, dict)
+            and not item.get("skill_id")
+            and str(item.get("name", "")).strip() == name
+            for item in skills
+        )
         filtered = [
             item
             for item in skills
             if not (
-                isinstance(item, dict) and str(item.get("name", "")).strip() == name
+                isinstance(item, dict)
+                and (
+                    item.get("skill_id") == skill_id
+                    or (
+                        unique
+                        and legacy_matches == 1
+                        and not item.get("skill_id")
+                        and str(item.get("name", "")).strip() == name
+                    )
+                )
             )
         ]
 
@@ -831,27 +1159,41 @@ class SkillManager:
             self._save_sandbox_skills_cache(cache)
 
     def delete_skill(self, name: str) -> None:
-        if self.is_sandbox_only_skill(name):
+        inventory = self.list_skills(runtime="sandbox", show_sandbox_path=False)
+        skill = resolve_skill_reference(inventory, name)
+        if skill is None:
+            raise ValueError("Skill not found or ambiguous")
+        if skill.source_type == "sandbox_only":
             raise PermissionError(
                 "Sandbox preset skill cannot be deleted from local skill management."
             )
-        if self.is_plugin_skill(name):
+        if skill.readonly:
             raise PermissionError(
                 "Plugin-provided skill cannot be deleted from local skill management."
             )
 
-        skill_dir = Path(self.skills_root) / name
+        skill_dir = Path(skill.path).parent
+        _validate_local_skill_target(Path(self.skills_root), skill_dir)
         if skill_dir.exists():
             shutil.rmtree(skill_dir)
 
         # Ensure UI consistency even when there is no active sandbox session
         # to refresh cache from runtime side.
-        self._remove_skill_from_sandbox_cache(name)
+        self._remove_skill_from_sandbox_cache(
+            skill.skill_id,
+            skill.directory_name,
+            unique=sum(
+                other.directory_name == skill.directory_name for other in inventory
+            )
+            == 1,
+        )
 
         config = self._load_config()
-        if name in config.get("skills", {}):
-            config["skills"].pop(name, None)
-            self._save_config(config)
+        config.get("skills", {}).pop(skill.skill_id, None)
+        config.get("skill_identities", {}).pop(
+            str(Path(skill.path).resolve()).replace("\\", "/"), None
+        )
+        self._save_config(config)
 
     def install_skill_from_zip(
         self,
@@ -859,159 +1201,150 @@ class SkillManager:
         *,
         overwrite: bool = True,
         skill_name_hint: str | None = None,
+        namespace: str = "",
     ) -> str:
-        zip_path_obj = Path(zip_path)
-        if not zip_path_obj.exists():
+        """Install a skill archive with optional namespace for undeclared skills.
+
+        Args:
+            zip_path: Archive to import.
+            overwrite: Whether existing directories may be replaced.
+            skill_name_hint: Optional destination directory name.
+            namespace: Namespace assigned to skills without a declaration.
+
+        Returns:
+            Comma-separated installed directory names.
+
+        Raises:
+            ValueError: The archive, namespace, or skill metadata is invalid.
+            FileExistsError: A destination exists and overwrite is disabled.
+        """
+        archive = Path(zip_path)
+        if not archive.exists():
             raise FileNotFoundError(f"Zip file not found: {zip_path}")
-        if not zipfile.is_zipfile(zip_path):
+        if not zipfile.is_zipfile(archive):
             raise ValueError("Uploaded file is not a valid zip archive.")
-
-        installed_skills = []
-
-        with zipfile.ZipFile(zip_path) as zf:
-            names = [
-                name
-                for name in (entry.replace("\\", "/") for entry in zf.namelist())
-                if name and not _is_ignored_zip_entry(name)
+        if namespace and not re.fullmatch(r"[A-Za-z0-9-]+", namespace):
+            raise ValueError("Invalid skill namespace")
+        hint = _normalize_skill_name(skill_name_hint)
+        if hint and not _SKILL_NAME_RE.fullmatch(hint):
+            raise ValueError("Invalid skill name.")
+        with (
+            zipfile.ZipFile(archive) as zf,
+            tempfile.TemporaryDirectory(dir=get_astrbot_temp_path()) as tmp,
+        ):
+            members = [
+                member
+                for member in zf.infolist()
+                if member.filename
+                and not _is_ignored_zip_entry(member.filename.replace("\\", "/"))
             ]
-            file_names = [name for name in names if name and not name.endswith("/")]
-            if not file_names:
-                raise ValueError("Zip archive is empty.")
-
-            has_root_skill_md = any(
-                len(parts := PurePosixPath(name).parts) == 1
-                and parts[0] in {"SKILL.md", "skill.md"}
-                for name in file_names
-            )
-            root_mode = has_root_skill_md
-
-            archive_skill_name = None
-            if skill_name_hint is not None:
-                archive_skill_name = _normalize_skill_name(skill_name_hint)
-                if archive_skill_name and not _SKILL_NAME_RE.fullmatch(
-                    archive_skill_name
+            case_paths: dict[str, str] = {}
+            files_seen: set[str] = set()
+            for member in members:
+                name = member.filename.replace("\\", "/")
+                if (
+                    name.startswith("/")
+                    or re.match(r"^[A-Za-z]:", name)
+                    or ".." in PurePosixPath(name).parts
                 ):
-                    raise ValueError("Invalid skill name.")
-
-            for name in names:
-                if not name:
-                    continue
-                if name.startswith("/") or re.match(r"^[A-Za-z]:", name):
-                    raise ValueError("Zip archive contains absolute paths.")
-                parts = PurePosixPath(name).parts
-                if ".." in parts:
                     raise ValueError("Zip archive contains invalid relative paths.")
-
-            if not root_mode and not overwrite:
-                top_dirs = {PurePosixPath(n).parts[0] for n in file_names if n.strip()}
-                conflict_dirs: list[str] = []
-                for src_dir_name in top_dirs:
-                    if (
-                        f"{src_dir_name}/SKILL.md" not in file_names
-                        and f"{src_dir_name}/skill.md" not in file_names
-                    ):
-                        continue
-
-                    candidate_name = _normalize_skill_name(src_dir_name)
-                    if not candidate_name or not _SKILL_NAME_RE.fullmatch(
-                        candidate_name
-                    ):
-                        continue
-
-                    if archive_skill_name and len(top_dirs) == 1:
-                        target_name = archive_skill_name
+                parts = PurePosixPath(name).parts
+                for length in range(1, len(parts) + 1):
+                    path = "/".join(parts[:length])
+                    previous = case_paths.setdefault(path.casefold(), path)
+                    if previous != path:
+                        raise ValueError("Zip archive contains case-conflicting paths.")
+                if not member.is_dir():
+                    normalized = "/".join(parts).casefold()
+                    if normalized in files_seen:
+                        raise ValueError("Zip archive contains duplicate files.")
+                    files_seen.add(normalized)
+            zf.extractall(tmp, members=members)
+            root = Path(tmp)
+            if _normalize_skill_markdown_path(root):
+                sources = [(root, hint or _normalize_skill_name(archive.stem))]
+            else:
+                dirs = [
+                    p
+                    for p in sorted(root.iterdir())
+                    if p.is_dir() and _normalize_skill_markdown_path(p)
+                ]
+                sources = [
+                    (p, hint if hint and len(dirs) == 1 else p.name) for p in dirs
+                ]
+            if not sources:
+                raise ValueError(
+                    "No valid SKILL.md found in any folder of the zip archive."
+                )
+            plans = []
+            for src, directory in sources:
+                if not directory or not _SKILL_NAME_RE.fullmatch(directory):
+                    raise ValueError("Invalid skill name.")
+                md = _normalize_skill_markdown_path(src)
+                content = md.read_text(encoding="utf-8")
+                _, declared, error = _skill_identity_metadata(content, directory)
+                if error:
+                    raise ValueError(f"{directory}: {error}")
+                lines = content.splitlines(keepends=True)
+                has_namespace = False
+                if lines and lines[0].strip() == "---":
+                    end = next(
+                        i for i in range(1, len(lines)) if lines[i].strip() == "---"
+                    )
+                    frontmatter = yaml.safe_load("".join(lines[1:end])) or {}
+                    has_namespace = (
+                        isinstance(frontmatter, dict) and "namespace" in frontmatter
+                    )
+                if namespace and not has_namespace:
+                    if lines and lines[0].strip() == "---":
+                        lines.insert(1, f"namespace: {namespace}\n")
                     else:
-                        target_name = candidate_name
-
-                    dest_dir = Path(self.skills_root) / target_name
-                    if dest_dir.exists():
-                        conflict_dirs.append(str(dest_dir))
-
-                if conflict_dirs:
-                    raise FileExistsError(
-                        "One or more skills from the archive already exist and "
-                        "overwrite=False. No skills were installed. Conflicting "
-                        f"paths: {', '.join(conflict_dirs)}"
+                        lines = ["---\n", f"namespace: {namespace}\n", "---\n", *lines]
+                    md.write_text("".join(lines), encoding="utf-8")
+                    declared = namespace
+                parent = Path(self.skills_root)
+                if declared:
+                    parent = next(
+                        (
+                            p
+                            for p in parent.iterdir()
+                            if p.is_dir() and p.name.casefold() == declared.casefold()
+                        ),
+                        parent / declared,
                     )
-
-            with tempfile.TemporaryDirectory(dir=get_astrbot_temp_path()) as tmp_dir:
-                for member in zf.infolist():
-                    member_name = member.filename.replace("\\", "/")
-                    if not member_name or _is_ignored_zip_entry(member_name):
-                        continue
-                    zf.extract(member, tmp_dir)
-
-                if root_mode:
-                    archive_hint = _normalize_skill_name(
-                        archive_skill_name or zip_path_obj.stem
-                    )
-                    if not archive_hint or not _SKILL_NAME_RE.fullmatch(archive_hint):
-                        raise ValueError("Invalid skill name.")
-                    skill_name = archive_hint
-
-                    src_dir = Path(tmp_dir)
-                    normalized_path = _normalize_skill_markdown_path(src_dir)
-                    if normalized_path is None:
+                target = parent / directory
+                _validate_local_skill_target(Path(self.skills_root), target)
+                for nested in src.rglob("*"):
+                    if nested.is_symlink() or (
+                        nested.is_file()
+                        and nested.name in {"SKILL.md", "skill.md"}
+                        and nested.parent != src
+                    ):
                         raise ValueError(
-                            "SKILL.md not found in the root of the zip archive."
+                            "A skill cannot contain another skill or symbolic links"
                         )
-
-                    dest_dir = Path(self.skills_root) / skill_name
-                    if dest_dir.exists() and overwrite:
-                        shutil.rmtree(dest_dir)
-                    elif dest_dir.exists() and not overwrite:
-                        raise FileExistsError(f"Skill {skill_name} already exists.")
-
-                    shutil.move(str(src_dir), str(dest_dir))
-                    self.set_skill_active(skill_name, True)
-                    installed_skills.append(skill_name)
-
-                else:
-                    top_dirs = {
-                        PurePosixPath(n).parts[0] for n in file_names if n.strip()
-                    }
-
-                    for archive_root_name in top_dirs:
-                        archive_root_name_normalized = _normalize_skill_name(
-                            archive_root_name
+                if target.exists() and not overwrite:
+                    raise FileExistsError(f"Skill {directory} already exists.")
+                target_key = target.absolute().as_posix().casefold().rstrip("/")
+                for _, prior_target, _ in plans:
+                    prior_key = (
+                        prior_target.absolute().as_posix().casefold().rstrip("/")
+                    )
+                    if (
+                        target_key == prior_key
+                        or target_key.startswith(prior_key + "/")
+                        or prior_key.startswith(target_key + "/")
+                    ):
+                        raise FileExistsError(
+                            f"Overlapping skill destinations: {prior_target} and {target}"
                         )
-
-                        if (
-                            f"{archive_root_name}/SKILL.md" not in file_names
-                            and f"{archive_root_name}/skill.md" not in file_names
-                        ):
-                            continue
-
-                        if archive_root_name in {".", "..", ""} or not (
-                            _SKILL_NAME_RE.fullmatch(archive_root_name_normalized)
-                        ):
-                            continue
-
-                        if archive_skill_name and len(top_dirs) == 1:
-                            skill_name = archive_skill_name
-                        else:
-                            skill_name = archive_root_name_normalized
-
-                        src_dir = Path(tmp_dir) / archive_root_name
-                        normalized_path = _normalize_skill_markdown_path(src_dir)
-                        if normalized_path is None:
-                            continue
-
-                        dest_dir = Path(self.skills_root) / skill_name
-                        if dest_dir.exists():
-                            if not overwrite:
-                                raise FileExistsError(
-                                    f"Skill {skill_name} already exists."
-                                )
-                            shutil.rmtree(dest_dir)
-
-                        shutil.move(str(src_dir), str(dest_dir))
-                        self.set_skill_active(skill_name, True)
-                        installed_skills.append(skill_name)
-
-        if not installed_skills:
-            raise ValueError(
-                "No valid SKILL.md found in any folder of the zip archive."
-            )
-
-        return ", ".join(installed_skills)
+                plans.append((src, target, directory))
+            installed = []
+            for src, target, directory in plans:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if target.exists():
+                    shutil.rmtree(target)
+                shutil.move(str(src), str(target))
+                installed.append(directory)
+            self.list_skills()
+            return ", ".join(installed)

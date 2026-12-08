@@ -24,6 +24,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/api/v1", () => ({
   skillGuideApi: {
     active: vi.fn(),
+    inventory: vi.fn(),
     load: vi.fn(),
     clear: vi.fn(),
   },
@@ -45,14 +46,14 @@ vi.mock("@/i18n/composables", () => ({
   useModuleI18n: () => ({ tm: tmMock, getRaw: vi.fn() }),
 }));
 
-import { skillGuideApi, skillApi } from "@/api/v1";
+import { skillGuideApi } from "@/api/v1";
 import { useSkillGuide } from "@/composables/useSkillGuide";
 import SkillGuideMenuItem from "./SkillGuideMenuItem.vue";
 
 const activeMock = skillGuideApi.active as ReturnType<typeof vi.fn>;
 const loadMock = skillGuideApi.load as ReturnType<typeof vi.fn>;
 const clearMock = skillGuideApi.clear as ReturnType<typeof vi.fn>;
-const listMock = skillApi.list as ReturnType<typeof vi.fn>;
+const listMock = skillGuideApi.inventory as ReturnType<typeof vi.fn>;
 
 const UMO = "webchat:FriendMessage:webchat!alice!sess-1";
 
@@ -447,7 +448,7 @@ describe("SkillGuideMenuItem — show-all mode", () => {
       dataTests.indexOf("skill-guide-item-grilling"),
     ).toBeGreaterThan(dataTests.indexOf("skill-guide-item-brainstorming"));
     // Preference is persisted.
-    expect(localStorage.getItem("chat.skillGuide.showAll")).toBe("1");
+    expect(localStorage.getItem(`chat.skillGuide.showAll:${localStorage.getItem("resource_owner") || "anonymous"}`)).toBe("1");
   });
 
   it("queues an unmounted (gray) skill via POST /skill-guide/load", async () => {

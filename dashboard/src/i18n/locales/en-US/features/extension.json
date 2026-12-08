@@ -325,7 +325,10 @@
   "skills": {
     "store": "Skill store",
     "openStore": "Open Skill Store",
-    "searchPlaceholder": "Search skills...",
+    "searchPlaceholder": "Search skills or namespaces...",
+    "namespaceEdit": "Edit namespace",
+    "namespaceOptional": "Namespace (optional)",
+    "namespaceSaveFailed": "Failed to save namespace",
     "noSearchResult": "No matching skills found",
     "modeLocal": "Local Skills",
     "modeNeo": "Neo Skills",

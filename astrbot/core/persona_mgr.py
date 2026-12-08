@@ -1,3 +1,5 @@
+import re
+
 from astrbot import logger
 from astrbot.api import sp
 from astrbot.core.astrbot_config_mgr import AstrBotConfigManager
@@ -270,6 +272,38 @@ class PersonaManager:
     async def get_all_personas(self) -> list[Persona]:
         """获取所有 personas"""
         return await self.db.get_personas()
+
+    async def migrate_skill_references(self) -> None:
+        """Persist unambiguous legacy skill selections after plugins are loaded."""
+        from astrbot.core.skills.skill_manager import (
+            SkillManager,
+            resolve_skill_reference,
+        )
+
+        skills = SkillManager().list_skills(
+            active_only=False, runtime="sandbox", show_sandbox_path=False
+        )
+        for persona in list(self.personas):
+            if not persona.skills:
+                continue
+            migrated = []
+            for reference in persona.skills:
+                if reference.startswith("unresolved:") or re.fullmatch(
+                    r"skill_[0-9a-f]{32}", reference
+                ):
+                    migrated.append(reference)
+                    continue
+                candidates = [s for s in skills if s.directory_name == reference]
+                skill = (
+                    candidates[0]
+                    if len(candidates) == 1
+                    else resolve_skill_reference(skills, reference)
+                    if not candidates
+                    else None
+                )
+                migrated.append(skill.skill_id if skill else f"unresolved:{reference}")
+            if migrated != persona.skills:
+                await self.update_persona(persona.persona_id, skills=migrated)
 
     async def get_personas_by_folder(
         self, folder_id: str | None = None

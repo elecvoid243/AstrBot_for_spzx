@@ -19,7 +19,7 @@ from astrbot.core.computer.computer_client import (
 )
 from astrbot.core.config.update_config import UpdateConfig
 from astrbot.core.skills.neo_skill_sync import NeoSkillSyncManager
-from astrbot.core.skills.skill_manager import SkillManager
+from astrbot.core.skills.skill_manager import SkillManager, resolve_skill_reference
 from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
 
 _SKILL_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -134,23 +134,22 @@ class SkillsService:
         skill_name = str(name or "").strip()
         if not skill_name:
             raise ValueError("Missing skill name")
-        if not _SKILL_NAME_RE.match(skill_name):
-            raise ValueError("Invalid skill name")
-
         skill_mgr = SkillManager()
-        if skill_mgr.is_sandbox_only_skill(skill_name):
+        skill = resolve_skill_reference(
+            skill_mgr.list_skills(show_sandbox_path=False), skill_name
+        )
+        if skill is None:
+            raise FileNotFoundError("Skill not found or name is ambiguous")
+        if skill.source_type == "sandbox_only":
             raise PermissionError(
                 "Sandbox preset skill cannot be opened from local skill files."
             )
 
-        plugin_skill_dir = skill_mgr._get_plugin_skill_dir(skill_name)
-        if plugin_skill_dir is not None:
-            return plugin_skill_dir.resolve(strict=True)
-
-        skills_root = Path(skill_mgr.skills_root).resolve(strict=True)
-        skill_dir = (skills_root / skill_name).resolve(strict=True)
-        if not skill_dir.is_relative_to(skills_root):
-            raise PermissionError("Invalid skill path")
+        skill_dir = Path(skill.path).parent.resolve(strict=True)
+        if not skill.readonly:
+            skills_root = Path(skill_mgr.skills_root).resolve(strict=True)
+            if not skill_dir.is_relative_to(skills_root):
+                raise PermissionError("Invalid skill path")
         if not skill_dir.is_dir() or not (skill_dir / "SKILL.md").exists():
             raise FileNotFoundError("Local skill not found")
         return skill_dir
@@ -349,7 +348,9 @@ class SkillsService:
                 except Exception:
                     logger.warning(f"Failed to remove temp skill file: {temp_path}")
 
-    async def batch_upload_skills(self, file_list: list[Any]) -> SkillsOperationResult:
+    async def batch_upload_skills(
+        self, file_list: list[Any], namespace: str = ""
+    ) -> SkillsOperationResult:
         self._ensure_mutation_allowed()
 
         if not file_list:
@@ -384,8 +385,11 @@ class SkillsService:
                         temp_path,
                         overwrite=False,
                         skill_name_hint=Path(filename).stem,
+                        namespace=namespace,
                     )
                 except TypeError:
+                    if namespace:
+                        raise
                     try:
                         skill_name = skill_mgr.install_skill_from_zip(
                             temp_path,
@@ -466,27 +470,31 @@ class SkillsService:
         skill_name = str(name or "").strip()
         if not skill_name:
             raise SkillsServiceError("Missing skill name")
-        if not _SKILL_NAME_RE.match(skill_name):
-            raise SkillsServiceError("Invalid skill name")
-
         skill_mgr = SkillManager()
-        if skill_mgr.is_sandbox_only_skill(skill_name):
+        skill = resolve_skill_reference(
+            skill_mgr.list_skills(show_sandbox_path=False), skill_name
+        )
+        if skill is None:
+            raise SkillsServiceError(
+                "Skill not found or name is ambiguous", status_code=404
+            )
+        if skill.source_type == "sandbox_only":
             raise SkillsServiceError(
                 "Sandbox preset skill cannot be downloaded from local skill files."
             )
-        if skill_mgr.is_plugin_skill(skill_name):
+        if skill.readonly:
             raise SkillsServiceError(
                 "Plugin-provided skill cannot be downloaded from local skill files."
             )
 
-        skill_dir = Path(skill_mgr.skills_root) / skill_name
+        skill_dir = self.resolve_local_skill_dir(skill_name)
         skill_md = skill_dir / "SKILL.md"
         if not skill_dir.is_dir() or not skill_md.exists():
             raise SkillsServiceError("Local skill not found", status_code=404)
 
         export_dir = Path(get_astrbot_temp_path()) / "skill_exports"
         export_dir.mkdir(parents=True, exist_ok=True)
-        zip_base = export_dir / skill_name
+        zip_base = export_dir / skill.directory_name
         # with_suffix(".zip") replaces only the last suffix (e.g. ".0" in
         # "skill-writing-1.0.0"), producing "skill-writing-1.0.zip" —
         # which mismatches shutil.make_archive's "skill-writing-1.0.0.zip".
@@ -498,10 +506,10 @@ class SkillsService:
         shutil.make_archive(
             str(zip_base),
             "zip",
-            root_dir=str(skill_mgr.skills_root),
-            base_dir=skill_name,
+            root_dir=str(skill_dir.parent),
+            base_dir=skill_dir.name,
         )
-        return SkillArchive(path=zip_path, filename=f"{skill_name}.zip")
+        return SkillArchive(path=zip_path, filename=f"{skill.directory_name}.zip")
 
     def prepare_skill_archive_from_dashboard_query(
         self, name: str | None
@@ -510,7 +518,10 @@ class SkillsService:
 
     def list_skill_files(self, name: str, relative_path: str | None = "") -> dict:
         skill_name = str(name or "").strip()
-        readonly = SkillManager().is_plugin_skill(skill_name)
+        skill = resolve_skill_reference(
+            SkillManager().list_skills(show_sandbox_path=False), skill_name
+        )
+        readonly = bool(skill and skill.readonly)
         skill_dir = self.resolve_local_skill_dir(skill_name)
         target_dir = self.resolve_skill_relative_path(
             skill_dir,
@@ -578,7 +589,14 @@ class SkillsService:
             "path": self.skill_relative_path(skill_dir, target_file),
             "content": content,
             "size": size,
-            "editable": not SkillManager().is_plugin_skill(skill_name),
+            "editable": not bool(
+                (
+                    skill := resolve_skill_reference(
+                        SkillManager().list_skills(show_sandbox_path=False), skill_name
+                    )
+                )
+                and skill.readonly
+            ),
         }
 
     def get_skill_file_from_dashboard_query(
@@ -603,7 +621,10 @@ class SkillsService:
             raise SkillsServiceError("File content is too large")
 
         skill_dir = self.resolve_local_skill_dir(skill_name)
-        if SkillManager().is_plugin_skill(skill_name):
+        skill = resolve_skill_reference(
+            SkillManager().list_skills(show_sandbox_path=False), skill_name
+        )
+        if skill and skill.readonly:
             raise SkillsServiceError("Plugin-provided skill is read-only.")
         target_file = self.resolve_skill_relative_path(
             skill_dir,
@@ -635,6 +656,20 @@ class SkillsService:
             raise SkillsServiceError("Missing skill name")
         SkillManager().set_skill_active(name, bool(active))
         return {"name": name, "active": bool(active)}
+
+    async def update_skill_namespace(self, data: object) -> dict:
+        self._ensure_mutation_allowed()
+        payload = self._payload(data)
+        skill_id = str(payload.get("skill_id") or "").strip()
+        namespace = payload.get("namespace")
+        if not skill_id or not isinstance(namespace, str):
+            raise SkillsServiceError("skill_id and namespace are required")
+        skill = SkillManager().update_skill_namespace(skill_id, namespace)
+        try:
+            await sync_skills_to_active_sandboxes()
+        except Exception:
+            logger.warning("Failed to sync edited skills to active sandboxes.")
+        return dict(skill.__dict__)
 
     async def delete_skill(self, data: object) -> dict:
         self._ensure_mutation_allowed()

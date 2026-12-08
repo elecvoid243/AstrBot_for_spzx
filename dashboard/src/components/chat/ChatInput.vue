@@ -471,12 +471,12 @@
             :key="name"
             class="skill-guide-chip"
           >
-            <span class="skill-guide-chip__name" :title="name">{{ name }}</span>
+            <span class="skill-guide-chip__name" :title="skillQueueLabel(name)">{{ skillQueueLabel(name) }}</span>
             <button
               type="button"
               class="skill-guide-chip__remove"
-              :aria-label="tm('input.skillGuide.removeTitle', { name })"
-              :title="tm('input.skillGuide.removeTitle', { name })"
+              :aria-label="tm('input.skillGuide.removeTitle', { name: skillQueueLabel(name) })"
+              :title="tm('input.skillGuide.removeTitle', { name: skillQueueLabel(name) })"
               @click="skillGuide.toggleSkill(name)"
             >
               <v-icon icon="mdi-close" size="12"></v-icon>
@@ -1496,30 +1496,28 @@ const sessionIsGroup = computed(() => Boolean(props.currentSession?.is_group));
 // marks and the badges can never diverge.
 const skillGuide = useSkillGuide();
 
+function skillQueueLabel(id: string): string {
+  const skill = skillGuide.candidateSkills.value.find((item) => (item.skill_id || item.name) === id);
+  return skill?.qualified_name || skill?.name || id;
+}
+
 /**
  * 2026-09-08 (elecvoid243): skill pseudo-commands for the "/" palette.
  * Sources: session-effective skills + globally enabled skills (see
- * useSkillGuide.candidateSkills). A skill whose name collides with a real
- * command is dropped — the command wins.
+ * useSkillGuide.candidateSkills). Ordinary commands and skills can share a name.
  */
 const skillCommands = computed<SuggestionCommand[]>(() => {
   const prefix = wakePrefixes.value[0] || "/";
-  const commandNames = new Set(
-    enabledCommands.value.map((cmd) =>
-      normalizeCommandSearchText(cmd.effective_command),
-    ),
-  );
   return skillGuide.candidateSkills.value
-    .filter((skill) => !commandNames.has(skill.name.toLowerCase()))
     .map((skill) => ({
-      handler_full_name: `skill:${skill.name}`,
-      effective_command: `${prefix}${skill.name}`,
+      handler_full_name: `skill:${skill.skill_id || skill.name}`,
+      effective_command: `${prefix}${skill.qualified_name || skill.name}`,
       description: skill.description || "",
       plugin_display_name: null,
       enabled: true,
       reserved: false,
       kind: "skill" as const,
-      queued: skillGuide.queued.value.includes(skill.name),
+      queued: skillGuide.queued.value.includes(skill.skill_id || skill.name),
     }));
 });
 
@@ -1791,10 +1789,17 @@ function matchExactSkillToken(text: string): string | null {
   const match = /^([^\s]+)\s/.exec(stripped);
   if (!match) return null;
   const token = match[1].toLowerCase();
+  if (enabledCommands.value.some((cmd) => normalizeCommandSearchText(cmd.effective_command) === token)) return null;
   const skill = skillCommands.value.find(
     (cmd) => stripWakePrefix(cmd.effective_command).toLowerCase() === token,
   );
-  return skill ? skill.effective_command : null;
+  if (skill) return skill.effective_command;
+  const candidates = skillGuide.candidateSkills.value.filter(
+    (item) => item.name.toLowerCase() === token,
+  );
+  return candidates.length === 1
+    ? `${wakePrefixes.value[0] || "/"}${candidates[0].qualified_name || candidates[0].name}`
+    : null;
 }
 
 /**
@@ -1822,7 +1827,10 @@ async function applySkillCommand(displayCommand: string): Promise<void> {
   if (!name || skillAutoQueueBusy.value) return;
   skillAutoQueueBusy.value = true;
   try {
-    const ok = await skillGuide.queueSkill(name);
+    const candidate = skillGuide.candidateSkills.value.find(
+      (skill) => (skill.qualified_name || skill.name).toLowerCase() === name.toLowerCase(),
+    );
+    const ok = await skillGuide.queueSkill(candidate?.skill_id || name);
     if (ok) {
       consumeSkillToken();
     } else {

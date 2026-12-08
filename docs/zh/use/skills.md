@@ -17,10 +17,28 @@ AstrBot 在 v4.13.0 之后引入了对 Anthropic Skills 的支持，使得用户
 你可以上传 Skills，上传格式要求如下：
 
 1. 是一个 .zip 压缩包
-2. 解压后可以是一个或多个 Skill 文件夹，Skill 文件夹的名字即为这个 Skill 在 AstrBot 中的标识，请用英文、数字、点、下划线或短横线命名。
+2. 解压后可以是一个或多个 Skill 文件夹。Skill 名称优先取自 `SKILL.md` 的 `name` 字段，未声明时使用文件夹名。
 3. Skill 文件夹内必须包含一个名为 `SKILL.md` 的文件，且文件名大小写需要完全一致。该文件内容最好符合 Anthropic Skills 规范。你可以参考 [Anthropic 技能](https://code.claude.com/docs/zh-CN/skills)
 
-Skill 的 frontmatter 支持两个可选布尔字段：
+Skill 的 frontmatter 可以声明 `name` 和可选的 `namespace`，例如：
+
+```yaml
+---
+name: brainstorming
+namespace: SuperPowers
+description: Explore ideas before implementation.
+---
+```
+
+该 Skill 显示为 `SuperPowers:brainstorming`。命名空间代表 Skill 的系列，而非自动取自插件或安装来源。它只能包含英文字母、数字和连字符；显示保留大小写，比较与搜索不区分大小写。未声明时为无命名空间 Skill。批量上传可为没有声明命名空间的 Skill 指定共同的命名空间；已有声明保持不变。
+
+聊天输入框的斜杠菜单、人格 Skill 选择和技能管理都支持按命名空间、名称或完整名称搜索。搜索 `/brainstorming` 会列出各命名空间的匹配项；裸名称有歧义时应选择具体项。与普通斜杠命令同名时，列表展示两者，直接执行裸命令仍优先普通命令。
+
+![Skill 管理界面中的命名空间示例](./images/skill-namespaces.png)
+
+两个 Skill 的完整名称冲突时，界面通过名称后的目录名区分；目录名仍相同时再显示来源。人格等配置使用稳定标识，因此通过 AstrBot 修改命名空间不会改变已有选择。可唯一识别的旧选择会迁移；不明确的选择需要用户确认。无效的命名空间会显示错误，修正前不加载该 Skill。
+
+Skill 的 frontmatter 还支持两个可选布尔字段：
 
 - `disable-model-invocation: true`：不将 Skill 自动加入模型上下文列表；它仍可出现在 ChatUI 的 `/` Skill 菜单中，供用户手动选择。
 - `user-invocable: false`：不在 ChatUI 的 `/` Skill 菜单中显示该 Skill，但模型仍可自动发现它。
@@ -42,7 +60,7 @@ Skill 的 frontmatter 支持两个可选布尔字段：
 
 AstrBot 会从多个位置发现 Skills：
 
-- **本地 Skills**：通过 WebUI 上传或放置在 `data/skills/<skill_name>/SKILL.md`，会显示在 WebUI 的 Skills 管理页面中。
+- **本地 Skills**：通过 WebUI 上传或放置在 `data/skills/<skill_name>/SKILL.md`；带命名空间的 Skill 可存放在 `data/skills/<namespace>/<skill_dir>/SKILL.md`。它们会显示在 WebUI 的 Skills 管理页面中。
 - **插件内置 Skills**：插件可以在自己的 `skills/` 目录中提供 Skills。它们会显示在 WebUI 中，但由插件管理，因此不能在本地 Skills 页面删除或编辑。
 - **Sandbox 预置 Skills**：使用 sandbox 运行环境时，AstrBot 会读取沙盒中已发现的 Skills，并在请求时提供给 Agent。
 - **工作区 Skills**：当前会话 workspace 下的 `skills/<skill_name>/SKILL.md`。目前仅在 local 运行环境下注入，路径通常是 `data/workspaces/{normalized_umo}/skills/<skill_name>/SKILL.md`。
@@ -51,14 +69,7 @@ AstrBot 会从多个位置发现 Skills：
 
 如果人格配置为“选择指定 Skills”，该列表只用于筛选本地、插件内置和 sandbox Skills；工作区 Skills 仍会作为当前请求的一部分被检测并注入。只有人格明确配置为“不使用任何 Skills”时，才会同时禁用工作区 Skills。
 
-当不同来源出现同名 Skill 时，请求中的优先级如下：
-
-1. 如果当前人格明确配置为“不使用任何 Skills”，则不会注入任何 Skills，包括工作区 Skills。
-2. 如果当前人格配置了指定 Skills 列表，该列表不会过滤工作区 Skills。
-3. 当前会话的工作区 Skill 优先级最高。同名时，它会覆盖本地、插件或 sandbox 中的同名 Skill，仅对当前请求生效。
-4. 本地 Skills 优先于插件内置 Skills 和 sandbox-only Skills。
-5. 插件内置 Skills 优先于 sandbox-only Skills。
-6. sandbox-only Skills 只会在没有同名本地、插件或工作区 Skill 时作为可用 Skill 注入。
+不同来源或不同命名空间中的同名 Skill 可以区分；来源不自动成为命名空间。用户通过 AstrBot 修改或移动 Skill 时，持久化选择仍指向原 Skill；外部复制或移动时，新位置被视为新发现的 Skill，原引用无法找到目标时会提示失效。
 
 如果本地 Skill 已同步到 sandbox，AstrBot 会把它视为同一个 Skill；在 sandbox 运行环境下，请求中会优先使用 sandbox 内可读取的路径。工作区 Skills 暂不会自动同步到 sandbox。
 

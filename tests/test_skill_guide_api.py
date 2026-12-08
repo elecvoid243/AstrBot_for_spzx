@@ -8,7 +8,7 @@ and the service layer is stubbed with a fake star context.
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import FastAPI
@@ -105,6 +105,24 @@ def test_active_returns_persona_and_skills(client) -> None:
     assert data["persona"]["name"] == "Default"
     assert [s["name"] for s in data["skills"]] == ["alpha", "beta"]
     assert data["skills"][0]["path"].endswith("SKILL.md")
+
+
+def test_namespace_endpoint_forwards_stable_id(client) -> None:
+    service = client.app.state.services.skills
+    service.update_skill_namespace = AsyncMock(return_value={"skill_id": "skill_1", "namespace": "SuperPowers"})
+    response = client.post("/skills/namespace", json={"skill_id": "skill_1", "namespace": "SuperPowers"})
+    assert response.json()["status"] == "ok"
+    service.update_skill_namespace.assert_awaited_once_with({"skill_id": "skill_1", "namespace": "SuperPowers"})
+
+
+def test_batch_upload_forwards_namespace(client) -> None:
+    from astrbot.dashboard.services.skills_service import SkillsOperationResult
+
+    service = client.app.state.services.skills
+    service.batch_upload_skills = AsyncMock(return_value=SkillsOperationResult(data={}))
+    response = client.post("/skills/batch", data={"namespace": "SuperPowers"}, files={"files": ("skill.zip", b"zip", "application/zip")})
+    assert response.json()["status"] == "ok"
+    assert service.batch_upload_skills.await_args.kwargs["namespace"] == "SuperPowers"
 
 
 def test_load_queues_a_known_skill(client) -> None:

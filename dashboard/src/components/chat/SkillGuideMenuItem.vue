@@ -175,11 +175,13 @@
         <button
           v-for="skill in filteredSkills"
           v-show="!listLoading && !listFailed"
-          :key="skill.name"
+          :key="skill.skill_id || skill.name"
           type="button"
           class="skill-guide-menu-card__item"
           :class="{
-            'skill-guide-menu-card__item--queued': isQueued(skill.name),
+            'skill-guide-menu-card__item--queued': isQueued(
+              skill.skill_id || skill.name,
+            ),
             'skill-guide-menu-card__item--unmounted': !skill.mounted,
           }"
           :data-test="`skill-guide-item-${skill.name}`"
@@ -188,7 +190,7 @@
         >
           <v-icon
             :icon="
-              isQueued(skill.name)
+              isQueued(skill.skill_id || skill.name)
                 ? 'mdi-check-circle'
                 : 'mdi-lightbulb-on-outline'
             "
@@ -198,10 +200,10 @@
           <span class="skill-guide-menu-card__item-body">
             <span class="skill-guide-menu-card__item-name-row">
               <span class="skill-guide-menu-card__item-name">{{
-                skill.name
+                skill.qualified_name || skill.name
               }}</span>
               <span
-                v-if="isQueued(skill.name)"
+                v-if="isQueued(skill.skill_id || skill.name)"
                 class="skill-guide-menu-card__item-queued"
                 >{{ tm("input.skillGuide.queued") }}</span
               >
@@ -305,6 +307,8 @@ const filteredSkills = computed(() => {
   return displaySkills.value.filter(
     (skill) =>
       skill.name.toLowerCase().includes(q) ||
+      (skill.qualified_name || "").toLowerCase().includes(q) ||
+      (skill.namespace || "").toLowerCase().includes(q) ||
       skill.description.toLowerCase().includes(q),
   );
 });
@@ -314,7 +318,7 @@ function isQueued(name: string): boolean {
 }
 
 async function handleToggle(skill: SkillGuideSkill): Promise<void> {
-  await guide.toggleSkill(skill.name);
+  await guide.toggleSkill(skill.skill_id || skill.name);
 }
 
 async function handleClearAll(): Promise<void> {

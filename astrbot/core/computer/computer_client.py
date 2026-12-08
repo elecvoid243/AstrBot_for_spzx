@@ -104,7 +104,7 @@ def _list_local_skill_dirs(skills_root: Path) -> list[Path]:
     return skills
 
 
-def _collect_sync_skill_dirs() -> list[tuple[str, Path]]:
+def _collect_sync_skill_dirs() -> list[tuple[str, Path, dict[str, str]]]:
     """Collect local and plugin-provided skills that should be synced."""
     from astrbot.core.star.star import star_registry
 
@@ -120,13 +120,13 @@ def _collect_sync_skill_dirs() -> list[tuple[str, Path]]:
         for plugin in star_registry
         if plugin.activated and plugin.root_dir_name
     }
-    sync_dirs: list[tuple[str, Path]] = []
+    sync_dirs: list[tuple[str, Path, dict[str, str]]] = []
     for skill in skill_manager.list_skills(
         active_only=False,
         runtime="local",
         show_sandbox_path=False,
     ):
-        if skill.source_type == "sandbox_only":
+        if skill.source_type == "sandbox_only" or skill.error:
             continue
         if (
             skill.source_type == "plugin"
@@ -136,7 +136,18 @@ def _collect_sync_skill_dirs() -> list[tuple[str, Path]]:
         skill_md = Path(skill.path)
         if not skill_md.is_file():
             continue
-        sync_dirs.append((skill.name, skill_md.parent))
+        sync_dirs.append(
+            (
+                skill.skill_id,
+                skill_md.parent,
+                {
+                    "skill_id": skill.skill_id,
+                    "name": skill.name,
+                    "namespace": skill.namespace,
+                    "directory_name": skill.directory_name,
+                },
+            )
+        )
     return sync_dirs
 
 
@@ -309,14 +320,10 @@ from pathlib import Path
 root = Path({SANDBOX_SKILLS_ROOT!r})
 managed_file = root / {_MANAGED_SKILLS_FILE!r}
 
-# Resolve absolute path at runtime so prompts always have a reliable path
-root_abs = str(root.resolve())
-
-
 # NOTE: This parser mirrors skill_manager._parse_frontmatter_description.
 # Keep the two implementations in sync when changing parsing logic.
 def parse_description(text: str, field: str = "description") -> str | bool:
-    default = {{"description": "", "disable-model-invocation": False, "user-invocable": True}}[field]
+    default = {{"description": "", "name": "", "namespace": "", "disable-model-invocation": False, "user-invocable": True}}[field]
     if not text.startswith("---"):
         return default
     lines = text.splitlines()
@@ -334,6 +341,13 @@ def parse_description(text: str, field: str = "description") -> str | bool:
     try:
         import yaml
     except ImportError:
+        # Names and namespaces are restricted identifiers, so their simple
+        # scalar form can still be read when a sandbox has no YAML package.
+        if field in ("name", "namespace"):
+            for line in lines[1:end_idx]:
+                key, separator, value = line.partition(":")
+                if separator and key.strip() == field:
+                    return value.split(" #", 1)[0].strip().strip("'\\\"")
         return default
 
     try:
@@ -343,14 +357,14 @@ def parse_description(text: str, field: str = "description") -> str | bool:
     if not isinstance(payload, dict):
         return default
 
-    if field != "description":
+    if field in ("disable-model-invocation", "user-invocable"):
         value = payload.get(field)
         return value if isinstance(value, bool) else default
 
-    description = payload.get("description", "")
-    if not isinstance(description, str):
+    value = payload.get(field, "")
+    if not isinstance(value, str):
         return default
-    return description.strip()
+    return value.strip()
 
 
 def load_managed_skills() -> list[str]:
@@ -376,31 +390,52 @@ def collect_skills() -> list[dict[str, str]]:
     skills: list[dict[str, str]] = []
     if not root.exists():
         return skills
-    for skill_dir in sorted(root.iterdir()):
-        if not skill_dir.is_dir():
-            continue
+    directories = []
+    for entry in sorted(root.iterdir()):
+        if entry.is_dir():
+            if (entry / "SKILL.md").is_file():
+                directories.append(entry)
+            else:
+                directories.extend(child for child in sorted(entry.iterdir()) if child.is_dir())
+    for skill_dir in directories:
         skill_md = skill_dir / "SKILL.md"
         if not skill_md.is_file():
             continue
         description = ""
         disable_model_invocation = False
         user_invocable = True
+        name = skill_dir.name
+        namespace = ""
         try:
             text = skill_md.read_text(encoding="utf-8")
             description = parse_description(text)
+            name = parse_description(text, "name") or name
+            namespace = parse_description(text, "namespace")
             disable_model_invocation = parse_description(text, "disable-model-invocation")
             user_invocable = parse_description(text, "user-invocable")
         except Exception:
             description = ""
-        skills.append(
-            {{
-                "name": skill_dir.name,
+        item = {{
+                "name": name,
                 "description": description,
                 "disable_model_invocation": disable_model_invocation,
                 "user_invocable": user_invocable,
-                "path": f"{{root_abs}}/{{skill_dir.name}}/SKILL.md",
+                "path": skill_md.resolve().as_posix(),
             }}
-        )
+        if namespace or name != skill_dir.name:
+            item["namespace"] = namespace
+            item["directory_name"] = skill_dir.name
+        marker = skill_dir / ".astrbot-skill.json"
+        if marker.is_file():
+            try:
+                metadata = json.loads(marker.read_text(encoding="utf-8"))
+                if isinstance(metadata, dict) and metadata.get("skill_id") == skill_dir.name:
+                    for field in ("skill_id", "name", "namespace", "directory_name"):
+                        if isinstance(metadata.get(field), str):
+                            item[field] = metadata[field]
+            except (OSError, ValueError):
+                pass
+        skills.append(item)
     return skills
 
 
@@ -527,8 +562,12 @@ async def _sync_skills_to_sandbox(booter: ComputerBooter) -> None:
             if bundle_root.exists():
                 shutil.rmtree(bundle_root)
             bundle_root.mkdir(parents=True)
-            for skill_name, skill_dir in sync_skill_dirs:
-                shutil.copytree(skill_dir, bundle_root / skill_name)
+            for skill_id, skill_dir, metadata in sync_skill_dirs:
+                target = bundle_root / skill_id
+                shutil.copytree(skill_dir, target)
+                (target / ".astrbot-skill.json").write_text(
+                    json.dumps(metadata, ensure_ascii=False), encoding="utf-8"
+                )
             shutil.make_archive(str(zip_base), "zip", str(bundle_root))
             # Force forward slashes for sandbox compatibility.
             remote_zip = (Path(SANDBOX_SKILLS_ROOT) / "skills.zip").as_posix()

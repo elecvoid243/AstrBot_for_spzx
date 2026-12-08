@@ -6253,6 +6253,32 @@ paths:
                   items:
                     type: string
                     format: binary
+                namespace:
+                  type: string
+                  description: Namespace assigned to imported skills that do not declare one.
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/skills/namespace:
+    post:
+      tags: [Skills]
+      summary: Change the namespace of a local skill
+      operationId: updateSkillNamespace
+      x-astrbot-scope: skill
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [skill_id, namespace]
+              properties:
+                skill_id:
+                  type: string
+                namespace:
+                  type: string
+                  description: New namespace, or an empty string to remove it.
       responses:
         "200":
           $ref: "#/components/responses/Ok"
@@ -12003,7 +12029,7 @@ components:
           description: Unified message origin of the session.
         skill_name:
           type: string
-          description: Name of the skill to nudge (any skill on disk).
+          description: Stable skill ID, qualified name, or unambiguous legacy name.
     SkillGuideClearRequest:
       type: object
       required: [umo]

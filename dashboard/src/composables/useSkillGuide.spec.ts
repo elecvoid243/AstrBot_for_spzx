@@ -117,6 +117,18 @@ beforeEach(async () => {
 });
 
 describe("candidateSkills", () => {
+  it("retains same-name skills from different namespaces by stable id", async () => {
+    activeMock.mockResolvedValue({ data: { status: "ok", data: { persona: null, skills: [] } } });
+    listMock.mockResolvedValue({ data: { data: { skills: [
+      { name: "brainstorming", skill_id: "first", namespace: "superpowers", qualified_name: "superpowers:brainstorming", description: "", path: "a", source_type: "local_only" },
+      { name: "brainstorming", skill_id: "second", namespace: "design", qualified_name: "design:brainstorming", description: "", path: "b", source_type: "local_only" },
+    ] } } });
+    await guide.setSession(UMO);
+    await guide.refreshAllSkills();
+    expect(guide.candidateSkills.value.map((item) => item.qualified_name)).toEqual([
+      "superpowers:brainstorming", "design:brainstorming",
+    ]);
+  });
   it("unions session-effective and globally enabled skills, deduped by name", async () => {
     await primeSession();
 
@@ -148,6 +160,21 @@ describe("candidateSkills", () => {
 });
 
 describe("queueSkill", () => {
+  it("queues a namespaced skill selected in the skill menu", async () => {
+    activeMock.mockResolvedValue({ data: { status: "ok", data: { persona: null, skills: [
+      { name: "brainstorming", skill_id: "first", namespace: "superpowers", qualified_name: "superpowers:brainstorming", description: "", path: "a", source_type: "local_only" },
+    ] } } });
+    listMock.mockResolvedValue({ data: { data: { skills: [
+      { name: "brainstorming", skill_id: "first", namespace: "superpowers", qualified_name: "superpowers:brainstorming(first-dir)", description: "", path: "a", source_type: "local_only" },
+    ] } } });
+    loadMock.mockResolvedValue({ data: { status: "ok", data: { queued: true } } });
+    await guide.setSession(UMO);
+    await guide.refreshAllSkills();
+    await guide.setShowAll(true);
+    expect(guide.displaySkills.value[0].qualified_name).toBe("superpowers:brainstorming(first-dir)");
+    expect(await guide.toggleSkill("first")).toBe(true);
+    expect(loadMock).toHaveBeenCalledWith(UMO, "first");
+  });
   it("POSTs /skill-guide/load and mirrors the queue locally", async () => {
     await primeSession();
     loadMock.mockResolvedValue({

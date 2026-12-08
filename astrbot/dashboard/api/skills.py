@@ -152,7 +152,12 @@ async def upload_skills_batch(
     service: SkillsService = Depends(get_service),
 ):
     async def _operation():
-        _, files = await multipart_parts(request)
+        form, files = await multipart_parts(request)
+        namespace = form.get("namespace", "")
+        if namespace:
+            return await service.batch_upload_skills(
+                files.getlist("files"), namespace=namespace
+            )
         return await service.batch_upload_skills(files.getlist("files"))
 
     return await _run(_operation)
@@ -429,10 +434,26 @@ async def batch_upload_dashboard_skills(
     service: SkillsService = Depends(get_service),
 ):
     async def _operation():
-        _, files = await multipart_parts(request)
+        form, files = await multipart_parts(request)
+        namespace = form.get("namespace", "")
+        if namespace:
+            return await service.batch_upload_skills(
+                files.getlist("files"), namespace=namespace
+            )
         return await service.batch_upload_skills(files.getlist("files"))
 
     return await _run(_operation)
+
+
+@router.post("/skills/namespace")
+@legacy_router.post("/namespace")
+async def update_skill_namespace(
+    request: Request,
+    _auth: AuthContext = Depends(require_skill_scope),
+    service: SkillsService = Depends(get_service),
+):
+    payload = await _json_or_empty(request)
+    return await _run(lambda: service.update_skill_namespace(payload))
 
 
 @legacy_router.get("/download")
@@ -644,7 +665,7 @@ async def skill_guide_inventory(
     from astrbot.core.star.star import star_registry
 
     available = {
-        skill.name
+        getattr(skill, "skill_id", "") or skill.name
         for skill in _filter_plugin_skills(
             skills,
             context.get_config(umo=umo)
@@ -657,7 +678,9 @@ async def skill_guide_inventory(
     for item, skill in zip(payload["skills"], skills):
         item["active"] = bool(getattr(skill, "active", True))
         if skill.source_type == "plugin":
-            item["plugin_active"] = skill.name in available
+            item["plugin_active"] = (
+                getattr(skill, "skill_id", "") or skill.name
+            ) in available
     return ok(payload)
 
 
@@ -714,7 +737,13 @@ async def skill_guide_load(
         return error("resolve failed")
     if err := validate_load_skill(all_skills, skill_name):
         return error(err)
-    guide_state.queue(umo, skill_name)
+    from astrbot.core.skills.skill_manager import resolve_skill_reference
+
+    skill = resolve_skill_reference(all_skills, skill_name)
+    skill_id = getattr(skill, "skill_id", "")
+    guide_state.queue(
+        umo, skill_id if isinstance(skill_id, str) and skill_id else skill_name
+    )
     return ok({"skill_name": skill_name, "queued": True})
 
 

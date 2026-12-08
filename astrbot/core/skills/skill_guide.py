@@ -82,7 +82,15 @@ def build_guidance(skill: Any) -> str:
     Returns:
         English guidance paragraph instructing the LLM to use the skill.
     """
-    name = str(getattr(skill, "name", "") or "").strip() or "<unnamed_skill>"
+    qualified_name = getattr(skill, "qualified_name", "")
+    name = (
+        str(
+            (qualified_name if isinstance(qualified_name, str) else "")
+            or getattr(skill, "name", "")
+            or ""
+        ).strip()
+        or "<unnamed_skill>"
+    )
     description = str(getattr(skill, "description", "") or "").strip()
     if not description:
         description = "No description"
@@ -112,8 +120,13 @@ def validate_load_skill(known_skills: list[Any], skill_name: str) -> str | None:
     name = (skill_name or "").strip()
     if not name:
         return "missing skill_name"
-    if not any(s.name == name for s in known_skills):
+    from astrbot.core.skills.skill_manager import resolve_skill_reference
+
+    skill = resolve_skill_reference(known_skills, name)
+    if skill is None:
         return f"skill not found: {name}"
+    if isinstance(getattr(skill, "error", None), str) and skill.error:
+        return f"skill is invalid: {skill.error}"
     return None
 
 
@@ -137,6 +150,11 @@ def build_active_payload(skills: list[Any], persona: Any) -> dict:
         "skills": [
             {
                 "name": skill.name,
+                "skill_id": getattr(skill, "skill_id", ""),
+                "qualified_name": getattr(skill, "qualified_name", "") or skill.name,
+                "namespace": getattr(skill, "namespace", ""),
+                "directory_name": getattr(skill, "directory_name", ""),
+                "error": getattr(skill, "error", ""),
                 "description": skill.description or "",
                 "path": skill.path,
                 "source_type": skill.source_type,
@@ -168,12 +186,21 @@ async def resolve_all_skills(context: Any, umo: str) -> list[Any]:
     Returns:
         The full skill list (``SkillManager().list_skills(active_only=False)``).
     """
-    from astrbot.core.skills.skill_manager import SkillManager
+    from astrbot.core.skills.skill_manager import SkillManager, qualify_skills
 
-    return SkillManager().list_skills(
+    manager = SkillManager()
+    runtime = _runtime_for(context, umo)
+    skills = manager.list_skills(
         active_only=False,
-        runtime=_runtime_for(context, umo),
+        runtime=runtime,
     )
+    if runtime == "local" and hasattr(manager, "list_workspace_skills"):
+        from astrbot.core.astr_main_agent import _get_workspace_path_for_umo
+
+        root = await _get_workspace_path_for_umo(umo, context)
+        skills.extend(manager.list_workspace_skills(root))
+        qualify_skills(skills)
+    return skills
 
 
 async def resolve_active_skills(context: Any, umo: str) -> tuple[list[Any], Any | None]:
@@ -192,7 +219,7 @@ async def resolve_active_skills(context: Any, umo: str) -> tuple[list[Any], Any 
         Tuple of ``(skills, persona)``; ``persona`` is None when the
         session resolves to no persona (webchat default included).
     """
-    from astrbot.core.skills.skill_manager import SkillManager
+    from astrbot.core.skills.skill_manager import SkillManager, qualify_skills
     from astrbot.core.star.star import star_registry
 
     cfg_obj = context.get_config(umo=umo)
@@ -204,6 +231,13 @@ async def resolve_active_skills(context: Any, umo: str) -> tuple[list[Any], Any 
         prov_settings.get("plugin_set", ["*"]),
         star_registry,
     )
+    workspace_skills = []
+    manager = SkillManager()
+    if runtime == "local" and hasattr(manager, "list_workspace_skills"):
+        from astrbot.core.astr_main_agent import _get_workspace_path_for_umo
+
+        root = await _get_workspace_path_for_umo(umo, context)
+        workspace_skills = manager.list_workspace_skills(root)
 
     conversation_persona_id: str | None = None
     try:
@@ -228,8 +262,15 @@ async def resolve_active_skills(context: Any, umo: str) -> tuple[list[Any], Any 
     elif not persona_skills:
         skills = []
     else:
-        allowed = set(persona_skills)
-        skills = [skill for skill in skills if skill.name in allowed]
+        from astrbot.core.skills.skill_manager import resolve_skill_reference
+
+        allowed = [resolve_skill_reference(skills, ref) for ref in persona_skills]
+        skills = [skill for skill in skills if skill in allowed]
+    if persona_skills != []:
+        skills.extend(
+            skill for skill in workspace_skills if not getattr(skill, "error", "")
+        )
+        qualify_skills(skills)
     return skills, persona
 
 
@@ -276,7 +317,9 @@ def _filter_plugin_skills(
     return filtered
 
 
-def inject_pending_guidance(umo: str, req: Any, runtime: str) -> list[str]:
+def inject_pending_guidance(
+    umo: str, req: Any, runtime: str, workspace_skills: list[Any] | None = None
+) -> list[str]:
     """Drain the pending queue for ``umo`` and append guidance parts to ``req``.
 
     Called natively from the main-agent request assembly. Pending names that
@@ -299,20 +342,20 @@ def inject_pending_guidance(umo: str, req: Any, runtime: str) -> list[str]:
         The list of skill names actually injected (empty when none).
     """
     from astrbot.core.agent.message import TextPart
-    from astrbot.core.skills.skill_manager import SkillManager
+    from astrbot.core.skills.skill_manager import SkillManager, resolve_skill_reference
 
     pending = guide_state.drain(umo)
     if not pending:
         return []
-    by_name = {
-        skill.name: skill
-        for skill in SkillManager().list_skills(active_only=False, runtime=runtime)
-    }
+    skills = SkillManager().list_skills(active_only=False, runtime=runtime)
+    skills.extend(workspace_skills or [])
     parts: list[TextPart] = []
     injected: list[str] = []
     for name in pending:
-        skill = by_name.get(name)
-        if skill is None:
+        skill = resolve_skill_reference(skills, name)
+        if skill is None or (
+            isinstance(getattr(skill, "error", None), str) and skill.error
+        ):
             continue
         injected.append(name)
         parts.append(TextPart(text=build_guidance(skill)))

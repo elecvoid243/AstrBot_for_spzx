@@ -786,7 +786,11 @@ async def _ensure_persona_and_skills(
             event.unified_msg_origin,
             plugin_context,
         )
-        workspace_skills.extend(skill_manager.list_workspace_skills(workspace_root))
+        workspace_skills.extend(
+            skill
+            for skill in skill_manager.list_workspace_skills(workspace_root)
+            if not skill.error
+        )
 
     if skills or workspace_skills:
         persona_skills = persona.get("skills") if persona else None
@@ -794,13 +798,22 @@ async def _ensure_persona_and_skills(
             if not persona_skills:
                 skills = []
             else:
-                allowed = set(persona_skills)
-                skills = [skill for skill in skills if skill.name in allowed]
+                from astrbot.core.skills.skill_manager import resolve_skill_reference
+
+                allowed = [
+                    resolve_skill_reference(skills, ref) for ref in persona_skills
+                ]
+                skills = [skill for skill in skills if skill in allowed]
         if workspace_skills and persona_skills != []:
-            skills_by_name = {skill.name: skill for skill in skills}
+            skills_by_name = {
+                getattr(skill, "skill_id", "") or skill.name: skill for skill in skills
+            }
             for skill in workspace_skills:
-                skills_by_name[skill.name] = skill
+                skills_by_name[getattr(skill, "skill_id", "") or skill.name] = skill
             skills = [skills_by_name[name] for name in sorted(skills_by_name)]
+            from astrbot.core.skills.skill_manager import qualify_skills
+
+            qualify_skills(skills)
         node_skills = getattr(execution, "skills", None)
         if node_skills is not None:
             # Node-level skills override (three-state) applied to the final
@@ -809,8 +822,10 @@ async def _ensure_persona_and_skills(
             if not node_skills:
                 skills = []
             else:
-                allowed = set(node_skills)
-                skills = [skill for skill in skills if skill.name in allowed]
+                from astrbot.core.skills.skill_manager import resolve_skill_reference
+
+                allowed = [resolve_skill_reference(skills, ref) for ref in node_skills]
+                skills = [skill for skill in skills if skill in allowed]
         skills = [skill for skill in skills if not skill.disable_model_invocation]
         if skills:
             skills_prompt = build_skills_prompt(skills)
@@ -838,6 +853,7 @@ async def _ensure_persona_and_skills(
             event.unified_msg_origin,
             req,
             runtime,
+            workspace_skills=workspace_skills,
         )
         if injected:
             logger.info(

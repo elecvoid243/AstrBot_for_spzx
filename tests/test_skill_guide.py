@@ -98,6 +98,47 @@ def test_validate_load_skill() -> None:
     assert validate_load_skill(skills, "  ") == "missing skill_name"
 
 
+def test_qualified_skill_resolution_and_invalid_metadata():
+    from astrbot.core.skills.skill_manager import SkillInfo
+
+    skills = [
+        SkillInfo(name="brainstorming", namespace="SuperPowers", qualified_name="SuperPowers:brainstorming", skill_id="skill_one", description="", path="one", active=True),
+        SkillInfo(name="brainstorming", namespace="design", qualified_name="design:brainstorming", skill_id="skill_two", description="", path="two", active=True),
+    ]
+    assert validate_load_skill(skills, "brainstorming") is not None
+    assert validate_load_skill(skills, "superpowers:brainstorming") is None
+    assert validate_load_skill(skills, "skill_two") is None
+    skills[1].error = "invalid namespace"
+    assert "invalid namespace" in validate_load_skill(skills, "skill_two")
+
+
+@pytest.mark.asyncio
+async def test_workspace_guide_includes_only_current_session_skills(monkeypatch, tmp_path):
+    from astrbot.core.skills.skill_manager import SkillInfo
+
+    a = SkillInfo(name="build", namespace="team", qualified_name="team:build", directory_name="build", skill_id="skill_a", description="", path="/a/SKILL.md", active=True, source_type="workspace")
+    b = SkillInfo(name="build", namespace="team", qualified_name="team:build", directory_name="build", skill_id="skill_b", description="", path="/b/SKILL.md", active=True, source_type="workspace")
+    manager = MagicMock()
+    manager.list_skills.side_effect = lambda **kwargs: []
+    manager.list_workspace_skills.side_effect = lambda path: [a] if path == tmp_path / "a" else [b]
+    monkeypatch.setattr("astrbot.core.skills.skill_manager.SkillManager", lambda: manager)
+
+    async def workspace(umo, context):
+        return tmp_path / umo
+
+    monkeypatch.setattr("astrbot.core.astr_main_agent._get_workspace_path_for_umo", workspace)
+    context = MagicMock()
+    context.get_config.return_value = {"provider_settings": {"computer_use_runtime": "local"}}
+    skills_a = await skill_guide.resolve_all_skills(context, "a")
+    assert [skill.skill_id for skill in skills_a] == ["skill_a"]
+    assert validate_load_skill(skills_a, "skill_b") is not None
+    skill_guide.guide_state.queue("a", "skill_a")
+    req = MagicMock()
+    req.extra_user_content_parts = []
+    assert inject_pending_guidance("a", req, "local", workspace_skills=skills_a) == ["skill_a"]
+    assert "/a/SKILL.md" in req.extra_user_content_parts[0].text
+
+
 def test_build_guidance_mentions_name_description_and_path() -> None:
     text = build_guidance(_skill("alpha", "Do things"))
 

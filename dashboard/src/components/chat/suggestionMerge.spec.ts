@@ -98,6 +98,16 @@ describe("stripLeadingTriggerToken", () => {
 });
 
 describe("mergeSuggestions", () => {
+  it("finds same-name skills across namespaces and retains a matching command", () => {
+    const result = mergeSuggestions(baseInput({
+      text: "/brainstorming",
+      commands: [command("/brainstorming")],
+      skills: [skill("superpowers:brainstorming"), skill("design:brainstorming")],
+    }));
+    expect(result.map((item) => item.effective_command)).toEqual([
+      "/brainstorming", "/superpowers:brainstorming", "/design:brainstorming",
+    ]);
+  });
   it("lists every command (reserved first) then skills alphabetically when the query is empty", () => {
     const result = mergeSuggestions(
       baseInput({

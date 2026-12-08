@@ -73,8 +73,9 @@ const selectableToolNames = computed(() =>
 const selectableSkillNames = computed(() =>
   props.availableSkills
     .filter((skill) => skill.active !== false && skill.plugin_active !== false)
-    .map((skill) => skill.name),
+    .map((skill) => skill.skill_id || skill.name),
 );
+const skillSearch = ref("");
 
 function isCapabilitySelected(field, name) {
   const configured = props[field];
@@ -132,7 +133,27 @@ const skillItems = computed(() => {
   const items = [];
   const pluginGroups = new Map();
 
-  for (const skill of props.availableSkills) {
+  const query = (skillSearch.value || "").trim().toLowerCase();
+  for (const rawSkill of props.availableSkills) {
+    if (
+      query &&
+      ![
+        rawSkill.name,
+        rawSkill.qualified_name,
+        rawSkill.namespace,
+        rawSkill.description,
+      ].some((value) =>
+        String(value || "")
+          .toLowerCase()
+          .includes(query),
+      )
+    )
+      continue;
+    const skill = {
+      ...rawSkill,
+      label: rawSkill.qualified_name || rawSkill.name,
+      name: rawSkill.skill_id || rawSkill.name,
+    };
     if (skill.active === false) {
       continue;
     }
@@ -168,12 +189,26 @@ const skillItems = computed(() => {
     }
     items.push({
       key: `skill:${skill.name}`,
-      name: skill.name,
+      name: skill.label,
+      skillNames: [skill.name],
       description: skill.description || "",
       meta: "",
       badge,
       badgeTone,
       selected: isCapabilitySelected("skills", skill.name),
+      disabled: false,
+    });
+  }
+
+  for (const unresolved of Array.isArray(props.skills) ? props.skills : []) {
+    if (!unresolved.startsWith("unresolved:")) continue;
+    if (query && !unresolved.toLowerCase().includes(query)) continue;
+    items.push({
+      key: unresolved,
+      name: unresolved.slice("unresolved:".length),
+      skillNames: [unresolved],
+      description: tm("personaQuickPreview.skillUnresolved"),
+      selected: true,
       disabled: false,
     });
   }
@@ -192,10 +227,13 @@ const skillItems = computed(() => {
       ...item,
       badge: tm("personaQuickPreview.pluginSource"),
       badgeTone: "plugin",
-      meta: tm("personaQuickPreview.skillCount", {
-        selected: selectedCount,
-        total: activeSkills.length,
-      }),
+      meta: [
+        tm("personaQuickPreview.skillCount", {
+          selected: selectedCount,
+          total: activeSkills.length,
+        }),
+        [...new Set(activeSkills.map((skill) => skill.namespace).filter(Boolean))].join(", "),
+      ].filter(Boolean).join(" · "),
       selected:
         activeSkills.length > 0 && selectedCount === activeSkills.length,
       indeterminate: selectedCount > 0 && selectedCount < activeSkills.length,
@@ -272,7 +310,8 @@ async function toggleCapabilities(field, names, toggleGroup = false) {
 
   const nextValue =
     availableNames.length > 0 &&
-    availableNames.every((name) => selectedNames.includes(name))
+    availableNames.every((name) => selectedNames.includes(name)) &&
+    selectedNames.every((name) => availableNames.includes(name))
       ? null
       : selectedNames;
   await applyCapabilityUpdate(field, nextValue, previousValue);
@@ -365,7 +404,7 @@ async function saveSelectionDialog() {
   nextSelectedNames.push(...selectionDialog.value.selectedNames);
   const nextValue = availableNames.every((name) =>
     nextSelectedNames.includes(name),
-  )
+  ) && nextSelectedNames.every((name) => availableNames.includes(name))
     ? null
     : [...new Set(nextSelectedNames)];
   if (await applyCapabilityUpdate(field, nextValue, previousValue)) {
@@ -397,6 +436,16 @@ async function saveSelectionDialog() {
       @configure="openSelectionDialog('tools', $event, $event.tools)"
     />
 
+    <v-text-field
+      v-model="skillSearch"
+      :label="tm('personaQuickPreview.searchSkills')"
+      prepend-inner-icon="mdi-magnify"
+      density="compact"
+      variant="outlined"
+      hide-details
+      clearable
+      class="mt-3 mb-2"
+    />
     <PersonaCapabilityList
       :title="tm('personaQuickPreview.skillsLabel')"
       icon="mdi-lightning-bolt"
@@ -480,7 +529,9 @@ async function saveSelectionDialog() {
                   @click.stop="toggleDialogItem(item.name)"
                 />
               </template>
-              <v-list-item-title>{{ item.name }}</v-list-item-title>
+              <v-list-item-title>{{
+                item.label || item.name
+              }}</v-list-item-title>
               <v-list-item-subtitle v-if="item.description">
                 {{ item.description }}
               </v-list-item-subtitle>

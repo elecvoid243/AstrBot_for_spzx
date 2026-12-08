@@ -368,6 +368,7 @@ Manage Skills, archives, files, and Shipyard Neo Skill workflows.
 | `GET` | `/api/v1/skills/file` | — |
 | `PUT` | `/api/v1/skills/file` | — |
 | `GET` | `/api/v1/skills/files` | — |
+| `POST` | `/api/v1/skills/namespace` | — |
 | `GET` | `/api/v1/skills/neo/candidates` | — |
 | `POST` | `/api/v1/skills/neo/candidates/delete` | — |
 | `POST` | `/api/v1/skills/neo/evaluate` | — |

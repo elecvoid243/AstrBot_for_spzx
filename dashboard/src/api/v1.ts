@@ -2029,10 +2029,13 @@ export const skillApi = {
   list(params?: SkillListParams) {
     return typed<any>(openApiV1.listSkills({ query: params }));
   },
-  uploadBatch(files: File[]) {
+  uploadBatch(files: File[], namespace = '') {
     return typed<any>(
-      openApiV1.uploadSkillsBatch({ body: { files } }),
+      openApiV1.uploadSkillsBatch({ body: { files, ...(namespace ? { namespace } : {}) } }),
     );
+  },
+  setNamespace(skillId: string, namespace: string) {
+    return typed<OpenConfig>(openApiV1.updateSkillNamespace({ body: { skill_id: skillId, namespace } }));
   },
   setEnabled(skillName: string, enabled: boolean) {
     return typed<OpenConfig>(

@@ -1,9 +1,9 @@
 {
   "configProfileDrawer": {
-      "title": "编辑配置文件",
-      "loadFailed": "加载配置文件失败",
-      "close": "关闭"
-    },
+    "title": "编辑配置文件",
+    "loadFailed": "加载配置文件失败",
+    "close": "关闭"
+  },
   "knowledgeBaseSelector": {
     "notSelected": "未选择",
     "buttonText": "选择知识库...",
@@ -103,6 +103,8 @@
     "selectAllTools": "选择全部工具",
     "toolCount": "已选 {selected}/{total} 个工具",
     "skillDialogTitle": "配置 {name} 的技能",
+    "searchSkills": "搜索 Skill 或命名空间",
+    "skillUnresolved": "无法解析的旧 Skill 引用；点击移除并重新选择。",
     "skillDialogHint": "选择该人格可以使用的技能。",
     "selectAllSkills": "选择全部技能",
     "skillCount": "已选 {selected}/{total} 个技能",

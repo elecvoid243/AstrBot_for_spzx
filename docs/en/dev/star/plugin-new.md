@@ -86,7 +86,7 @@ your_plugin/
     SKILL.md
 ```
 
-In that case, the Skill name uses the plugin directory name. Plugin-provided Skills are managed by the plugin and appear as read-only sources under `Extensions → Skills` in the WebUI. They can be enabled or disabled, but cannot be deleted or edited from Local Skills. When the plugin is uninstalled or updated, its bundled Skills change with the plugin files.
+The Skill name comes from the `name` field in `SKILL.md` frontmatter; for this direct layout, it falls back to the plugin directory name. An optional `namespace` declares the Skill's series and is not inferred from the plugin name. Plugin-provided Skills are managed by the plugin and appear as read-only sources under `Extensions → Skills` in the WebUI. They can be enabled or disabled, but cannot be deleted or edited from Local Skills. When the plugin is uninstalled or updated, its bundled Skills change with the plugin files.
 
 ### Declare Supported Platforms (Optional)
 

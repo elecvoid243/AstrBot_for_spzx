@@ -30,6 +30,34 @@ def make_acm(persona_id: str = "default") -> MagicMock:
     return acm
 
 
+@pytest.mark.asyncio
+async def test_migrate_skill_references_preserves_unresolved_and_stable_ids(monkeypatch):
+    from astrbot.core.skills.skill_manager import SkillInfo
+
+    skills = [
+        SkillInfo(name="renamed", namespace="group", qualified_name="group:renamed", directory_name="old-folder", skill_id="skill_1", description="", path="one", active=True),
+        SkillInfo(name="duplicate", namespace="one", qualified_name="one:duplicate", directory_name="first", skill_id="skill_2", description="", path="two", active=True),
+        SkillInfo(name="duplicate", namespace="two", qualified_name="two:duplicate", directory_name="second", skill_id="skill_3", description="", path="three", active=True),
+        SkillInfo(name="skill_creator", namespace="", qualified_name="skill_creator", directory_name="skill_creator", skill_id="skill_4", description="", path="four", active=True),
+        SkillInfo(name="sandbox-only", namespace="", qualified_name="sandbox-only", directory_name="sandbox-only", skill_id="skill_5", description="", path="five", active=True, source_type="sandbox_only"),
+    ]
+    skill_manager = MagicMock()
+    skill_manager.list_skills.return_value = skills
+    monkeypatch.setattr("astrbot.core.skills.skill_manager.SkillManager", lambda: skill_manager)
+    persona = make_persona("p", "prompt")
+    missing_id = "skill_" + "f" * 32
+    persona.skills = ["old-folder", "duplicate", "skill_creator", "sandbox-only", missing_id, "unresolved:previous"]
+    manager = make_manager([persona])
+    manager.update_persona = AsyncMock()
+
+    await manager.migrate_skill_references()
+
+    manager.update_persona.assert_awaited_once_with(
+        "p", skills=["skill_1", "unresolved:duplicate", "skill_4", "skill_5", missing_id, "unresolved:previous"]
+    )
+    skill_manager.list_skills.assert_called_once_with(active_only=False, runtime="sandbox", show_sandbox_path=False)
+
+
 def make_persona(persona_id: str, prompt: str) -> Persona:
     """Build a stored persona fixture.
 

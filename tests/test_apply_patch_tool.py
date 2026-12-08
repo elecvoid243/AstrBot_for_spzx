@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -320,3 +322,84 @@ def test_description_documents_all_modes():
         "strict_indent",
     ):
         assert needle in desc
+
+
+# ── symbolic links ─────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_delete_symlink_removes_link_only(workspace, require_symlink):
+    target = workspace / "real.txt"
+    target.write_text("keep\n", encoding="utf-8")
+    link = workspace / "link.txt"
+    link.symlink_to(target)
+
+    result = await ApplyPatchTool().call(
+        _context(), patch="*** Delete File: link.txt\n", confirm=True
+    )
+
+    assert "Applied patch" in result
+    assert not os.path.lexists(link)
+    assert target.read_text(encoding="utf-8") == "keep\n"
+
+
+@pytest.mark.asyncio
+async def test_delete_dangling_symlink(workspace, require_symlink):
+    link = workspace / "dangling.txt"
+    link.symlink_to(workspace / "missing.txt")
+
+    result = await ApplyPatchTool().call(
+        _context(), patch="*** Delete File: dangling.txt\n", confirm=True
+    )
+
+    assert "Applied patch" in result
+    assert not os.path.lexists(link)
+
+
+@pytest.mark.asyncio
+async def test_move_symlink_rejected(workspace, require_symlink):
+    target = workspace / "real.txt"
+    target.write_text("keep\n", encoding="utf-8")
+    link = workspace / "link.txt"
+    link.symlink_to(target)
+
+    result = await ApplyPatchTool().call(
+        _context(),
+        patch=("*** Update File: link.txt\n-keep\n+changed\n*** Move to: moved.txt\n"),
+        confirm=True,
+    )
+
+    assert "symbolic link" in result
+    assert target.read_text(encoding="utf-8") == "keep\n"
+    assert not (workspace / "moved.txt").exists()
+
+
+def _make_dir_link(link: Path, target: Path) -> None:
+    """Create a directory link (symlink on POSIX, junction on Windows)."""
+    if os.name == "nt":
+        result = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0:
+            pytest.skip(f"cannot create directory junction: {result.stderr}")
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+@pytest.mark.asyncio
+async def test_delete_dir_link_removes_link_only(workspace):
+    target_dir = workspace / "real_dir"
+    target_dir.mkdir()
+    (target_dir / "keep.txt").write_text("keep\n", encoding="utf-8")
+    link = workspace / "link_dir"
+    _make_dir_link(link, target_dir)
+
+    result = await ApplyPatchTool().call(
+        _context(), patch="*** Delete File: link_dir\n", confirm=True
+    )
+
+    assert "Applied patch" in result
+    assert not os.path.lexists(link)
+    assert (target_dir / "keep.txt").read_text(encoding="utf-8") == "keep\n"

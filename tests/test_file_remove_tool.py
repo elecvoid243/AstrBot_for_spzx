@@ -424,3 +424,61 @@ async def test_send2trash_oserror_friendly_message(
     assert data["ok"] is False
     assert "回收站不可用" in out
     assert "trash-cli" in out
+
+
+# ── symbolic links ─────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_remove_symlink_deletes_link_only(require_symlink, fake_trash):
+    target = require_symlink / "real.txt"
+    target.write_text("keep me", encoding="utf-8")
+    link = require_symlink / "link.txt"
+    link.symlink_to(target)
+
+    ctx = _make_context()
+    out = await FileRemoveTool().call(ctx, path=str(link))
+
+    data = json.loads(out)
+    assert data["ok"] is True
+    assert data["link"] is True
+    assert not os.path.lexists(link)
+    assert target.read_text(encoding="utf-8") == "keep me"
+    # Links are unlinked directly, so the recycle bin is never touched.
+    assert fake_trash.calls == []
+    changed = ctx.context.extra["changed_files"]
+    assert Path(changed[0]["path"]) == link
+
+
+@pytest.mark.asyncio
+async def test_remove_dangling_symlink(require_symlink, fake_trash):
+    link = require_symlink / "dangling.txt"
+    link.symlink_to(require_symlink / "missing.txt")
+
+    ctx = _make_context()
+    out = await FileRemoveTool().call(ctx, path=str(link))
+
+    data = json.loads(out)
+    assert data["ok"] is True
+    assert data["link"] is True
+    assert not os.path.lexists(link)
+    assert fake_trash.calls == []
+
+
+@pytest.mark.asyncio
+async def test_remove_dir_link_deletes_link_only(tmp_path, fake_trash):
+    target_dir = tmp_path / "real_dir"
+    target_dir.mkdir()
+    (target_dir / "keep.txt").write_text("keep", encoding="utf-8")
+    link = tmp_path / "link_dir"
+    _make_dir_link(link, str(target_dir))
+
+    ctx = _make_context()
+    out = await FileRemoveTool().call(ctx, path=str(link))
+
+    data = json.loads(out)
+    assert data["ok"] is True
+    assert data["link"] is True
+    assert not os.path.lexists(link)
+    assert (target_dir / "keep.txt").read_text(encoding="utf-8") == "keep"
+    assert fake_trash.calls == []

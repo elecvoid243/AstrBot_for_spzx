@@ -19,12 +19,15 @@ from astrbot.core.tools.computer_tools.edit_history import get_history_manager
 from astrbot.core.tools.computer_tools.fs import (
     _READONLY_WRITE_ERROR,
     _is_forbidden_path,
+    _is_link_path,
     _is_user_blacklisted,
     _normalize_rw_path,
     _read_file_bytes,
     _record_changed_file,
+    _remove_link,
     _sandbox_read_bytes,
     _sandbox_write_bytes,
+    _unresolved_tool_path,
     _write_guard,
 )
 from astrbot.core.tools.computer_tools.patch_engine import (
@@ -271,13 +274,35 @@ class ApplyPatchTool(FunctionTool):
         except (ValueError, PermissionError) as exc:
             return f"Error: {exc}"
 
+        # _normalize_rw_path resolves links away, so remember the path each
+        # entry actually named to delete a link as itself.
+        link_paths: dict[str, str] = {}
+        if local_env:
+            for entry in entries:
+                unresolved = _unresolved_tool_path(
+                    entry.path,
+                    local_env=True,
+                    umo=umo,
+                    current_workspace_root=workspace_root,
+                )
+                if _is_link_path(unresolved):
+                    link_paths[entry.path] = unresolved
+            for entry in entries:
+                if entry.move_to is not None and entry.path in link_paths:
+                    return (
+                        f"Error: {entry.path} is a symbolic link and cannot be "
+                        "moved. Delete the link explicitly or patch its target."
+                    )
+
         cache: dict[str, bytes | None] = {}
         sb = None
         if local_env:
             for real in set(resolved.values()):
                 try:
                     cache[real] = await asyncio.to_thread(_read_file_bytes, real)
-                except FileNotFoundError:
+                except OSError:
+                    # A directory (e.g. the target of a directory link) or an
+                    # unreadable path simply has no content to plan against.
                     cache[real] = None
         else:
             sb = await get_booter(context.context.context, umo)
@@ -287,7 +312,17 @@ class ApplyPatchTool(FunctionTool):
                 except OSError:
                     cache[real] = None
 
+        link_deletes = {
+            entry.path
+            for entry in entries
+            if entry.kind == "delete" and entry.path in link_paths
+        }
+
         def read(path: str) -> bytes | None:
+            # Deleting a link never touches content, so a dangling link must
+            # not fail planning with "file does not exist".
+            if path in link_deletes:
+                return b""
             return cache.get(resolved.get(path, path))
 
         try:
@@ -321,6 +356,7 @@ class ApplyPatchTool(FunctionTool):
         return await self._commit(
             plan,
             resolved,
+            link_paths,
             context=context,
             local_env=local_env,
             sb=sb,
@@ -445,7 +481,9 @@ class ApplyPatchTool(FunctionTool):
             lines.extend(["", body[:40000]])
         return "\n".join(lines)
 
-    async def _commit(self, plan, resolved, *, context, local_env, sb) -> str:
+    async def _commit(
+        self, plan, resolved, link_paths, *, context, local_env, sb
+    ) -> str:
         if local_env:
 
             async def read_at(path: str) -> bytes | None:
@@ -456,6 +494,9 @@ class ApplyPatchTool(FunctionTool):
 
             async def remove_at(path: str) -> None:
                 await asyncio.to_thread(_remove_file, path)
+
+            async def remove_link_at(path: str) -> None:
+                await asyncio.to_thread(_remove_link, path)
 
             runtime = "local"
         else:
@@ -470,6 +511,9 @@ class ApplyPatchTool(FunctionTool):
                 await _sandbox_write_bytes(sb, path, data, create_parents=True)
 
             async def remove_at(path: str) -> None:
+                await _sandbox_remove_file(sb, path)
+
+            async def remove_link_at(path: str) -> None:
                 await _sandbox_remove_file(sb, path)
 
             runtime = "sandbox"
@@ -509,6 +553,10 @@ class ApplyPatchTool(FunctionTool):
                 if await read_at(dst) != item.target_original:
                     raise RuntimeError(f"file changed since plan: {item.move_to}")
             for item, real in deletes:
+                if item.path in link_paths:
+                    # The target is never touched, so there is nothing to
+                    # verify against the plan.
+                    continue
                 if await read_at(real) != item.original:
                     raise RuntimeError(f"file changed since plan: {item.path}")
 
@@ -543,6 +591,13 @@ class ApplyPatchTool(FunctionTool):
                 committed.append((dst, item.target_original))
                 _record_changed_file(context, dst, "write", runtime, backup_id)
             for item, real in deletes:
+                link = link_paths.get(item.path)
+                if link:
+                    # Remove the link itself: its target is untouched, so
+                    # there is nothing to back up and nothing to roll back.
+                    await remove_link_at(link)
+                    _record_changed_file(context, link, "remove", runtime, "")
+                    continue
                 entry = await asyncio.to_thread(
                     history.save_backup,
                     real,

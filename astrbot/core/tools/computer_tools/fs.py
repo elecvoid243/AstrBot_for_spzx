@@ -311,6 +311,86 @@ def _reject_multi_link_file(path: str) -> None:
         )
 
 
+def _unresolved_tool_path(
+    path: str,
+    *,
+    local_env: bool,
+    umo: str,
+    current_workspace_root: Path | None = None,
+) -> str:
+    """Absolute path for ``path`` that keeps the final component unresolved.
+
+    ``_resolve_tool_path`` follows links, so it cannot tell a link apart from
+    its target. Delete-class tools need the path the caller actually named to
+    remove a link without touching what it points at.
+
+    Args:
+        path: Raw tool argument.
+        local_env: Whether relative paths resolve against the session
+            workspace instead of being passed through.
+        umo: Session id used to derive the default workspace root.
+        current_workspace_root: Workspace root override for this call.
+
+    Returns:
+        The lexically normalized absolute path (``os.path.abspath`` never
+        follows links), or the stripped input for non-local runtimes.
+    """
+    normalized_path = path.strip()
+    if not normalized_path:
+        return normalized_path
+    candidate = Path(normalized_path).expanduser()
+    if candidate.is_absolute():
+        return os.path.abspath(candidate)
+    if local_env:
+        return os.path.abspath(
+            (current_workspace_root or _workspace_root(umo)) / candidate
+        )
+    return normalized_path
+
+
+def _is_link_path(path: str) -> bool:
+    """Report whether the final component of ``path`` is a link.
+
+    Covers POSIX symlinks plus Windows reparse points (symbolic links and
+    directory junctions); ``os.path.islink`` alone misses junctions.
+
+    Args:
+        path: Path to inspect. The final component is never followed.
+
+    Returns:
+        True when the path itself is a link, False when it is missing or a
+        regular file / directory.
+    """
+    try:
+        path_stat = os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(path_stat.st_mode):
+        return True
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    return bool(getattr(path_stat, "st_file_attributes", 0) & reparse_flag)
+
+
+def _remove_link(path: str) -> None:
+    """Remove the link at ``path`` itself, never its target.
+
+    ``send2trash`` resolves links on some platforms (see its ``plat_other``
+    ``realpath`` call), so links are unlinked directly instead of recycled.
+
+    Args:
+        path: Link path (symlink, Windows symbolic link or junction).
+
+    Raises:
+        OSError: The link could not be removed.
+    """
+    try:
+        os.unlink(path)
+    except (IsADirectoryError, PermissionError):
+        # Windows directory symbolic links and junctions are directories for
+        # the OS; rmdir removes the link and still leaves the target alone.
+        os.rmdir(path)
+
+
 def _normalize_rw_path(
     path: str,
     *,
@@ -1570,9 +1650,10 @@ def _load_send2trash():
 def _remove_path(resolved: str, *, confirm: bool, max_items: int) -> dict:
     """Synchronously delete ``resolved`` (assumed already validated/exists).
 
-    Runs inside a worker thread. Single files go straight to the recycle bin;
-    directories need ``confirm`` and are refused with a proposal when they hold
-    more than ``max_items`` files.
+    Runs inside a worker thread. Links are unlinked as themselves so their
+    target survives; single files go straight to the recycle bin; directories
+    need ``confirm`` and are refused with a proposal when they hold more than
+    ``max_items`` files.
     """
     from .recycle_restore import (
         get_recycle_entries,
@@ -1581,6 +1662,21 @@ def _remove_path(resolved: str, *, confirm: bool, max_items: int) -> dict:
     )
 
     p = Path(resolved)
+    if _is_link_path(str(p)):
+        # Never recycle a link: send2trash resolves links on some platforms
+        # and would move the target into the recycle bin instead.
+        try:
+            _remove_link(str(p))
+        except OSError as exc:
+            return {"ok": False, "error": f"无法删除链接: {exc}"}
+        return {
+            "ok": True,
+            "deleted": 1,
+            "freed": "0B",
+            "link": True,
+            "note": "删除的是链接本身，链接目标未被改动。",
+        }
+
     previous_entries = get_recycle_entries(resolved)
     try:
         source_stat = p.lstat()
@@ -1707,7 +1803,8 @@ class FileRemoveTool(FunctionTool):
         "of deleting — read the proposal/options, then retry with "
         "confirm=true AND a larger max_items (confirm=true alone will keep "
         "looping on the same proposal). Single files are deleted without "
-        "confirm. Items are "
+        "confirm. A symbolic link is removed as the link itself and its "
+        "target is left untouched. Items are "
         "sent to the system recycle bin (recoverable), not permanently "
         "deleted. Paths inside protected system directories or the "
         "user-configured blacklist are rejected."
@@ -1805,10 +1902,20 @@ class FileRemoveTool(FunctionTool):
                 umo=umo,
                 current_workspace_root=current_workspace_root,
             )
+            unresolved = _unresolved_tool_path(
+                raw,
+                local_env=True,
+                umo=umo,
+                current_workspace_root=current_workspace_root,
+            )
         except Exception as exc:
             return _json_result({"ok": False, "error": f"路径解析失败: {exc}"})
 
         resolved_path = Path(resolved)
+        # A link is removed as itself, so the deletion target is the path the
+        # caller named. The guards above and below still run on ``resolved``
+        # (the link target), so a link can never bypass the blacklists.
+        delete_path = unresolved if _is_link_path(unresolved) else resolved
 
         # 5. System directory blacklist — before the existence check so a
         #    protected path can never be discovered by trial and error.
@@ -1862,8 +1969,8 @@ class FileRemoveTool(FunctionTool):
                     f"Blocked path: {resolved}."
                 )
 
-        # 8. Existence
-        if not resolved_path.exists():
+        # 8. Existence (``lexists`` so a dangling link can still be deleted)
+        if not os.path.lexists(delete_path):
             return _json_result({"ok": False, "error": f"路径不存在: {raw}"})
 
         # 9. Normalize max_items: any non-positive / non-integer value -> 50.
@@ -1877,7 +1984,7 @@ class FileRemoveTool(FunctionTool):
         # 10. Execute the deletion off the event loop.
         result = await asyncio.to_thread(
             _remove_path,
-            resolved,
+            delete_path,
             # Only a real JSON boolean ``true`` confirms a directory delete;
             # truthy-but-not-bool values (e.g. the string "true" or 1) MUST NOT
             # pass this destructive gate.
@@ -1887,7 +1994,7 @@ class FileRemoveTool(FunctionTool):
         if result.get("ok"):
             _record_changed_file(
                 context,
-                resolved,
+                delete_path,
                 "remove",
                 "local",
                 "",

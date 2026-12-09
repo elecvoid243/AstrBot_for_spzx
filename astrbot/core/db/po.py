@@ -902,6 +902,10 @@ class PlatformSession(TimestampMixin, SQLModel, table=True):
     starred: int = Field(default=0, nullable=False)
     """1 when the user starred the session from the ChatUI sidebar context
     menu (kept at the front of the row as a quick-find marker); 0 otherwise."""
+    star_color: str | None = Field(default=None, max_length=16)
+    """Hex color of the sidebar mark on this session (2026-12-09). NULL when
+    the session carries no mark, or when it was marked without an explicit
+    color (the UI then falls back to the default mark color)."""
 
     __table_args__ = (
         UniqueConstraint(

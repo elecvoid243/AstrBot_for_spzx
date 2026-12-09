@@ -681,6 +681,13 @@ class SQLiteDatabase(BaseDatabase):
                 )
             )
 
+        # 2026-12-09: colored session marks. Nullable on purpose — a session
+        # without a mark has no color.
+        if "star_color" not in columns:
+            await conn.execute(
+                text("ALTER TABLE platform_sessions ADD COLUMN star_color VARCHAR(16)")
+            )
+
     async def _ensure_chatui_project_workspace_columns(self, conn) -> None:
         """Ensure chatui_projects has workspace configuration columns."""
         result = await conn.execute(text("PRAGMA table_info(chatui_projects)"))
@@ -3409,7 +3416,7 @@ class SQLiteDatabase(BaseDatabase):
         ``updated_at`` unchanged: the ChatUI session list is ordered by
         ``updated_at DESC``, so a bumped timestamp would jump the starred
         row to the top instead of merely marking it (see
-        ``ChatService.set_session_starred``).
+        ``ChatService.set_session_star``).
 
         ``updated_at`` has a column-level ``onupdate`` (``TimestampMixin``),
         which fires on *any* update of the row, so the column is pinned to
@@ -3427,6 +3434,32 @@ class SQLiteDatabase(BaseDatabase):
                     .where(col(PlatformSession.session_id) == session_id)
                     .values(
                         starred=starred,
+                        updated_at=col(PlatformSession.updated_at),
+                    ),
+                )
+
+    async def set_platform_session_star_color(
+        self, session_id: str, star_color: str | None
+    ) -> None:
+        """Set the mark color of a Platform session.
+
+        Keeps ``updated_at`` pinned like
+        ``set_platform_session_starred`` does: the ChatUI session list is
+        ordered by ``updated_at DESC``, so a bumped timestamp would jump
+        the marked row to the top instead of merely marking it.
+
+        Args:
+            session_id: Session to update.
+            star_color: Hex color of the mark, or None to clear it.
+        """
+        async with self.get_db() as session:
+            session: AsyncSession
+            async with session.begin():
+                await session.execute(
+                    update(PlatformSession)
+                    .where(col(PlatformSession.session_id) == session_id)
+                    .values(
+                        star_color=star_color,
                         updated_at=col(PlatformSession.updated_at),
                     ),
                 )

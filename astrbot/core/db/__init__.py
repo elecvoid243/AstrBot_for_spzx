@@ -1070,6 +1070,22 @@ class BaseDatabase(abc.ABC):
         ...
 
     @abc.abstractmethod
+    async def set_platform_session_star_color(
+        self, session_id: str, star_color: str | None
+    ) -> None:
+        """Set the mark color of a Platform session without touching it.
+
+        Like :meth:`set_platform_session_starred` this keeps
+        ``updated_at`` untouched so marking a session never reorders the
+        ChatUI sidebar.
+
+        Args:
+            session_id: Session to update.
+            star_color: Hex color of the mark, or None to clear it.
+        """
+        ...
+
+    @abc.abstractmethod
     async def delete_platform_session(self, session_id: str) -> None:
         """Delete a Platform session by its ID."""
         ...

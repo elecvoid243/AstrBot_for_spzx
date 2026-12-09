@@ -15,6 +15,38 @@ function readSiblingSource(filename: string): string {
   return readFileSync(fileURLToPath(new URL(filename, import.meta.url)), "utf8");
 }
 
+describe("UserPlainMessagePart height-based fold", () => {
+  // 2026-12-09: a long message is folded because of the space it takes on
+  // screen, not because of how many characters it has. A character cutoff let
+  // 400 characters of prose fill half a page while 400 characters of a path
+  // list stayed two lines, so the budget is the measured rendered height.
+  it("no longer cuts the text by character count", () => {
+    const source = readSiblingSource("./UserPlainMessagePart.vue");
+    expect(source).not.toContain("USER_MESSAGE_COLLAPSE_THRESHOLD");
+    expect(source).not.toContain("cutForPreview");
+  });
+
+  it("measures the rendered block and clamps it to a height budget", () => {
+    const source = readSiblingSource("./UserPlainMessagePart.vue");
+    expect(source).toContain("USER_MESSAGE_COLLAPSE_MAX_HEIGHT");
+    expect(source).toContain("scrollHeight");
+    expect(source).toContain("maxHeight");
+  });
+
+  it("re-measures when the rendered block changes size", () => {
+    const source = readSiblingSource("./UserPlainMessagePart.vue");
+    // Late layout (an image decoding, a late font, a markdown block growing)
+    // must re-decide whether the clamp still applies.
+    expect(source).toContain("ResizeObserver");
+  });
+
+  it("fades the clamped edge instead of covering it with a colour", () => {
+    const source = readSiblingSource("./UserPlainMessagePart.vue");
+    // A background gradient would be wrong on the user bubble in one theme.
+    expect(source).toContain("mask-image");
+  });
+});
+
 describe("UserPlainMessagePart combined comments + references", () => {
   it("parses references from the full message text, not the comments userText", () => {
     const source = readSiblingSource("./UserPlainMessagePart.vue");

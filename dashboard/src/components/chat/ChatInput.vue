@@ -506,20 +506,32 @@
         keys, so getCurrentSelection() below still resolves it).
       -->
       <div class="composer-row">
-        <!-- 2026-12-09: markdown preview of the current draft. It renders
-             above the text field and is hidden while the field is focused,
-             so the user always edits the raw text. -->
-        <div v-if="showMarkdownPreview" class="composer-markdown-preview">
-          <MarkdownMessagePart
-            :content="localPrompt"
-            :refs="null"
-            :is-dark="isDark"
-            :custom-html-tags="chatMarkdownCustomTags"
-          />
-        </div>
         <div class="input-field-shell">
+          <!-- 2026-12-09: with the markdown switch on, an idle draft is shown
+               RENDERED in place of the raw text, inside the composer itself.
+               Clicking it hands the field back so the raw text is edited — a
+               rendered block can never be the editing surface, because its
+               layout does not match the caret positions of the textarea. -->
+          <div
+            v-if="composerRendered"
+            class="composer-markdown-body"
+            role="button"
+            tabindex="0"
+            :aria-label="tm('input.editDraft')"
+            @click="enterDraftEditing"
+            @keydown.enter.prevent="enterDraftEditing"
+            @keydown.space.prevent="enterDraftEditing"
+          >
+            <MarkdownMessagePart
+              :content="localPrompt"
+              :refs="null"
+              :is-dark="isDark"
+              :custom-html-tags="chatMarkdownCustomTags"
+            />
+          </div>
           <input
             v-if="!inputIsMultiline"
+            v-show="!composerRendered"
             ref="inputField"
             v-model="localPrompt"
             @keydown="handleKeyDown"
@@ -542,6 +554,7 @@
           />
           <textarea
             v-else
+            v-show="!composerRendered"
             ref="inputField"
             v-model="localPrompt"
             @keydown="handleKeyDown"
@@ -1136,10 +1149,21 @@ const isDark = computed(
 );
 
 const inputField = ref<HTMLInputElement | HTMLTextAreaElement | null>(null);
-// 2026-12-09: markdown preview of the draft. It renders above the text
-// field and yields to the raw text while the field is focused, so the user
-// always edits the source. Preview is on by default.
-const markdownPreviewEnabled = ref(true);
+// 2026-12-09: markdown mode of the draft. On, an idle draft is shown rendered
+// inside the composer; clicking it returns to the raw field. The choice is a
+// per-browser preference, on by default.
+const MARKDOWN_COMPOSER_STORAGE_KEY = "chatui.markdownComposer";
+const markdownPreviewEnabled = ref(readMarkdownComposerEnabled());
+
+function readMarkdownComposerEnabled(): boolean {
+  if (typeof localStorage === "undefined") return true;
+  return localStorage.getItem(MARKDOWN_COMPOSER_STORAGE_KEY) !== "off";
+}
+
+watch(markdownPreviewEnabled, (enabled) => {
+  if (typeof localStorage === "undefined") return;
+  localStorage.setItem(MARKDOWN_COMPOSER_STORAGE_KEY, enabled ? "on" : "off");
+});
 const inputFocused = ref(false);
 const chatMarkdownCustomTags = CHAT_MARKDOWN_CUSTOM_TAGS;
 // The composer preview renders through the same chat markdown pipeline as the
@@ -1555,15 +1579,36 @@ const localPrompt = computed({
   },
 });
 
-// 2026-12-09: the markdown preview mirrors the draft while the composer is
-// idle. It stays hidden while the text field has focus so the user always
-// edits the raw text, and reappears on blur.
-const showMarkdownPreview = computed(
+// 2026-12-09: the draft is shown rendered while the field is idle. Focusing the
+// field switches back to the raw text, and blurring renders the draft again.
+const composerRendered = computed(
   () =>
     markdownPreviewEnabled.value &&
     !inputFocused.value &&
     localPrompt.value.trim().length > 0,
 );
+
+/**
+ * Hand the composer back to the raw field.
+ *
+ * A rendered block cannot host a caret: its layout (headings, lists, bold)
+ * does not match the textarea grid, so clicking it must switch modes rather
+ * than position a cursor. The caret goes to the end, which is where a draft is
+ * usually continued.
+ */
+function enterDraftEditing() {
+  inputFocused.value = true;
+  void nextTick(() => {
+    focusInput();
+    // The field was display:none while rendered, so its stored height was
+    // measured in an empty layout; measure it again now that it is visible.
+    autoResize();
+    const field = inputField.value;
+    if (!field) return;
+    const end = field.value.length;
+    field.setSelectionRange(end, end);
+  });
+}
 
 // 2026-12-09: next-step suggestion. The model proposes the line the user could
 // send next; the composer renders it as its placeholder, so it never competes
@@ -2835,23 +2880,24 @@ defineExpose({
   flex-shrink: 0;
 }
 
-/* 2026-12-09: markdown preview of the draft, rendered above the text
-   field. It is scrollable so a long draft cannot push the composer
-   out of the viewport. */
-.composer-markdown-preview {
+/* 2026-12-09: rendered draft, shown in place of the raw field while the
+   composer is idle. It shares the field's metrics so switching modes does
+   not make the composer jump, and scrolls instead of pushing it off screen. */
+.composer-markdown-body {
   width: 100%;
-  max-height: 30vh;
+  min-width: 0;
+  min-height: 28px;
+  max-height: min(48vh, 420px);
   overflow-y: auto;
-  padding: 8px 12px 0;
-  font-size: 14px;
-  line-height: 1.6;
-  color: rgba(var(--v-theme-on-surface), 0.85);
-  border-bottom: 1px solid rgba(var(--v-theme-on-surface), 0.08);
+  padding: 2px 0;
+  font-size: 16px;
+  line-height: 24px;
+  cursor: text;
 }
 
-/* Links in the preview must not navigate away from the chat, but the
+/* Links in the rendered draft must not navigate away from the chat, but the
    surrounding text must stay selectable. */
-.composer-markdown-preview :deep(a) {
+.composer-markdown-body :deep(a) {
   pointer-events: none;
 }
 

@@ -11,27 +11,62 @@
      and the user text renders as markdown by default (raw / rendered toggle).
      Both states live in this component instance, i.e. per message. -->
 <template>
-  <div class="user-plain-part">
+  <div
+    class="user-plain-part"
+    :class="{ 'user-plain-part--with-mode': showModeButton }"
+  >
+    <!-- 2026-12-09: the fold is a height clamp, not a cut string. The full
+         text always renders, so expanding costs no re-render and a fenced
+         code block is never sliced; the toggle only appears when the
+         rendered block would actually take more vertical space than the
+         budget, which is what the clamp is for. -->
     <div
       v-if="userText"
+      ref="contentRef"
       class="plain-content"
-      :class="{ 'plain-content--rendered': markdownEnabled }"
+      :class="{
+        'plain-content--rendered': markdownEnabled,
+        'plain-content--clamped': clamped,
+      }"
+      :style="
+        clamped ? { maxHeight: `${USER_MESSAGE_COLLAPSE_MAX_HEIGHT}px` } : undefined
+      "
     >
       <MarkdownMessagePart
         v-if="markdownEnabled"
-        :content="visibleText"
+        :content="userText"
         :refs="refs"
         :is-dark="isDark"
         :custom-html-tags="customHtmlTags"
       />
-      <template v-else>{{ visibleText }}</template>
+      <template v-else>{{ userText }}</template>
     </div>
     <FileReviewCommentsCard v-if="review" :review="review" />
     <FileReferencesCard v-if="references" :block="references" />
     <SkillRequestCard v-if="skillRequest" :block="skillRequest" />
-    <div v-if="showActions" class="user-plain-actions">
+    <!-- 2026-12-09: the raw/rendered switch is an icon in the bubble's top
+         right, mirroring the composer's markdown button, so it reads as a
+         display mode instead of a second sentence next to the message. -->
+    <button
+      v-if="showModeButton"
+      type="button"
+      class="user-plain-mode"
+      :title="markdownEnabled ? tm('message.viewRaw') : tm('message.viewRendered')"
+      :aria-label="markdownEnabled ? tm('message.viewRaw') : tm('message.viewRendered')"
+      :aria-pressed="markdownEnabled"
+      @click.stop="rawMode = !rawMode"
+      @mouseup.stop
+    >
+      <span
+        class="mdi"
+        :class="
+          markdownEnabled ? 'mdi-language-markdown' : 'mdi-language-markdown-outline'
+        "
+        aria-hidden="true"
+      />
+    </button>
+    <div v-if="collapsible" class="user-plain-actions">
       <button
-        v-if="collapsible"
         type="button"
         class="user-plain-action user-plain-action--expand"
         :aria-expanded="expanded"
@@ -40,20 +75,12 @@
       >
         {{ expanded ? tm("message.collapse") : tm("message.expand") }}
       </button>
-      <button
-        type="button"
-        class="user-plain-action user-plain-action--mode"
-        @click.stop="rawMode = !rawMode"
-        @mouseup.stop
-      >
-        {{ markdownEnabled ? tm("message.viewRaw") : tm("message.viewRendered") }}
-      </button>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useModuleI18n } from "@/i18n/composables";
 import { parseFileReviewComments } from "@/utils/parseFileReviewComments";
 import { parseFileReferences } from "@/utils/parseFileReferences";
@@ -88,11 +115,15 @@ const props = withDefaults(
 
 const { tm } = useModuleI18n("features/chat");
 
-// Long user messages are folded to this many characters. The preview cuts on
-// a paragraph/line boundary near the end of the window so a fenced code
-// block is not sliced in half.
-const USER_MESSAGE_COLLAPSE_THRESHOLD = 400;
-const COLLAPSE_BOUNDARY_SEARCH_RATIO = 0.4;
+// 2026-12-09: a long user message is folded by HEIGHT, not by character
+// count. What matters is how much of the transcript it pushes off screen —
+// 400 characters of a poem fill half a page while 400 characters of a path
+// list stay two lines — so the budget is the rendered height itself.
+const USER_MESSAGE_COLLAPSE_MAX_HEIGHT = 400;
+// Rounding and sub-pixel line heights can exceed the budget by a pixel or
+// two without the clamp actually hiding a line; below this the toggle would
+// appear for nothing.
+const COLLAPSE_HEIGHT_TOLERANCE = 4;
 
 // computeds cache on props.text, so each parse runs once per text change
 // rather than on every re-render of the (potentially long) message list.
@@ -126,49 +157,65 @@ const expanded = ref(false);
 const rawMode = ref(false);
 
 const markdownEnabled = computed(() => !props.remote && !rawMode.value);
-const collapsible = computed(
-  () => !props.remote && userText.value.length > USER_MESSAGE_COLLAPSE_THRESHOLD,
-);
-// Remote transcripts are never folded: they have no expand control, so a cut
-// preview would hide content with no way to reveal it again.
-const visibleText = computed(() =>
-  expanded.value || props.remote
-    ? userText.value
-    : cutForPreview(userText.value),
-);
-const showActions = computed(
-  () => !props.remote && Boolean(userText.value),
+
+// Measured height of the rendered block. The clip is a CSS max-height, so the
+// inner element keeps its natural height and stays readable to the observer
+// even while the visible box is clamped.
+const contentRef = ref<HTMLElement | null>(null);
+const contentHeight = ref(0);
+let contentObserver: ResizeObserver | null = null;
+
+function measureContent(): void {
+  contentHeight.value = contentRef.value?.scrollHeight ?? 0;
+}
+
+function observeContent(): void {
+  if (typeof ResizeObserver === "undefined") return;
+  contentObserver?.disconnect();
+  contentObserver = null;
+  if (!contentRef.value) return;
+  // Late layout changes (an image decoding, a late font, a markdown block
+  // growing) must re-decide whether the clamp applies at all.
+  contentObserver = new ResizeObserver(() => measureContent());
+  contentObserver.observe(contentRef.value);
+}
+
+onMounted(() => {
+  measureContent();
+  observeContent();
+});
+
+onBeforeUnmount(() => {
+  contentObserver?.disconnect();
+  contentObserver = null;
+});
+
+watch(
+  [() => userText.value, markdownEnabled],
+  () => {
+    void nextTick(() => {
+      measureContent();
+      observeContent();
+    });
+  },
 );
 
-/**
- * Cut a long user message down to a preview.
- *
- * The cut prefers a paragraph break, then a line break, and only accepts a
- * boundary found in the last 40% of the window so the preview stays close
- * to the threshold. Cutting on a boundary keeps a fenced code block from
- * being sliced in half.
- *
- * Args:
- *   text: Full user text of the message.
- *
- * Returns:
- *   The preview text (ellipsis appended) when the text is longer than the
- *   collapse threshold, otherwise the text unchanged.
- */
-function cutForPreview(text: string): string {
-  if (text.length <= USER_MESSAGE_COLLAPSE_THRESHOLD) return text;
-  const window = text.slice(0, USER_MESSAGE_COLLAPSE_THRESHOLD);
-  const searchFrom = Math.floor(
-    USER_MESSAGE_COLLAPSE_THRESHOLD * (1 - COLLAPSE_BOUNDARY_SEARCH_RATIO),
-  );
-  const paragraphBreak = window.lastIndexOf("\n\n");
-  const lineBreak = window.lastIndexOf("\n");
-  let cut = -1;
-  if (paragraphBreak >= searchFrom) cut = paragraphBreak;
-  else if (lineBreak >= searchFrom) cut = lineBreak;
-  const head = cut > 0 ? window.slice(0, cut) : window;
-  return `${head.trimEnd()}…`;
-}
+// Remote transcripts are never folded: they expose no expand control, so a
+// clamp would hide content with no way to reveal it again.
+const collapsible = computed(
+  () =>
+    !props.remote &&
+    contentHeight.value >
+      USER_MESSAGE_COLLAPSE_MAX_HEIGHT + COLLAPSE_HEIGHT_TOLERANCE,
+);
+const clamped = computed(
+  () => collapsible.value && !expanded.value && Boolean(userText.value),
+);
+// Remote transcripts expose no display switch: their markdown pipeline is
+// sandboxed, so a rendered view there is not the same document.
+const showModeButton = computed(
+  () => !props.remote && Boolean(userText.value),
+);
 </script>
 
 <style scoped>
@@ -178,14 +225,81 @@ function cutForPreview(text: string): string {
   white-space: pre-wrap;
 }
 
+/* 2026-12-09: the fold is a max-height clamp on the rendered block, so the
+   full text stays in the DOM (a clamped element still reports the full
+   scrollHeight) and expanding is instant. The mask fades the last lines
+   instead of covering them with a colour, which stays correct on the user
+   bubble in both themes. */
+.plain-content--clamped {
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    #000 calc(100% - 40px),
+    transparent
+  );
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 40px), transparent);
+}
+
 /* The markdown renderer lays out its own blocks, so the raw-text
    white-space rule must not leak into it. */
 .plain-content--rendered {
   white-space: normal;
 }
 
-/* Compact action row under the user text: the fold toggle and the
-   raw/rendered switch of a single bubble. */
+/* 2026-12-09: the rendered draft uses the bubble's own text size. The chat
+   markdown root sets the agent body step (0.875rem) for a 15px user bubble,
+   so a rendered message would otherwise change size when the display mode
+   toggles. 1em resolves against the bubble instead of the chat body. */
+.plain-content--rendered :deep(.chat-markdown.markstream-vue) {
+  --ms-text-body: 1em;
+  font-size: 1em;
+}
+
+/* 2026-12-09: the raw/rendered switch sits in the bubble's top-right corner
+   as an icon, mirroring the composer's markdown button. It stays quiet until
+   the bubble is hovered or the button is focused. */
+.user-plain-part {
+  position: relative;
+}
+
+/* Reserve the icon's width so a long first line never runs under it. */
+.user-plain-part--with-mode .plain-content {
+  padding-right: 22px;
+}
+
+.user-plain-mode {
+  position: absolute;
+  top: 0;
+  right: -2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  opacity: 0.5;
+  transition: opacity 0.15s ease, background-color 0.15s ease;
+}
+
+.user-plain-mode:hover,
+.user-plain-mode:focus-visible {
+  opacity: 1;
+  background: rgba(var(--v-theme-on-surface), 0.08);
+  outline: none;
+}
+
+.user-plain-mode .mdi {
+  font-size: 15px;
+  line-height: 1;
+}
+
+/* Compact action row under the user text: only the fold toggle now; the
+   display switch moved to the corner. */
 .user-plain-actions {
   display: flex;
   align-items: center;

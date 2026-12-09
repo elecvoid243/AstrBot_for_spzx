@@ -117,6 +117,7 @@ from ..context.budget_notice import (
     HANDOFF_NOTICE,
     PLANNING_NOTICE,
     SYSTEM_NOTICE_PREFIX,
+    WINDOW_RESUME_TEXT,
     WRAP_UP_NOTICE,
 )
 from ..context.compressor import ContextCompressor
@@ -1867,6 +1868,49 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             and message.content.startswith(_BUDGET_NOTICE_PREFIXES)
         )
 
+    def _inject_window_resume_notice(
+        self, messages: list[Message], *, just_reset: bool | None = None
+    ) -> list[Message]:
+        """Append the recovery order on the request that opens a new window.
+
+        A memory plugin injects its own search guide into the trailing user
+        message, so the kernel's system-prompt recovery order loses to it on
+        recency. This one-shot control text sits where that guide sits, and it
+        only appears when the competing cross-session tool is actually exposed.
+
+        Args:
+            messages: Model-visible history after compaction and budget notices.
+            just_reset: Override for "this request opened a new window";
+                defaults to the runner's own flag.
+
+        Returns:
+            The same list, plus one internal notice when a reset just happened,
+            no notice already occupies the tail, and ``conversation_search``
+            is part of this request's tool set.
+        """
+        if (
+            getattr(self.request_context_manager.config, "strategy", "llm_compress")
+            != "token_budget"
+        ):
+            return messages
+        if just_reset is None:
+            just_reset = self._window_just_reset
+        if not just_reset:
+            return messages
+        if messages and self._is_budget_notice(messages[-1]):
+            # One control message per model call: a budget or resume notice
+            # already occupies the tail.
+            return messages
+        func_tool = getattr(getattr(self, "req", None), "func_tool", None)
+        competing = func_tool.get_tool("conversation_search") if func_tool else None
+        if competing is None or not bool(getattr(competing, "active", True)):
+            # Without the competing cross-session tool there is nothing to
+            # disambiguate; the system prompt's recovery order is enough.
+            return messages
+        message = Message(role="user", content=WINDOW_RESUME_TEXT)
+        message.internal = True
+        return [*messages, message]
+
     def _context_window_notice(self) -> str:
         """Render the window identity the model needs to navigate the archive.
 
@@ -2270,6 +2314,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             reset_now = manual_reset
         if stage == "main":
             checked = self._inject_budget_notices(checked, just_reset=reset_now)
+            checked = self._inject_window_resume_notice(checked, just_reset=reset_now)
             self.run_context.messages = checked
         contexts = self._sanitize_contexts_for_provider(checked)
         if contexts and isinstance(contexts[0], dict):

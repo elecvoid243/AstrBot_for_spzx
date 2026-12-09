@@ -169,6 +169,35 @@ async def test_search_finds_hits_and_rejects_blank_queries(archive_root):
     assert history_archive.search("umo:a", "   ") == []
 
 
+@pytest.mark.asyncio
+async def test_search_spends_its_limit_on_the_newest_window(archive_root):
+    await history_archive.append_window(
+        "umo:a", _window("w1", seq=0), [Message(role="user", content="needle old")]
+    )
+    await history_archive.append_window(
+        "umo:a",
+        _window("w2", seq=1, prev_id="w1"),
+        [Message(role="user", content="needle new")],
+    )
+
+    hits = history_archive.search("umo:a", "needle", limit=1)
+
+    assert [hit["window_id"] for hit in hits] == ["w2"]
+
+
+@pytest.mark.asyncio
+async def test_read_window_accepts_a_negative_offset(archive_root):
+    await history_archive.append_window(
+        "umo:a",
+        _window(),
+        [Message(role="user", content=f"m{i}") for i in range(5)],
+    )
+
+    tail = history_archive.read_window("umo:a", "w1", offset=-2, limit=5)
+
+    assert [item["content"] for item in tail] == ["m3", "m4"]
+
+
 def test_discarded_prefix_matches_the_reset_boundary():
     truncator = ContextTruncator()
     messages = [

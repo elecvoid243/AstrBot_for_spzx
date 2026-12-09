@@ -7,6 +7,7 @@ import pytest
 from astrbot.core.agent.context.compaction_region import select_compaction_range
 from astrbot.core.agent.message import Message, WindowState
 from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
+from astrbot.core.agent.tool import FunctionTool, ToolSet
 
 
 class CharTokenCounter:
@@ -20,6 +21,7 @@ def runner_factory(
     strategy="token_budget",
     window_state=None,
     last_compression=None,
+    func_tool=None,
 ):
     """Build a runner with only the compression state the injector reads."""
     runner = object.__new__(ToolLoopAgentRunner)
@@ -30,7 +32,22 @@ def runner_factory(
         last_compression=last_compression,
         last_budget_usage=usage,
     )
+    runner.req = SimpleNamespace(func_tool=func_tool)
     return runner
+
+
+def tool_set(*names):
+    """Build a request tool set carrying the given names."""
+    return ToolSet(
+        tools=[
+            FunctionTool(
+                name=name,
+                description=f"{name} tool",
+                parameters={"type": "object", "properties": {}},
+            )
+            for name in names
+        ]
+    )
 
 
 def test_planning_notice_injected_once_at_half_budget():
@@ -81,9 +98,9 @@ def test_wrap_up_and_handoff_notices_fire_at_their_thresholds():
     assert third[-1].internal is True
     assert "90%" in third[-1].content
     assert "notes_write" in third[-1].content
-    assert "write or update a detailed handoff note" in third[-1].content
-    assert "Choose a descriptive path if you are creating it" in third[-1].content
-    assert "Confirm the write succeeded before calling new_context" in third[-1].content
+    assert "use notes_write to record the user's goal and" in third[-1].content
+    assert "decisions and reasons" in third[-1].content
+    assert "Confirm the note was written, then call new_context" in third[-1].content
     assert runner.window_state.notice_level == 90
     assert runner._inject_budget_notices(third + follow_up) == third + follow_up
 
@@ -199,3 +216,52 @@ def test_range_selector_ignores_internal_notice():
     # message stays outside the compactable range.
     assert selected.start == 1
     assert selected.end == 2
+
+
+def test_resume_notice_fires_once_when_conversation_search_is_exposed():
+    runner = runner_factory(func_tool=tool_set("conversation_search"))
+    messages = [Message(role="user", content="continue")]
+
+    first = runner._inject_window_resume_notice(messages, just_reset=True)
+    second = runner._inject_window_resume_notice(first, just_reset=True)
+
+    assert len(first) == 2
+    assert first[-1].internal is True
+    assert first[-1].content.startswith("[SYSTEM NOTICE]")
+    assert "notes_read" in first[-1].content
+    assert "history_read" in first[-1].content
+    assert "may return messages from other conversations" in first[-1].content
+    assert "Verify recovered facts" not in first[-1].content
+    assert second == first
+
+
+def test_resume_notice_is_skipped_without_the_competing_tool():
+    runner = runner_factory(func_tool=tool_set("history_read", "notes_read"))
+    messages = [Message(role="user", content="continue")]
+
+    assert runner._inject_window_resume_notice(messages, just_reset=True) == messages
+
+
+def test_resume_notice_is_skipped_without_a_tool_set():
+    runner = runner_factory(func_tool=None)
+    messages = [Message(role="user", content="continue")]
+
+    assert runner._inject_window_resume_notice(messages, just_reset=True) == messages
+
+
+def test_resume_notice_is_skipped_for_llm_compress():
+    runner = runner_factory(
+        strategy="llm_compress", func_tool=tool_set("conversation_search")
+    )
+    messages = [Message(role="user", content="continue")]
+
+    assert runner._inject_window_resume_notice(messages, just_reset=True) == messages
+
+
+def test_resume_notice_does_not_stack_on_a_budget_notice():
+    runner = runner_factory(func_tool=tool_set("conversation_search"))
+    notice = Message(role="user", content="[SYSTEM NOTICE] existing")
+    notice.internal = True
+    messages = [Message(role="user", content="continue"), notice]
+
+    assert runner._inject_window_resume_notice(messages, just_reset=True) == messages

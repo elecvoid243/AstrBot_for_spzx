@@ -2,7 +2,8 @@
 
 These strings are English control messages sent to the model. The four budget
 levels move the model from planning to handoff. The exhausted notice applies
-when trimming cannot free enough room.
+when trimming cannot free enough room. The resume notice orders the recovery
+that follows a window reset.
 """
 
 SYSTEM_NOTICE_PREFIX = "[SYSTEM NOTICE]"
@@ -42,4 +43,15 @@ EXHAUSTED_TEXT = (
     "further. Give the current result without starting new tool calls other "
     "than notes_read or history_read. If the task is unfinished, state what "
     "is verified, what remains, and what prevents continuation."
+)
+
+WINDOW_RESUME_TEXT = (
+    f"{SYSTEM_NOTICE_PREFIX} A new context window just started; the previous "
+    "window was archived. Restore the current task in this order: (1) call "
+    "notes_list and read the handoff note with notes_read; (2) read the "
+    "previous window's tail with history_read (a negative offset counts back "
+    "from the end), or locate the topic with history_search. Do not call "
+    "conversation_search to reconstruct the current task: it may return "
+    "messages from other conversations and is not a trustworthy source for "
+    "this work."
 )

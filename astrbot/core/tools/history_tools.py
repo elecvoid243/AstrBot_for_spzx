@@ -169,7 +169,8 @@ class HistoryReadTool(FunctionTool[AstrAgentContext]):
     name: str = "history_read"
     description: str = (
         "Read messages from one archived context window of this conversation. "
-        "Use history_list_windows first to find a window id."
+        "Use history_list_windows first to find a window id. A negative offset "
+        "counts back from the end, so the latest items take one call."
     )
     parameters: dict = Field(
         default_factory=lambda: {
@@ -181,7 +182,10 @@ class HistoryReadTool(FunctionTool[AstrAgentContext]):
                 },
                 "offset": {
                     "type": "integer",
-                    "description": "First item index (default 0).",
+                    "description": (
+                        "First item index (default 0); negative counts back "
+                        "from the end, where -1 is the last item."
+                    ),
                 },
                 "limit": {
                     "type": "integer",

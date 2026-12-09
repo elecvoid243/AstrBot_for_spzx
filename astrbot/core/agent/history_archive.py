@@ -331,7 +331,7 @@ def read_window(
     Args:
         umo: Unified message origin of the session.
         window_id: Window to read.
-        offset: First item index.
+        offset: First item index; negative counts back from the end.
         limit: Maximum number of items.
 
     Returns:
@@ -340,7 +340,8 @@ def read_window(
     items = _read_items(archive_dir(umo), window_id)
     if items is None:
         return None
-    start = max(0, offset)
+    start = len(items) + offset if offset < 0 else offset
+    start = max(0, start)
     end = start + max(1, limit)
     return [_bounded_item(item) for item in items[start:end]]
 
@@ -393,15 +394,17 @@ def search(
         limit: Maximum number of hits.
 
     Returns:
-        Hits with window, item index, role and snippet; empty when nothing
-        matches or the umo has no archive.
+        Hits with window, item index, role and snippet, newest window first;
+        empty when nothing matches or the umo has no archive.
     """
     needle = query.strip().lower()
     if not needle:
         return []
     directory = archive_dir(umo)
     hits: list[dict[str, Any]] = []
-    for entry in _read_index(directory, umo)["windows"]:
+    # Newest window first: a bounded hit list must spend its budget on the
+    # most recent work, not on the oldest archive.
+    for entry in reversed(_read_index(directory, umo)["windows"]):
         current_id = entry.get("window_id")
         if window_id is not None and current_id != window_id:
             continue

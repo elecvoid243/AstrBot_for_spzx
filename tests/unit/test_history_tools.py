@@ -118,3 +118,18 @@ async def test_read_returns_items(archive_root):
     items = json.loads(await HistoryReadTool().call(_context("umo:a"), window_id="w1"))
 
     assert items[0]["content"] == "alpha"
+
+
+@pytest.mark.asyncio
+async def test_read_negative_offset_returns_the_tail(archive_root):
+    await history_archive.append_window(
+        "umo:a",
+        WindowState(id="w1"),
+        [Message(role="user", content=f"m{i}") for i in range(4)],
+    )
+
+    items = json.loads(
+        await HistoryReadTool().call(_context("umo:a"), window_id="w1", offset=-1)
+    )
+
+    assert [item["content"] for item in items] == ["m3"]

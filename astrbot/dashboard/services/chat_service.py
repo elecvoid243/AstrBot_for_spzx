@@ -144,6 +144,44 @@ NEXT_STEP_SUGGESTION_PREAMBLE = (
     "The following is the recent conversation between the user and an AI "
     "assistant, in chronological order. Long content has been truncated."
 )
+# Answers a model produces when it decided there is nothing to suggest. They
+# carry no content yet are not empty, so a bare "无" would otherwise be
+# rendered as a suggestion named "nothing". Matched against the same
+# normalized line the composer would show, so "无。" and 「无」 are caught too.
+NEXT_STEP_SUGGESTION_EMPTY_ANSWERS = frozenset(
+    {
+        "无",
+        "没有",
+        "暂无",
+        "无建议",
+        "没有建议",
+        "暂无建议",
+        "无后续",
+        "无内容",
+        "无需",
+        "无需要",
+        "略",
+        "空",
+        "none",
+        "no",
+        "nothing",
+        "n/a",
+        "n a",
+        "na",
+        "null",
+        "nil",
+        "undefined",
+        "empty",
+        "no suggestion",
+        "no suggestions",
+        "no action",
+        "no actions",
+        "no next step",
+        "no next steps",
+    }
+)
+# A line made only of these carries no request either.
+NEXT_STEP_SUGGESTION_EMPTY_MARKERS = frozenset({"-", "--", "---", "—", "…", "……"})
 
 
 def normalize_next_step_suggestion(raw: object) -> str:
@@ -170,7 +208,36 @@ def normalize_next_step_suggestion(raw: object) -> str:
         line = line[1:-1].strip()
     if not line or len(line) > NEXT_STEP_SUGGESTION_MAX_CHARS:
         return ""
+    if _is_content_free_answer(line):
+        return ""
     return line
+
+
+def _is_content_free_answer(line: str) -> bool:
+    """Report whether an answer says "nothing to suggest" in words.
+
+    Models answer "无" / "none" instead of returning an empty reply, and a
+    placeholder reading "无" is worse than no placeholder at all. The check
+    compares the display line with emphasis and trailing punctuation removed,
+    so it fires on a bare sentinel and never on a real request that happens to
+    mention one.
+
+    Args:
+        line: Normalized suggestion line.
+
+    Returns:
+        True when the line carries no request.
+    """
+    key = line.strip().strip("*`").strip()
+    key = key.strip("\"'“”「」").strip()
+    key = key.rstrip("。.!！?？…、,，;；:：").strip()
+    key = " ".join(key.split()).lower()
+    if not key:
+        return True
+    return (
+        key in NEXT_STEP_SUGGESTION_EMPTY_ANSWERS
+        or key in NEXT_STEP_SUGGESTION_EMPTY_MARKERS
+    )
 
 
 def _history_text_parts(content: object) -> str:

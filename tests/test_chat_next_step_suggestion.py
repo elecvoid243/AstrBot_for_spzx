@@ -87,6 +87,33 @@ def test_normalize_empty_input():
     assert normalize_next_step_suggestion("   \n  ") == ""
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "无",
+        "无。",
+        "「无」",
+        "**无**",
+        "没有建议",
+        "暂无建议。",
+        "None",
+        "none.",
+        "N/A",
+        "-",
+        "—",
+        "……",
+    ],
+)
+def test_normalize_rejects_a_content_free_answer(answer):
+    """A model that means "nothing" often says so instead of returning empty."""
+    assert normalize_next_step_suggestion(answer) == ""
+
+
+def test_normalize_keeps_a_real_answer_that_mentions_nothing():
+    """Only a bare sentinel is dropped; a sentence that mentions one is kept."""
+    assert normalize_next_step_suggestion("无建议？先看完再做") == "无建议？先看完再做"
+
+
 def test_clip_keeps_head_and_tail():
     """A reply states its next step last, so the tail must survive clipping."""
     clipped = _clip_head_tail("a" * 100 + "TAIL", 40, 0.5)

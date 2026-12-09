@@ -635,6 +635,7 @@ export type ChatSessionMetadata = {
     created_at: (string) | null;
     updated_at: (string) | null;
     starred: boolean;
+    star_color?: (string) | null;
     session_type?: 'workflow_run';
     run_conversation?: RunConversationSummary;
     archived?: boolean;
@@ -645,6 +646,10 @@ export type session_type = 'workflow_run';
 export type ChatSessionPatchRequest = {
     display_name?: string;
     starred?: boolean;
+    /**
+     * Hex color of the session mark. An empty string clears the color of an existing mark.
+     */
+    star_color?: (string) | null;
 };
 
 export type ChatSessionSelectionRequest = {

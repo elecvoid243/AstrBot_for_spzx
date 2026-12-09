@@ -9,6 +9,22 @@ class OpenModel(BaseModel):
     model_config = ConfigDict(extra="allow")
 
 
+# 2026-12-09: the ChatUI sidebar marks a session with one of these colors.
+# The dashboard frontend owns the same palette and only ever sends one of
+# these hex values, so the API rejects anything else instead of storing an
+# arbitrary CSS color.
+SESSION_STAR_COLORS: tuple[str, ...] = (
+    "#ef5350",
+    "#ff7043",
+    "#f9a825",
+    "#66bb6a",
+    "#26a69a",
+    "#42a5f5",
+    "#ab47bc",
+    "#212121",
+)
+
+
 class BrowserControlSessionRequest(BaseModel):
     """Bind a short-lived browser control connection to an owned chat."""
 
@@ -228,6 +244,9 @@ class RunConversationArchiveRequest(BaseModel):
 class ChatSessionPatchRequest(OpenModel):
     display_name: str | None = None
     starred: bool | None = None
+    star_color: str | None = None
+    """Hex color of the session mark. An empty string clears the color; the
+    field being absent leaves the current color untouched."""
 
 
 class GoalActionRequest(OpenModel):
@@ -359,6 +378,7 @@ class ChatSessionMetadata(BaseModel):
     created_at: str | None
     updated_at: str | None
     starred: bool
+    star_color: str | None = None
     session_type: Literal["workflow_run"] | None = None
     run_conversation: RunConversationSummary | None = None
     archived: bool | None = None

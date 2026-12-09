@@ -506,6 +506,17 @@
         keys, so getCurrentSelection() below still resolves it).
       -->
       <div class="composer-row">
+        <!-- 2026-12-09: markdown preview of the current draft. It renders
+             above the text field and is hidden while the field is focused,
+             so the user always edits the raw text. -->
+        <div v-if="showMarkdownPreview" class="composer-markdown-preview">
+          <MarkdownMessagePart
+            :content="localPrompt"
+            :refs="null"
+            :is-dark="isDark"
+            :custom-html-tags="chatMarkdownCustomTags"
+          />
+        </div>
         <div class="input-field-shell">
           <input
             v-if="!inputIsMultiline"
@@ -516,6 +527,7 @@
             @compositionstart="handleCompositionStart"
             @compositionend="handleCompositionEnd"
             @compositioncancel="handleCompositionEnd"
+            @focus="handleFocus"
             @blur="handleBlur"
             @paste="handlePaste"
             :disabled="disabled"
@@ -537,6 +549,7 @@
             @compositionstart="handleCompositionStart"
             @compositionend="handleCompositionEnd"
             @compositioncancel="handleCompositionEnd"
+            @focus="handleFocus"
             @blur="handleBlur"
             @paste="handlePaste"
             :disabled="disabled"
@@ -728,6 +741,30 @@
                 }}
               </v-tooltip>
             </v-btn>
+            <!-- 2026-12-09: markdown preview toggle for the draft. It sits
+                 with the other ghost controls and opens the preview above
+                 the text field. -->
+            <v-btn
+              icon
+              variant="text"
+              class="composer-ghost-btn"
+              :aria-label="tm('input.markdownPreview')"
+              :aria-pressed="markdownPreviewEnabled"
+              @click="markdownPreviewEnabled = !markdownPreviewEnabled"
+            >
+              <v-icon
+                :icon="
+                  markdownPreviewEnabled
+                    ? 'mdi-language-markdown'
+                    : 'mdi-language-markdown-outline'
+                "
+                variant="text"
+                plain
+              ></v-icon>
+              <v-tooltip activator="parent" location="top">
+                {{ tm("input.markdownPreview") }}
+              </v-tooltip>
+            </v-btn>
             <v-btn
               icon
               v-if="isRunning && !canSend"
@@ -886,6 +923,11 @@ import GoalMenuItem from "./GoalMenuItem.vue";
 import { useSkillGuide } from "@/composables/useSkillGuide";
 import type { ContextCompressionEntry } from "@/composables/contextCompressionNotice";
 import ChatContextUsage from "./ChatContextUsage.vue";
+import MarkdownMessagePart from "./message_list_comps/MarkdownMessagePart.vue";
+import {
+  CHAT_MARKDOWN_CUSTOM_TAGS,
+  registerChatMarkdownComponents,
+} from "./chatMarkdownComponents";
 import CommentsPreviewDialog from "./CommentsPreviewDialog.vue";
 import { useSpcodeProjectStatus } from "@/composables/useSpcodeProjectStatus";
 import { useSpcodeCodegraphStatus } from "@/composables/useSpcodeCodegraphStatus";
@@ -1075,6 +1117,25 @@ const isDark = computed(
 );
 
 const inputField = ref<HTMLInputElement | HTMLTextAreaElement | null>(null);
+// 2026-12-09: markdown preview of the draft. It renders above the text
+// field and yields to the raw text while the field is focused, so the user
+// always edits the source. Preview is on by default.
+const markdownPreviewEnabled = ref(true);
+const inputFocused = ref(false);
+const chatMarkdownCustomTags = CHAT_MARKDOWN_CUSTOM_TAGS;
+// The composer preview renders through the same chat markdown pipeline as the
+// message list, so the custom components must be registered even when the
+// list is absent (e.g. the subagent composer). Registration is idempotent.
+registerChatMarkdownComponents();
+// 2026-12-09: the preview mirrors the draft while the composer is idle. It
+// stays hidden while the text field has focus so the user always edits the
+// raw text, and reappears on blur.
+const showMarkdownPreview = computed(
+  () =>
+    markdownPreviewEnabled.value &&
+    !inputFocused.value &&
+    localPrompt.value.trim().length > 0,
+);
 const imageInputRef = ref<HTMLInputElement | null>(null);
 const providerSelectorAvailable = ref(true);
 const isReplyClosing = ref(false);
@@ -1867,8 +1928,14 @@ function handleInput() {
   }
 }
 
+/** Track the text field focus so the markdown preview can hide while editing. */
+function handleFocus() {
+  inputFocused.value = true;
+}
+
 /** 处理 blur 事件，延迟关闭命令提示以允许点击 */
 function handleBlur() {
+  inputFocused.value = false;
   clearCompositionState();
   // 延迟关闭，避免点击候选项时面板已消失
   setTimeout(() => {
@@ -3581,6 +3648,25 @@ defineExpose({
   .pending-follow-up-row__actions {
     opacity: 1;
   }
+}
+
+/* 2026-12-09: markdown preview of the composer draft. It sits above the
+   field so the raw text stays the editable source. */
+.composer-markdown-preview {
+  width: 100%;
+  max-height: 30vh;
+  overflow-y: auto;
+  padding: 8px 12px 0;
+  font-size: 14px;
+  line-height: 1.6;
+  color: rgba(var(--v-theme-on-surface), 0.85);
+  border-bottom: 1px solid rgba(var(--v-theme-on-surface), 0.08);
+}
+
+/* Links in the preview must not navigate away from the chat, but the
+   surrounding text must stay selectable. */
+.composer-markdown-preview :deep(a) {
+  pointer-events: none;
 }
 
 </style>

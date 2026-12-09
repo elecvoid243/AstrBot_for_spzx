@@ -182,6 +182,20 @@
           <span class="sidebar-group-title">{{
             tm("remoteConnections.local")
           }}</span>
+          <!-- 2026-12-09 "parents only" display mode: derived sessions fold
+               under the session they came from. Always visible (unlike the
+               run/chats scope switch, which needs run support enabled). -->
+          <button
+            type="button"
+            class="sidebar-scope-btn sidebar-tree-toggle"
+            :class="{ active: parentSessionsOnly }"
+            :aria-pressed="parentSessionsOnly"
+            :title="tm('conversation.tree.toggle')"
+            :aria-label="tm('conversation.tree.toggle')"
+            @click="toggleParentSessionsOnly()"
+          >
+            <v-icon size="16">mdi-file-tree-outline</v-icon>
+          </button>
           <!-- Two exclusive scopes: ordinary chats or workflow runs. Icons
                only, so the header row stays one line and the switch does not
                compete with the section title for width. -->
@@ -214,6 +228,41 @@
               <v-icon size="16">mdi-source-branch</v-icon>
             </button>
           </div>
+        </div>
+        <!-- 2026-12-09: filter the sidebar by the mark color of a
+             session. The filter covers the project rows and the flat
+             session list below, so a marked conversation is one click
+             away. -->
+        <div
+          class="sidebar-mark-filter"
+          role="group"
+          :aria-label="tm('conversation.starFilter.label')"
+        >
+          <button
+            type="button"
+            class="sidebar-mark-filter-chip"
+            :class="{ 'is-active': !markFilterColor }"
+            :aria-pressed="!markFilterColor"
+            :title="tm('conversation.starFilter.all')"
+            @click="markFilterColor = null"
+          >
+            {{ tm("conversation.starFilter.all") }}
+          </button>
+          <button
+            v-for="color in SESSION_STAR_COLORS"
+            :key="color.hex"
+            type="button"
+            class="sidebar-mark-filter-square"
+            :class="{ 'is-active': markFilterColor === color.hex }"
+            :style="{
+              backgroundColor:
+                sessionStarDisplayColor(color.hex, isDark) ?? undefined,
+            }"
+            :aria-pressed="markFilterColor === color.hex"
+            :title="tm(`conversation.starColor.${color.key}`)"
+            :aria-label="tm(`conversation.starColor.${color.key}`)"
+            @click="toggleMarkFilter(color.hex)"
+          ></button>
         </div>
         <!-- 2026-08-09 sidebar batch delete (elecvoid243): batch action
              bar shown while selection mode is active. -->
@@ -267,6 +316,8 @@
           ref="projectListRef"
           :projects="projects"
           :project-sessions="projectSessionsById"
+          :mark-filter="markFilterColor"
+          :is-dark="isDark"
           :loading-project-ids="loadingProjectSessionIds"
           :selected-project-id="selectedProjectId"
           :active-session-id="currSessionId"
@@ -290,7 +341,7 @@
           @delete-session="deleteProjectSession"
           @toggle-session-checked="toggleSessionChecked(sessionRowKey({ session_id: $event }))"
           @archive-session="archiveProjectSession"
-          @toggle-session-star="toggleSessionStarred"
+          @toggle-session-star="applySessionMark"
           @drag-session-start="onSessionDragStart"
           @drag-session-end="onSessionDragEnd"
           @drag-over-project="onProjectDragOver"
@@ -327,7 +378,7 @@
             </div>
           </Transition>
           <div
-            v-for="session in sessions"
+            v-for="session in visibleSessions"
             :key="sessionRowKey(session)"
             class="session-item"
             :class="{
@@ -338,16 +389,16 @@
               selection: selectionMode,
               checked:
                 selectionMode && checkedSessionKeys.has(sessionRowKey(session)),
-              'needs-choice': !session.run_conversation && choiceAttention.hasAttention(session.session_id),
+              'needs-choice': rowChoiceCount(session) > 0,
               'has-finished-run':
-                !session.run_conversation &&
-                !choiceAttention.hasAttention(session.session_id) &&
-                sessionHasUnreadMarker(session.session_id),
+                rowChoiceCount(session) === 0 && rowUnreadCount(session) > 0,
               'has-branch-meta':
                 !selectionMode &&
                 (Boolean(session.branches?.length) ||
                   Boolean(session.branch_source)),
+              'is-tree-child': sessionDepth(session) > 0,
             }"
+            :style="sessionTreeIndentStyle(sessionDepth(session))"
             role="button"
             tabindex="0"
             :draggable="!selectionMode && session.session_type !== 'workflow_run'"
@@ -368,22 +419,71 @@
               @click.stop
               @update:model-value="toggleSessionChecked(sessionRowKey(session))"
             />
+            <!-- 2026-12-09 "parents only" tree: the chevron owns the expand
+                 toggle so a click on the row still opens the session. -->
+            <button
+              v-if="parentSessionsOnly && sessionChildCount(session) > 0"
+              type="button"
+              class="session-tree-toggle"
+              :aria-expanded="sessionExpanded(session)"
+              :aria-label="
+                tm(
+                  sessionExpanded(session)
+                    ? 'conversation.tree.collapse'
+                    : 'conversation.tree.expand',
+                )
+              "
+              :title="
+                tm(
+                  sessionExpanded(session)
+                    ? 'conversation.tree.collapse'
+                    : 'conversation.tree.expand',
+                )
+              "
+              @click.stop="toggleSessionBranch(session)"
+              @keydown.enter.stop
+              @keydown.space.stop.prevent="toggleSessionBranch(session)"
+            >
+              <v-icon size="14">{{
+                sessionExpanded(session)
+                  ? "mdi-chevron-down"
+                  : "mdi-chevron-right"
+              }}</v-icon>
+            </button>
             <span
-              v-if="!session.run_conversation && choiceAttention.hasAttention(session.session_id)"
+              v-if="!session.run_conversation && rowChoiceCount(session) > 0"
               class="session-choice-dot"
               aria-hidden="true"
             />
             <span
-              v-else-if="!session.run_conversation && sessionHasUnreadMarker(session.session_id)"
+              v-else-if="!session.run_conversation && rowUnreadCount(session) > 0"
               class="session-finished-dot"
               aria-hidden="true"
             />
+            <!-- Folded children report through the parent row: show how many
+                 are affected, but keep a single dot for a single child. -->
+            <span
+              v-if="Math.max(rowChoiceCount(session), rowUnreadCount(session)) > 1"
+              class="session-status-count"
+              >{{ Math.max(rowChoiceCount(session), rowUnreadCount(session)) }}</span
+            >
             <!-- 2026-09-18 (elecvoid243): persisted star marker, kept ahead
-               of the title so starred conversations are quick to spot. -->
+               of the title so starred conversations are quick to spot.
+               2026-12-09: the marker carries the color picked in the
+               session context menu. -->
             <Star
               v-if="session.starred"
               :size="13"
               class="session-star-badge"
+              :style="
+                {
+                  color:
+                    sessionStarDisplayColor(
+                      sessionStarColorHex(session.starred, session.star_color),
+                      isDark,
+                    ) ?? undefined,
+                }
+              "
               :aria-label="tm('conversation.starred')"
             />
             <v-icon
@@ -483,10 +583,8 @@
             </div>
             <v-progress-circular
               v-if="
-                !session.run_conversation && (
-                  isSessionRunning(session.session_id) ||
-                  hasLiveSystemRecord(session.session_id)
-                )
+                !session.run_conversation &&
+                (rowRunning(session) || hasLiveSystemRecord(session.session_id))
               "
               class="session-progress"
               indeterminate
@@ -556,27 +654,44 @@
               <!-- 2026-09-18 (elecvoid243): star toggle; the mark is persisted
                  server-side so it survives reloads and other browsers.
                  2026-10-04: grouped with "mark unread" — both write a marker on
-                 the session rather than acting on its content. -->
-              <v-list-item
-                class="styled-menu-item"
-                rounded="md"
-                @click="toggleSessionStarred(sessionContextMenu.session!)"
-              >
+                 the session rather than acting on its content.
+                 2026-12-09: the mark became a color — the swatch row below
+                 picks it, and the last swatch removes the mark. -->
+              <v-list-item class="styled-menu-item" rounded="md">
                 <template #prepend>
-                  <StarOff
-                    v-if="sessionContextMenu.session!.starred"
+                  <Star
                     :size="16"
+                    :style="
+                      {
+                        color:
+                          sessionStarDisplayColor(
+                            sessionStarColorHex(
+                              sessionContextMenu.session!.starred,
+                              sessionContextMenu.session!.star_color,
+                            ),
+                            isDark,
+                          ) ?? undefined,
+                      }
+                    "
                   />
-                  <Star v-else :size="16" />
                 </template>
                 <v-list-item-title>
-                  {{
-                    sessionContextMenu.session!.starred
-                      ? tm("conversation.removeStar")
-                      : tm("conversation.addStar")
-                  }}
+                  {{ tm("conversation.starColor.pick") }}
                 </v-list-item-title>
               </v-list-item>
+              <SessionStarColorSwatches
+                :is-dark="isDark"
+                :model-value="
+                  sessionStarColorHex(
+                    sessionContextMenu.session!.starred,
+                    sessionContextMenu.session!.star_color,
+                  )
+                "
+                @select="
+                  (color) =>
+                    applySessionMark(sessionContextMenu.session!, color)
+                "
+              />
               <v-list-item
                 class="styled-menu-item"
                 rounded="md"
@@ -605,6 +720,18 @@
               </v-list-item>
             </template>
           </StyledMenu>
+
+          <!-- 2026-12-09: the mark filter can hide every session; say so
+               instead of showing an empty list. -->
+          <div
+            v-if="markFilterColor && !visibleSessions.length"
+            class="empty-sessions"
+          >
+            <div role="status">{{ tm("conversation.starFilter.empty") }}</div>
+            <v-btn variant="text" size="small" @click="markFilterColor = null">
+              {{ tm("conversation.starFilter.all") }}
+            </v-btn>
+          </div>
 
           <div v-if="showRunConversationsOnly && !sessions.length" class="empty-sessions">
             <div role="status">{{ tm(`conversation.filter.${sessionsStatus === 'ready' ? 'empty' : sessionsStatus}`) }}</div>
@@ -1452,9 +1579,9 @@ import {
   RadioTower,
   Search,
   Settings,
+  Sparkles,
   SquarePen,
   Star,
-  StarOff,
   Sun,
   Trash2,
   Upload,
@@ -1497,6 +1624,20 @@ import ProjectDialog, {
   type ProjectFormData,
 } from "@/components/chat/ProjectDialog.vue";
 import ProjectList, { type Project } from "@/components/chat/ProjectList.vue";
+import SessionStarColorSwatches from "@/components/chat/SessionStarColorSwatches.vue";
+import {
+  buildSessionTreeRows,
+  filterSessionTree,
+  sessionBranchExpanded as sessionBranchExpandedFn,
+  sessionTreeDescendantIds,
+  sessionTreeIndentStyle,
+} from "@/components/chat/sessionTree";
+import { useParentSessionsOnly } from "@/components/chat/sessionTreeMode";
+import {
+  SESSION_STAR_COLORS,
+  sessionStarColorHex,
+  sessionStarDisplayColor,
+} from "@/components/chat/sessionStarColors";
 import SessionExportButton from "@/components/chat/SessionExportButton.vue";
 import ProjectView from "@/components/chat/ProjectView.vue";
 import ProjectTodoWindow from "./ProjectTodoWindow.vue";
@@ -1759,27 +1900,50 @@ function toggleSessionUnread(sessionId: string) {
   }
 }
 
-/** 2026-09-18 (elecvoid243): context-menu star toggle. The mark is persisted
+/** 2026-09-18 (elecvoid243): context-menu mark toggle. The mark is persisted
  * server-side, so it survives reloads instead of living in an in-memory
  * store like the unread marker above.
  *
+ * 2026-12-09: the mark is a color. A hex value marks the session with
+ * that color, null removes the mark.
+ *
  * Takes the minimal row shape because both the flat session list (`Session`)
  * and `ProjectList`'s `ProjectSession` rows reach this handler. */
-async function toggleSessionStarred(session: {
-  session_id: string;
-  starred?: boolean;
-}) {
-  const next = !session.starred;
-  const ok = await setSessionStarred(session.session_id, next);
+async function applySessionMark(
+  session: {
+    session_id: string;
+    starred?: boolean;
+    star_color?: string | null;
+  },
+  color: string | null,
+) {
+  const ok = await setSessionStarred(
+    session.session_id,
+    color !== null,
+    color ?? "",
+  );
   if (!ok) {
     toast.error(tm("conversation.starFailed"));
     return;
   }
   // setSessionStarred patches the flat session list; project rows live in
-  // their own list passed down to ProjectList, so mirror the flag on the
+  // their own list passed down to ProjectList, so mirror the mark on the
   // row object itself (a no-op for flat rows, which are the same object).
-  session.starred = next;
+  session.starred = color !== null;
+  session.star_color = color;
 }
+
+/** 2026-12-09: sidebar mark filter. Null keeps every session visible; a hex
+ * value keeps only the sessions carrying that mark color. */
+const markFilterColor = ref<string | null>(null);
+
+function toggleMarkFilter(color: string) {
+  markFilterColor.value = markFilterColor.value === color ? null : color;
+}
+
+// The tree pipeline below is declared after the session store, because it
+// reads the loaded rows; the filter state itself lives here so the toggle
+// handlers stay together.
 const { languageOptions, currentLanguage, switchLanguage, locale } =
   useLanguageSwitcher();
 const {
@@ -1814,6 +1978,170 @@ const runConversationId = computed(() =>
 );
 const isRunConversation = computed(() => Boolean(runConversationId.value));
 const ordinaryChatId = computed(() => isRunConversation.value ? "" : currSessionId.value);
+
+// ── 2026-12-09 "parents only" sidebar tree ──────────────────────
+// A session folds under the session it was derived from (branch fork or
+// agent-created). The tree is rebuilt from the loaded rows, so a child that
+// arrives before its parent slots under the parent as soon as it loads.
+const {
+  parentSessionsOnly,
+  filterCollapsedIds,
+  isParentExpanded,
+  toggleParentExpanded,
+  resetFilterCollapsed,
+  toggleFilterCollapsed,
+} = useParentSessionsOnly();
+
+/** Flip the display mode from the sidebar header. */
+function toggleParentSessionsOnly() {
+  parentSessionsOnly.value = !parentSessionsOnly.value;
+}
+
+/** Mark-filter predicate; null when the filter is off. */
+const markFilterMatch = computed<((session: Session) => boolean) | null>(() => {
+  const color = markFilterColor.value;
+  if (!color) return null;
+  return (session) =>
+    sessionStarColorHex(session.starred, session.star_color) === color;
+});
+
+/** Sessions kept by the mark filter, plus the ancestors it must open. */
+const filteredSessions = computed(() => {
+  const predicate = markFilterMatch.value;
+  if (!predicate) {
+    return { sessions: sessions.value, autoExpanded: new Set<string>() };
+  }
+  return filterSessionTree(sessions.value, predicate);
+});
+
+// A filter forces the branches leading to a match open; `filterCollapsedIds`
+// holds the user’s per-filter overrides and is dropped when the filter changes.
+watch(markFilterColor, () => {
+  resetFilterCollapsed();
+});
+
+/** Fold predicate of the flat list (remembered state + active filter). */
+const sessionBranchExpanded = computed(() =>
+  sessionBranchExpandedFn(
+    filteredSessions.value.autoExpanded,
+    filterCollapsedIds.value,
+    isParentExpanded,
+  ),
+);
+
+/** Render rows: tree order in tree mode, plain order otherwise. */
+const sessionRows = computed(() => {
+  if (!parentSessionsOnly.value) {
+    return filteredSessions.value.sessions.map((session) => ({
+      session,
+      depth: 0,
+      childCount: 0,
+      expanded: false,
+    }));
+  }
+  return buildSessionTreeRows(
+    filteredSessions.value.sessions,
+    sessionBranchExpanded.value,
+  );
+});
+
+const visibleSessions = computed(() =>
+  sessionRows.value.map((row) => row.session),
+);
+
+const sessionRowById = computed(
+  () =>
+    new Map(
+      sessionRows.value.map((row) => [row.session.session_id, row] as const),
+    ),
+);
+
+function sessionDepth(session: Session): number {
+  return sessionRowById.value.get(session.session_id)?.depth ?? 0;
+}
+
+function sessionChildCount(session: Session): number {
+  return sessionRowById.value.get(session.session_id)?.childCount ?? 0;
+}
+
+function sessionExpanded(session: Session): boolean {
+  return sessionRowById.value.get(session.session_id)?.expanded ?? false;
+}
+
+function toggleSessionBranch(session: Session) {
+  const sessionId = session.session_id;
+  const forcedByFilter = filteredSessions.value.autoExpanded.has(sessionId);
+  if (forcedByFilter || filterCollapsedIds.value.has(sessionId)) {
+    toggleFilterCollapsed(sessionId);
+    return;
+  }
+  toggleParentExpanded(sessionId);
+}
+
+/** Descendants of every loaded session, folded away or not. */
+const descendantsBySession = computed(() =>
+  sessionTreeDescendantIds(filteredSessions.value.sessions),
+);
+
+interface SubtreeStatus {
+  choices: number;
+  unread: number;
+  running: boolean;
+}
+
+// Folded children still matter: their pending choice / unread / running state
+// is aggregated onto the parent row, which is the only visible affordance.
+const subtreeStatusById = computed(() => {
+  const statuses = new Map<string, SubtreeStatus>();
+  if (!parentSessionsOnly.value) return statuses;
+  for (const [sessionId, descendantIds] of descendantsBySession.value) {
+    let choices = 0;
+    let unread = 0;
+    let running = false;
+    for (const id of descendantIds) {
+      if (choiceAttention.hasAttention(id)) choices += 1;
+      if (sessionHasUnreadMarker(id)) unread += 1;
+      if (isSessionRunning(id)) running = true;
+    }
+    statuses.set(sessionId, { choices, unread, running });
+  }
+  return statuses;
+});
+
+/**
+ * Whether a parent row stands in for a folded subtree.
+ *
+ * An open parent shows its children, and they carry their own status marks,
+ * so aggregating there would report the same event twice.
+ *
+ * Args:
+ *   session: Row being rendered.
+ *
+ * Returns:
+ *   True when the row hides at least one child.
+ */
+function rowFoldsChildren(session: Session): boolean {
+  return sessionChildCount(session) > 0 && !sessionExpanded(session);
+}
+
+/** Row status badges, counting the folded subtree (2026-12-09). */
+function rowChoiceCount(session: Session): number {
+  const own = choiceAttention.hasAttention(session.session_id) ? 1 : 0;
+  if (!rowFoldsChildren(session)) return own;
+  return own + (subtreeStatusById.value.get(session.session_id)?.choices ?? 0);
+}
+
+function rowUnreadCount(session: Session): number {
+  const own = sessionHasUnreadMarker(session.session_id) ? 1 : 0;
+  if (!rowFoldsChildren(session)) return own;
+  return own + (subtreeStatusById.value.get(session.session_id)?.unread ?? 0);
+}
+
+function rowRunning(session: Session): boolean {
+  if (isSessionRunning(session.session_id)) return true;
+  if (!rowFoldsChildren(session)) return false;
+  return Boolean(subtreeStatusById.value.get(session.session_id)?.running);
+}
 
 // ── goal 循环状态 (顶栏徽标 + composer 上方的 GoalBar) ────────
 // Push-first: the backend emits goal_state_changed over the system stream
@@ -3971,13 +4299,44 @@ const archivingCheckedSessions = ref(false);
 
 const checkedSessions = computed(() => selectedSessionIds(checkedSessionKeys.value));
 const checkedChatSessionIds = computed(() => new Set(checkedSessions.value.session_ids));
-/** Sidebar conversations and the project sessions loaded so far. */
+/**
+ * Project session ids the project list renders right now.
+ *
+ * In tree mode a folded child is not on screen, and batch operations must not
+ * reach a row the user cannot see (2026-12-09).
+ *
+ * Args:
+ *   projectSessionList: Sessions of one project, in sidebar order.
+ *
+ * Returns:
+ *   Ids in render order.
+ */
+function visibleProjectSessionIds(projectSessionList: Session[]): string[] {
+  const predicate = markFilterMatch.value;
+  const scoped = predicate
+    ? filterSessionTree(projectSessionList, predicate)
+    : { sessions: projectSessionList, autoExpanded: new Set<string>() };
+  const rows = buildSessionTreeRows(
+    scoped.sessions,
+    sessionBranchExpandedFn(
+      scoped.autoExpanded,
+      filterCollapsedIds.value,
+      isParentExpanded,
+    ),
+  );
+  return rows.map((row) => row.session.session_id);
+}
+
+/** Sidebar conversations and the project sessions the list currently shows. */
 const selectableSessionKeys = computed(() => {
-  const ids = sessions.value.map(sessionRowKey);
+  const ids = visibleSessions.value.map(sessionRowKey);
   if (showRunConversationsOnly.value) return ids;
   for (const projectSessionList of Object.values(projectSessionsById.value)) {
-    for (const session of projectSessionList) {
-      ids.push(sessionRowKey(session));
+    const sessionIds = parentSessionsOnly.value
+      ? visibleProjectSessionIds(projectSessionList)
+      : projectSessionList.map((session) => session.session_id);
+    for (const sessionId of sessionIds) {
+      ids.push(sessionRowKey({ session_id: sessionId }));
     }
   }
   return ids;
@@ -7842,6 +8201,71 @@ function toggleTheme() {
   animation: session-choice-pulse 1.2s ease-in-out infinite;
 }
 
+/* 2026-12-09 "parents only" mode. The chevron is the only click target that
+   expands a branch, so opening a session keeps working on the row body. */
+.session-tree-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: rgba(var(--v-theme-on-surface), 0.45);
+  cursor: pointer;
+}
+
+.session-tree-toggle:hover {
+  color: rgba(var(--v-theme-on-surface), 0.85);
+  background: rgba(var(--v-theme-on-surface), 0.08);
+}
+
+/* Folded children report through the parent row; the count only appears for
+   two or more affected sessions so a single child stays a plain dot. */
+.session-status-count {
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 7px;
+  background: rgba(var(--v-theme-on-surface), 0.14);
+  color: rgba(var(--v-theme-on-surface), 0.8);
+  font-size: 10px;
+  line-height: 14px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+/* A nested row keeps its title aligned with the parent by indenting the whole
+   row; the left guide makes the nesting readable once titles differ. */
+.session-item.is-tree-child {
+  position: relative;
+}
+
+.session-item.is-tree-child::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 8px;
+  bottom: 8px;
+  width: 1px;
+  background: rgba(var(--v-theme-on-surface), 0.12);
+  border-radius: 1px;
+}
+
+/* The mode button is pinned right whether or not the run/chat switch is
+   present: the first auto margin absorbs the free space, the second gets
+   none, so the pair stays against the right edge. */
+.sidebar-tree-toggle {
+  margin-left: auto;
+}
+
+.sidebar-scope-switch + .sidebar-tree-toggle {
+  margin-left: 4px;
+}
+
 @keyframes session-choice-pulse {
   0%,
   100% {
@@ -7869,14 +8293,62 @@ function toggleTheme() {
   flex-shrink: 0;
 }
 
-/* 2026-09-18 (elecvoid243): persisted star marker. Uses the theme primary
-   colour on purpose: amber already means "waiting for a choice" and green
-   means "unread / run finished", so a fourth status colour would be noise.
-   Filled (not outlined) so it reads as a marker at 13px. */
+/* 2026-09-18 (elecvoid243): persisted star marker. Filled (not outlined) so
+   it reads as a marker at 13px.
+   2026-12-09: the marker colour now comes from the mark palette and is
+   applied inline; the theme primary stays as the fallback. */
 .session-star-badge {
   flex-shrink: 0;
   color: rgb(var(--v-theme-primary));
   fill: currentColor;
+}
+
+/* 2026-12-09: sidebar mark filter. The squares mirror the mark palette, so
+   the colour of a marker in the list is the colour to click here. They are
+   square (not round) to read as filter controls rather than as status dots
+   — the list already uses dots for unread / pending-choice state. */
+.sidebar-mark-filter {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 4px 12px 8px;
+}
+
+.sidebar-mark-filter-chip {
+  border: 1px solid rgba(var(--v-theme-on-surface), 0.2);
+  background: transparent;
+  color: rgba(var(--v-theme-on-surface), 0.75);
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+
+.sidebar-mark-filter-chip.is-active {
+  border-color: rgb(var(--v-theme-primary));
+  color: rgb(var(--v-theme-primary));
+}
+
+.sidebar-mark-filter-square {
+  width: 14px;
+  height: 14px;
+  border-radius: 2px;
+  border: 1px solid rgba(var(--v-theme-on-surface), 0.25);
+  cursor: pointer;
+  padding: 0;
+  transition:
+    transform 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.sidebar-mark-filter-square:hover {
+  transform: scale(1.12);
+}
+
+.sidebar-mark-filter-square.is-active {
+  box-shadow: 0 0 0 2px rgba(var(--v-theme-primary), 0.85);
 }
 
 .session-title {

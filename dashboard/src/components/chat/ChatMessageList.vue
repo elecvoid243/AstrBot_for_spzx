@@ -371,9 +371,18 @@
                         }}</span>
                       </button>
 
+                      <!-- 2026-12-09: the user bubble renders markdown by default
+                           and folds long messages; the renderer props mirror the
+                           assistant bubble so both sides share one pipeline. Remote
+                           transcripts stay plain text (sandboxed pipeline, no local
+                           controls). -->
                       <UserPlainMessagePart
                         v-else-if="part.type === 'plain' && isUserMessage(msg)"
                         :text="part.text || ''"
+                        :is-dark="isDark"
+                        :custom-html-tags="customMarkdownTags"
+                        :refs="resolvedMessageRefs(msg)"
+                        :remote="remoteHistory"
                       />
 
                       <div

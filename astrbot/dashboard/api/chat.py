@@ -999,18 +999,20 @@ async def update_chat_session(
     auth: AuthContext = Depends(require_chat_scope),
     service: ChatService = Depends(get_service),
 ):
-    """Patch a webchat session (display name and/or starred flag).
+    """Patch a webchat session (display name, mark flag and mark color).
 
-    ``starred`` takes precedence when both fields are present; the ChatUI
-    sends them from two separate actions (rename / star toggle), so the
-    combination is never produced by the frontend.
+    ``starred`` / ``star_color`` take precedence when present; the ChatUI
+    sends them from two separate actions (rename / mark), so the
+    combination is never produced by the frontend. An empty
+    ``star_color`` clears the color of an existing mark.
     """
-    if payload.starred is not None:
+    if payload.starred is not None or payload.star_color is not None:
         return await _run(
-            lambda: service.set_session_starred(
+            lambda: service.set_session_star(
                 auth.username,
                 session_id,
-                payload.starred,
+                starred=payload.starred,
+                star_color=payload.star_color,
             )
         )
     return await _run(

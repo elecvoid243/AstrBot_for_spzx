@@ -661,7 +661,7 @@ async def validate_account_request(request: Request, account) -> None:
                 "batch_archive_chat_sessions": {"session_ids"},
                 "batch_unarchive_chat_sessions": {"session_ids"},
                 "dashboard_batch_delete_sessions": {"session_ids"},
-                "update_chat_session": {"display_name", "starred"},
+                "update_chat_session": {"display_name", "starred", "star_color"},
                 "update_chat_message": {"content"},
                 "dashboard_update_session_display_name": {"session_id", "display_name"},
                 "dashboard_update_message": {"session_id", "message_id", "content"},

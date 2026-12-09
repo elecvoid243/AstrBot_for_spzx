@@ -9683,6 +9683,13 @@
           },
           "starred": {
             "type": "boolean"
+          },
+          "star_color": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Hex color of the session mark. An empty string clears the color of an existing mark."
           }
         },
         "additionalProperties": false
@@ -11413,6 +11420,12 @@
           },
           "starred": {
             "type": "boolean"
+          },
+          "star_color": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "session_type": {
             "type": "string",

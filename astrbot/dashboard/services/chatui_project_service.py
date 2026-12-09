@@ -3,8 +3,10 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from sqlmodel import col, select
+
 from astrbot.core.db import BaseDatabase
-from astrbot.core.db.po import PlatformSession, WebChatThread
+from astrbot.core.db.po import ChatSessionCreation, PlatformSession, WebChatThread
 from astrbot.core.utils.datetime_utils import to_utc_isoformat
 from astrbot.core.utils.webchat_access import dashboard_account_context
 from astrbot.core.workspace import (
@@ -243,6 +245,48 @@ class ChatUIProjectService:
                 {"session_id": child_id, "display_name": name_by_id.get(child_id)}
                 for child_id in children.get(sid, [])
             ]
+
+        # 2026-12-09 "parents only" mode: a project row also names the session
+        # it came from, so agent-created children fold inside a project too.
+        # A parent outside this project is simply not loaded here, which keeps
+        # the child top level (same rule as the flat list).
+        agent_parents: dict[str, str] = {}
+        async with self.db.get_db() as connection:
+            edges = (
+                (
+                    await connection.execute(
+                        select(ChatSessionCreation).where(
+                            ChatSessionCreation.owner == username,
+                            ChatSessionCreation.kind == "local_agent",
+                            col(ChatSessionCreation.session_id).in_(
+                                sorted(session_ids)
+                            ),
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        for edge in edges:
+            if edge.source_session_id:
+                agent_parents[edge.session_id] = edge.source_session_id
+
+        for item in sessions_data:
+            sid = item["session_id"]
+            branch_parent = item.get("branch_source")
+            agent_parent = agent_parents.get(sid)
+            if branch_parent:
+                item["parent_session"] = {
+                    "session_id": branch_parent["session_id"],
+                    "kind": "branch",
+                }
+            elif agent_parent:
+                item["parent_session"] = {
+                    "session_id": agent_parent,
+                    "kind": "agent",
+                }
+            else:
+                item["parent_session"] = None
         return sessions_data
 
     async def get_project_sessions_from_query(
@@ -652,6 +696,7 @@ class ChatUIProjectService:
             # 2026-09-18 (elecvoid243): project session rows carry the same
             # star marker as the flat ChatUI session list.
             "starred": bool(session.starred),
+            "star_color": getattr(session, "star_color", None),
         }
 
     @staticmethod

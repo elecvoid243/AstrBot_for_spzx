@@ -37,6 +37,39 @@ def _history_record(
     )
 
 
+class _EmptyQueryResult:
+    """Minimal scalars()/all() result for the creation-edge query."""
+
+    def scalars(self):
+        return self
+
+    def all(self):
+        return []
+
+
+class _EmptySession:
+    """Async session stand-in that yields no ChatSessionCreation rows."""
+
+    async def execute(self, _statement):
+        return _EmptyQueryResult()
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_exc):
+        return False
+
+
+def _no_creation_edges_session() -> _EmptySession:
+    """Return a session whose creation-edge query matches nothing.
+
+    2026-12-09: the sidebar list also folds agent-created sessions, so it
+    reads ``chat_session_creations``. These tests assert branch rows only,
+    and a bare ``Mock()`` database cannot serve an async session factory.
+    """
+    return _EmptySession()
+
+
 def _llm_history() -> list[dict]:
     # Two turns; each turn ends with an internal checkpoint message.
     return [
@@ -91,6 +124,7 @@ def _make_service(
     # The database provides sidebar branch metadata.
     db.get_branch_relations = AsyncMock(return_value={})
     db.upsert_session_branch_relation = AsyncMock()
+    db.get_db = _no_creation_edges_session
 
     conversation = SimpleNamespace(
         cid="conv-1",

@@ -25,6 +25,14 @@ export interface Session {
    * persisted on the server (platform_sessions.starred). Rendered as a
    * leading marker so a starred conversation is quick to find. */
   starred?: boolean;
+  /** 2026-12-09: color of the sidebar mark. NULL for sessions marked
+   * before the color palette existed (the UI falls back to the default
+   * mark color). */
+  star_color?: string | null;
+  /** 2026-12-09: the session this one was derived from (branch fork or
+   * agent-created). Null / absent for a top-level session. The reverse
+   * direction is derived from the loaded rows, so the list does not send it. */
+  parent_session?: { session_id: string; kind?: "branch" | "agent" } | null;
   session_type?: "workflow_run";
   run_conversation?: RunConversationSummary;
 }
@@ -341,16 +349,23 @@ export function useSessions(
   async function setSessionStarred(
     sessionId: string,
     starred: boolean,
+    starColor?: string | null,
   ): Promise<boolean> {
     try {
-      const response = await chatApi.updateSession(sessionId, { starred });
+      const response = await chatApi.updateSession(sessionId, {
+        starred,
+        ...(starColor === undefined ? {} : { star_color: starColor }),
+      });
       assertCurrentAccount(accountRevision);
       if (response.data?.status !== "ok") {
         console.error(response.data?.message || "Failed to update star state");
         return false;
       }
       const session = ordinarySessions.value.find((s) => s.session_id === sessionId);
-      if (session) session.starred = starred;
+      if (session) {
+        session.starred = starred;
+        if (starColor !== undefined) session.star_color = starColor;
+      }
       return true;
     } catch (err) {
       console.error(err);

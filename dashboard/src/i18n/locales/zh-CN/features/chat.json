@@ -194,6 +194,7 @@
   },
   "input": {
     "placeholder": "想问什么都可以",
+    "markdownPreview": "Markdown 预览",
     "projectPlaceholder": "接下来做点什么？",
     "send": "发送",
     "clear": "清空",
@@ -298,6 +299,10 @@
   },
   "message": {
     "agentSource": "Agent 消息来源",
+    "expand": "展开查看",
+    "collapse": "收起",
+    "viewRaw": "原文",
+    "viewRendered": "渲染",
     "user": "用户",
     "assistant": "助手",
     "system": "系统",
@@ -659,7 +664,28 @@
     "addStar": "添加星标",
     "removeStar": "取消星标",
     "starred": "已加星标",
-    "starFailed": "更新星标失败"
+    "starFailed": "更新星标失败",
+    "starColor": {
+      "pick": "标记颜色",
+      "red": "红色",
+      "orange": "橙色",
+      "amber": "黄色",
+      "green": "绿色",
+      "teal": "青色",
+      "blue": "蓝色",
+      "purple": "紫色",
+      "black": "黑色"
+    },
+    "tree": {
+      "toggle": "仅显示父会话",
+      "expand": "展开派生会话",
+      "collapse": "收起派生会话"
+    },
+    "starFilter": {
+      "empty": "没有该标记的会话",
+      "label": "按标记筛选",
+      "all": "全部"
+    }
   },
   "modes": {
     "darkMode": "切换到夜间模式",

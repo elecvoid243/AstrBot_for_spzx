@@ -194,6 +194,7 @@
   },
   "input": {
     "placeholder": "Ask anything...",
+    "markdownPreview": "Markdown preview",
     "projectPlaceholder": "What should we work on next?",
     "send": "Send",
     "clear": "Clear",
@@ -298,6 +299,10 @@
   },
   "message": {
     "agentSource": "Agent message from",
+    "expand": "Show more",
+    "collapse": "Collapse",
+    "viewRaw": "Raw",
+    "viewRendered": "Rendered",
     "user": "User",
     "assistant": "Assistant",
     "system": "System",
@@ -659,7 +664,28 @@
     "addStar": "Add Star",
     "removeStar": "Remove Star",
     "starred": "Starred",
-    "starFailed": "Failed to update star"
+    "starFailed": "Failed to update star",
+    "starColor": {
+      "pick": "Mark color",
+      "red": "Red",
+      "orange": "Orange",
+      "amber": "Yellow",
+      "green": "Green",
+      "teal": "Teal",
+      "blue": "Blue",
+      "purple": "Purple",
+      "black": "Black"
+    },
+    "tree": {
+      "toggle": "Parents only",
+      "expand": "Expand derived sessions",
+      "collapse": "Collapse derived sessions"
+    },
+    "starFilter": {
+      "empty": "No sessions with this mark",
+      "label": "Filter by mark",
+      "all": "All"
+    }
   },
   "modes": {
     "darkMode": "Switch to Dark Mode",

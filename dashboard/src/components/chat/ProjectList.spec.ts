@@ -28,6 +28,7 @@ import { useRunFinishedAttentionStore } from "@/stores/runFinishedAttention";
 import { useSessionUnreadStore } from "@/stores/sessionUnread";
 import type { ConfirmDialogHandler } from "@/utils/confirmDialog";
 import ProjectList, { type Project } from "./ProjectList.vue";
+import SessionStarColorSwatches from "./SessionStarColorSwatches.vue";
 
 const project: Project = {
   project_id: "p1",
@@ -188,18 +189,6 @@ describe("ProjectList session menu", () => {
     },
     { label: "导出会话", event: "exportSession", args: ["sess-2"] },
     { label: "归档会话", event: "archiveSession", args: ["sess-2", "p2"] },
-    {
-      label: "取消星标",
-      event: "toggleSessionStar",
-      args: [
-        {
-          session_id: "sess-2",
-          display_name: "Second session",
-          updated_at: "2026-09-02T00:00:00Z",
-          starred: true,
-        },
-      ],
-    },
   ])(
     "binds $event to the newly chosen session and project",
     async ({ label, event, args }) => {
@@ -233,6 +222,69 @@ describe("ProjectList session menu", () => {
       expect(wrapper.emitted(event)).toEqual([args]);
     },
   );
+
+  // 2026-12-09: the session mark became a color — the context menu shows
+  // the palette and the picked color travels with the session.
+  it("emits the picked mark color together with the session", async () => {
+    const wrapper = mountList(true);
+    await wrapper.setProps({
+      projectSessions: {
+        p1: [
+          {
+            session_id: "sess-1",
+            display_name: "First session",
+            updated_at: "2026-09-01T00:00:00Z",
+          },
+        ],
+      },
+    });
+    const row = wrapper.find(".project-session-row");
+    await row.trigger("contextmenu", { clientX: 30, clientY: 40 });
+    await flushPromises();
+
+    const swatches = wrapper
+      .findComponent(SessionStarColorSwatches)
+      .findAll("button.session-star-swatch");
+    expect(swatches.length).toBeGreaterThan(1);
+    await swatches[0].trigger("click");
+    await flushPromises();
+
+    const emitted = wrapper.emitted("toggleSessionStar");
+    expect(emitted).toBeTruthy();
+    expect(emitted![0][0]).toMatchObject({ session_id: "sess-1" });
+    expect(emitted![0][1]).toBe("#ef5350");
+  });
+
+  it("emits a null color when the mark is removed", async () => {
+    const wrapper = mountList(true);
+    await wrapper.setProps({
+      projectSessions: {
+        p1: [
+          {
+            session_id: "sess-1",
+            display_name: "First session",
+            updated_at: "2026-09-01T00:00:00Z",
+            starred: true,
+            star_color: "#ef5350",
+          },
+        ],
+      },
+    });
+    const row = wrapper.find(".project-session-row");
+    await row.trigger("contextmenu", { clientX: 30, clientY: 40 });
+    await flushPromises();
+
+    const swatches = wrapper
+      .findComponent(SessionStarColorSwatches)
+      .findAll("button.session-star-swatch");
+    const clear = swatches[swatches.length - 1];
+    await clear.trigger("click");
+    await flushPromises();
+
+    const emitted = wrapper.emitted("toggleSessionStar");
+    expect(emitted).toBeTruthy();
+    expect(emitted![0][1]).toBeNull();
+  });
 
   it("closes without an action and exports the session chosen after reopening", async () => {
     const wrapper = mountList();

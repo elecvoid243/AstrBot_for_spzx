@@ -82,6 +82,7 @@ from astrbot.core.utils.webchat_access import (
     webchat_account_role,
     webchat_resource_owner,
 )
+from astrbot.dashboard.schemas import SESSION_STAR_COLORS
 from astrbot.dashboard.services.chatui_settings import (
     normalize_developer_mode,
     normalize_quick_messages,
@@ -101,6 +102,7 @@ CHAT_RUN_SUBSCRIBER_QUEUE_SIZE = 256
 # Uploaded chat attachments larger than this are rejected.
 MAX_UPLOAD_FILE_SIZE_MB = 1024
 MAX_UPLOAD_FILE_SIZE_BYTES = MAX_UPLOAD_FILE_SIZE_MB * 1024 * 1024
+
 # ChatUI history windowing: the dashboard chat asks for the most recent
 # HISTORY_WINDOW_SIZE records and loads older pages on demand via
 # /chat/sessions/{id}/history. The window is opt-in (`limit` query param)
@@ -5561,6 +5563,8 @@ class ChatService:
                     # 2026-09-18 (elecvoid243): sidebar star marker; persisted
                     # in `platform_sessions.starred`.
                     "starred": bool(session.starred),
+                    # 2026-12-09: the color of the sidebar mark.
+                    "star_color": getattr(session, "star_color", None),
                 }
             )
 
@@ -5611,6 +5615,51 @@ class ChatService:
                 for child_id in children.get(sid, [])
                 if child_id in name_by_id
             ]
+
+        # 2026-12-09 "parents only" sidebar mode. A row only needs to name the
+        # session it came from: the tree nests a child under a parent once
+        # both are loaded, so the reverse direction is derived on the client.
+        # Two edges qualify — a branch fork (attached above) and a session the
+        # agent created. Remote creations have no source session, so they keep
+        # `parent_session` null and stay top level.
+        agent_parents: dict[str, str] = {}
+        async with self.db.get_db() as connection:
+            edges = (
+                (
+                    await connection.execute(
+                        select(ChatSessionCreation).where(
+                            ChatSessionCreation.owner == username,
+                            ChatSessionCreation.kind == "local_agent",
+                            col(ChatSessionCreation.session_id).in_(
+                                sorted(page_ids)
+                            ),
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        for edge in edges:
+            if edge.source_session_id:
+                agent_parents[edge.session_id] = edge.source_session_id
+
+        for item in sessions_data:
+            sid = item["session_id"]
+            branch_parent = item.get("branch_source")
+            agent_parent = agent_parents.get(sid)
+            if branch_parent:
+                # A branch edge wins: it also carries the fork message.
+                item["parent_session"] = {
+                    "session_id": branch_parent["session_id"],
+                    "kind": "branch",
+                }
+            elif agent_parent:
+                item["parent_session"] = {
+                    "session_id": agent_parent,
+                    "kind": "agent",
+                }
+            else:
+                item["parent_session"] = None
         return sessions_data
 
     @staticmethod
@@ -5836,6 +5885,7 @@ class ChatService:
                     "project_title": item["project_title"],
                     "project_emoji": item["project_emoji"],
                     "starred": bool(session.starred),
+                    "star_color": getattr(session, "star_color", None),
                 }
             )
 
@@ -5916,30 +5966,50 @@ class ChatService:
             raise ChatServiceError("Permission denied")
         await self.db.update_platform_session(session_id, archived=1 if archived else 0)
 
-    async def set_session_starred(
-        self, username: str, session_id: str, starred: bool
+    async def set_session_star(
+        self,
+        username: str,
+        session_id: str,
+        starred: bool | None = None,
+        star_color: str | None = None,
     ) -> None:
-        """Star or unstar a webchat session owned by the user.
+        """Mark or unmark a webchat session owned by the user.
 
-        Starring is a pure marker: it must not reorder the ChatUI sidebar
-        (sorted by ``updated_at DESC``), so the write goes through
-        ``db.set_platform_session_starred`` instead of
+        A mark is a pure marker: it must not reorder the ChatUI sidebar
+        (sorted by ``updated_at DESC``), so the writes go through
+        ``db.set_platform_session_starred`` and
+        ``db.set_platform_session_star_color`` instead of
         ``db.update_platform_session``, which bumps ``updated_at``.
 
         Args:
             username: Dashboard username; must own the session.
             session_id: Session to update.
-            starred: True to star, False to unstar.
+            starred: True to mark, False to unmark, None to keep the flag.
+            star_color: Hex color of the mark (see
+                ``dashboard.schemas.SESSION_STAR_COLORS``). An empty string
+                clears the color, None keeps the current color.
 
         Raises:
-            ChatServiceError: Session missing, or owned by another user.
+            ChatServiceError: Session missing, owned by another user, or an
+                unsupported mark color.
         """
         session = await self.db.get_platform_session_by_id(session_id)
         if not session:
             raise ChatServiceError(f"Session {session_id} not found")
         if session.creator != username:
             raise ChatServiceError("Permission denied")
-        await self.db.set_platform_session_starred(session_id, 1 if starred else 0)
+        if star_color and star_color.lower() not in SESSION_STAR_COLORS:
+            raise ChatServiceError(f"Unsupported star color: {star_color}")
+        if starred is not None:
+            await self.db.set_platform_session_starred(session_id, 1 if starred else 0)
+        if star_color is not None:
+            await self.db.set_platform_session_star_color(
+                session_id, star_color.lower() or None
+            )
+        elif starred is False:
+            # Unmarking drops the color with it, so a later re-mark starts
+            # from the default color instead of a stale one.
+            await self.db.set_platform_session_star_color(session_id, None)
 
     async def get_sessions_from_dashboard_query(
         self,
@@ -6040,6 +6110,7 @@ class ChatService:
                 "created_at": to_utc_isoformat(getattr(session, "created_at", None)),
                 "updated_at": to_utc_isoformat(getattr(session, "updated_at", None)),
                 "starred": bool(getattr(session, "starred", 0)),
+                "star_color": getattr(session, "star_color", None),
             },
             "history": history_payload,
             "threads": [serialize_thread(thread) for thread in threads],

@@ -182,6 +182,7 @@
   },
   "input": {
     "placeholder": "何でも聞いてください",
+    "markdownPreview": "Markdown プレビュー",
     "projectPlaceholder": "次に何をしますか？",
     "send": "送信",
     "clear": "クリア",
@@ -243,6 +244,10 @@
   },
   "message": {
     "agentSource": "エージェントメッセージの送信元",
+    "expand": "全文を表示",
+    "collapse": "折りたたむ",
+    "viewRaw": "原文",
+    "viewRendered": "描画",
     "user": "ユーザー",
     "assistant": "アシスタント",
     "system": "システム",
@@ -351,7 +356,28 @@
     "addStar": "スターを追加",
     "removeStar": "スターを解除",
     "starred": "スター付き",
-    "starFailed": "スターの更新に失敗しました"
+    "starFailed": "スターの更新に失敗しました",
+    "starColor": {
+      "pick": "マークの色",
+      "red": "赤",
+      "orange": "オレンジ",
+      "amber": "黄",
+      "green": "緑",
+      "teal": "青緑",
+      "blue": "青",
+      "purple": "紫",
+      "black": "黒"
+    },
+    "tree": {
+      "toggle": "親セッションのみ表示",
+      "expand": "派生セッションを展開",
+      "collapse": "派生セッションを折りたたむ"
+    },
+    "starFilter": {
+      "empty": "このマークの会話はありません",
+      "label": "マークで絞り込み",
+      "all": "すべて"
+    }
   },
   "modes": {
     "darkMode": "ダークモードに切り替え",

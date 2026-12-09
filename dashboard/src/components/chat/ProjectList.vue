@@ -100,17 +100,20 @@
                 v-for="session in projectSessionList(project.project_id)"
                 :key="session.session_id"
                 class="project-session-row"
+                :style="projectIndentStyle(project.project_id, session)"
                 :class="{
                   active: activeSessionId === session.session_id,
                   selection: selectionMode,
                   checked:
                     selectionMode && checkedSessionIds.has(session.session_id),
-                  'needs-choice': choiceAttention.hasAttention(
-                    session.session_id,
-                  ),
+                  'needs-choice': projectChoiceCount(
+                    project.project_id,
+                    session,
+                  ) > 0,
                   'has-finished-run':
-                    !choiceAttention.hasAttention(session.session_id) &&
-                    sessionHasUnreadMarker(session.session_id),
+                    projectChoiceCount(project.project_id, session) === 0 &&
+                    projectUnreadCount(project.project_id, session) > 0,
+                  'is-tree-child': projectDepth(project.project_id, session) > 0,
                   'has-branch-meta':
                     !selectionMode &&
                     (Boolean(session.branches?.length) ||
@@ -168,22 +171,78 @@
                     emit('toggleSessionChecked', session.session_id)
                   "
                 />
+                <!-- 2026-12-09 "parents only" mode also folds inside a project. -->
+                <button
+                  v-if="
+                    parentSessionsOnly &&
+                    projectChildCount(project.project_id, session) > 0
+                  "
+                  type="button"
+                  class="project-session-tree-toggle"
+                  :aria-expanded="projectExpanded(project.project_id, session)"
+                  :aria-label="
+                    tm(
+                      projectExpanded(project.project_id, session)
+                        ? 'conversation.tree.collapse'
+                        : 'conversation.tree.expand',
+                    )
+                  "
+                  @click.stop="
+                    toggleProjectBranch(project.project_id, session)
+                  "
+                  @keydown.enter.stop
+                >
+                  <ChevronDown
+                    v-if="projectExpanded(project.project_id, session)"
+                    :size="13"
+                  />
+                  <ChevronRight v-else :size="13" />
+                </button>
                 <span
-                  v-if="choiceAttention.hasAttention(session.session_id)"
+                  v-if="projectChoiceCount(project.project_id, session) > 0"
                   class="project-session-choice-dot"
                   aria-hidden="true"
                 />
                 <span
-                  v-else-if="sessionHasUnreadMarker(session.session_id)"
+                  v-else-if="projectUnreadCount(project.project_id, session) > 0"
                   class="project-session-finished-dot"
                   aria-hidden="true"
                 />
+                <span
+                  v-if="
+                    Math.max(
+                      projectChoiceCount(project.project_id, session),
+                      projectUnreadCount(project.project_id, session),
+                    ) > 1
+                  "
+                  class="project-session-status-count"
+                  >{{
+                    Math.max(
+                      projectChoiceCount(project.project_id, session),
+                      projectUnreadCount(project.project_id, session),
+                    )
+                  }}</span
+                >
                 <!-- 2026-09-18 (elecvoid243): persisted star marker, mirroring
-                   the flat session list in Chat.vue. -->
+                   the flat session list in Chat.vue.
+                   2026-12-09: the marker carries the color picked in the
+                   row context menu. -->
                 <Star
                   v-if="session.starred"
                   :size="13"
                   class="project-session-star-badge"
+                  :style="
+                    {
+                      color:
+                        sessionStarDisplayColor(
+                          sessionStarColorHex(
+                            session.starred,
+                            session.star_color,
+                          ),
+                          isDark,
+                        ) ?? undefined,
+                    }
+                  "
                   :aria-label="tm('conversation.starred')"
                 />
                 <span class="project-session-title">
@@ -289,7 +348,7 @@
                   </v-btn>
                 </span>
                 <v-progress-circular
-                  v-if="sessionRunning(session.session_id)"
+                  v-if="projectRunning(project.project_id, session)"
                   class="project-session-progress"
                   indeterminate
                   size="14"
@@ -377,26 +436,46 @@
         </v-list-item-title>
       </v-list-item>
       <v-divider class="my-1" />
-      <!-- 2026-09-18 (elecvoid243): star toggle, mirroring the flat session
+      <!-- 2026-09-18 (elecvoid243): mark toggle, mirroring the flat session
          list in Chat.vue; the mark is persisted server-side.
-         2026-10-04: grouped with "mark unread" below the divider. -->
-      <v-list-item
-        class="styled-menu-item"
-        rounded="md"
-        @click="$emit('toggleSessionStar', sessionContextMenu.session!)"
-      >
+         2026-10-04: grouped with "mark unread" below the divider.
+         2026-12-09: the mark became a color — the swatch row below picks
+         it, and the last swatch removes the mark. -->
+      <v-list-item class="styled-menu-item" rounded="md">
         <template #prepend>
-          <StarOff v-if="sessionContextMenu.session!.starred" :size="16" />
-          <Star v-else :size="16" />
+          <Star
+            :size="16"
+            :style="
+              {
+                color:
+                  sessionStarDisplayColor(
+                    sessionStarColorHex(
+                      sessionContextMenu.session!.starred,
+                      sessionContextMenu.session!.star_color,
+                    ),
+                    isDark,
+                  ) ?? undefined,
+              }
+            "
+          />
         </template>
         <v-list-item-title>
-          {{
-            sessionContextMenu.session!.starred
-              ? tm("conversation.removeStar")
-              : tm("conversation.addStar")
-          }}
+          {{ tm("conversation.starColor.pick") }}
         </v-list-item-title>
       </v-list-item>
+      <SessionStarColorSwatches
+        :is-dark="isDark"
+        :model-value="
+          sessionStarColorHex(
+            sessionContextMenu.session!.starred,
+            sessionContextMenu.session!.star_color,
+          )
+        "
+        @select="
+          (color) =>
+            $emit('toggleSessionStar', sessionContextMenu.session!, color)
+        "
+      />
       <v-list-item
         class="styled-menu-item"
         rounded="md"
@@ -424,7 +503,7 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref, watch } from "vue";
+import { computed, reactive, ref, watch } from "vue";
 import {
   Archive,
   ChevronDown,
@@ -445,6 +524,20 @@ import {
 import { useModuleI18n } from "@/i18n/composables";
 import { askForConfirmation, useConfirmDialog } from "@/utils/confirmDialog";
 import StyledMenu from "@/components/shared/StyledMenu.vue";
+import SessionStarColorSwatches from "@/components/chat/SessionStarColorSwatches.vue";
+import {
+  buildSessionTreeRows,
+  filterSessionTree,
+  sessionBranchExpanded,
+  sessionTreeDescendantIds,
+  sessionTreeIndentStyle,
+  type SessionTreeRow,
+} from "@/components/chat/sessionTree";
+import { useParentSessionsOnly } from "@/components/chat/sessionTreeMode";
+import {
+  sessionStarColorHex,
+  sessionStarDisplayColor,
+} from "@/components/chat/sessionStarColors";
 import SessionExportButton from "@/components/chat/SessionExportButton.vue";
 import { useInteractiveChoiceAttentionStore } from "@/stores/interactiveChoiceAttention";
 import { useRunFinishedAttentionStore } from "@/stores/runFinishedAttention";
@@ -477,6 +570,10 @@ export interface ProjectSession {
   /** 2026-09-18 (elecvoid243): persisted star marker, mirroring the flat
    * Session type in useSessions.ts. */
   starred?: boolean;
+  /** 2026-12-09: color of the persisted marker. */
+  star_color?: string | null;
+  /** 2026-12-09: the session this one was derived from. */
+  parent_session?: { session_id: string; kind?: "branch" | "agent" } | null;
 }
 
 interface Props {
@@ -502,6 +599,11 @@ interface Props {
   /** 2026-08-14 session drag: when true the pending drop inserts before
    * the hovered session row, otherwise after it. */
   dragInsertBefore?: boolean;
+  /** 2026-12-09: when set, only sessions carrying this mark color are
+   * listed (the sidebar mark filter). */
+  markFilter?: string | null;
+  /** Dark themes draw the black mark as off-white (see sessionStarColors). */
+  isDark?: boolean;
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -513,6 +615,7 @@ const props = withDefaults(defineProps<Props>(), {
   dragOverProjectId: null,
   dragOverSessionId: null,
   dragInsertBefore: true,
+  isDark: false,
 });
 
 const emit = defineEmits<{
@@ -534,8 +637,10 @@ const emit = defineEmits<{
   /** 2026-08-13 session archive: a project session row asked to archive. */
   archiveSession: [sessionId: string, projectId: string];
   /** 2026-09-18 (elecvoid243): star toggle asked from a project row; the
-   * session object is passed so Chat.vue can mirror the flag on the row. */
-  toggleSessionStar: [session: ProjectSession];
+   * session object is passed so Chat.vue can mirror the flag on the row.
+   * 2026-12-09: the color argument is the picked mark color, or null to
+   * remove the mark. */
+  toggleSessionStar: [session: ProjectSession, color: string | null];
   /** 2026-08-13 session drag events (bubbled to Chat.vue, the owner of
    * sessions/projects and the move logic). */
   dragSessionStart: [sessionId: string, projectId: string];
@@ -690,8 +795,171 @@ function handleCreateSession(projectId: string) {
   emit("createSession", projectId);
 }
 
+/** 2026-12-09: the "parents only" tree shares its state with the flat list. */
+const {
+  parentSessionsOnly,
+  filterCollapsedIds,
+  isParentExpanded,
+  toggleParentExpanded,
+  toggleFilterCollapsed,
+} = useParentSessionsOnly();
+
+/** Sessions of one project after the mark filter, plus forced-open ancestors. */
+const projectTreeState = computed(() => {
+  const byProject = new Map<
+    string,
+    { sessions: ProjectSession[]; autoExpanded: Set<string> }
+  >();
+  const color = props.markFilter;
+  for (const project of props.projects) {
+    const sessions = props.projectSessions[project.project_id] || [];
+    byProject.set(
+      project.project_id,
+      color
+        ? filterSessionTree(
+            sessions,
+            (session) =>
+              sessionStarColorHex(session.starred, session.star_color) ===
+              color,
+          )
+        : { sessions, autoExpanded: new Set<string>() },
+    );
+  }
+  return byProject;
+});
+
+const projectTreeRows = computed(() => {
+  const byProject = new Map<string, SessionTreeRow<ProjectSession>[]>();
+  for (const [projectId, state] of projectTreeState.value) {
+    if (!parentSessionsOnly.value) {
+      byProject.set(
+        projectId,
+        state.sessions.map((session) => ({
+          session,
+          depth: 0,
+          childCount: 0,
+          expanded: false,
+        })),
+      );
+      continue;
+    }
+    byProject.set(
+      projectId,
+      buildSessionTreeRows(
+        state.sessions,
+        sessionBranchExpanded(
+          state.autoExpanded,
+          filterCollapsedIds.value,
+          isParentExpanded,
+        ),
+      ),
+    );
+  }
+  return byProject;
+});
+
 function projectSessionList(projectId: string) {
-  return props.projectSessions[projectId] || [];
+  return (projectTreeRows.value.get(projectId) ?? []).map((row) => row.session);
+}
+
+function projectRow(projectId: string, sessionId: string) {
+  return (projectTreeRows.value.get(projectId) ?? []).find(
+    (row) => row.session.session_id === sessionId,
+  );
+}
+
+function projectDepth(projectId: string, session: ProjectSession): number {
+  return projectRow(projectId, session.session_id)?.depth ?? 0;
+}
+
+function projectChildCount(
+  projectId: string,
+  session: ProjectSession,
+): number {
+  return projectRow(projectId, session.session_id)?.childCount ?? 0;
+}
+
+function projectExpanded(
+  projectId: string,
+  session: ProjectSession,
+): boolean {
+  return projectRow(projectId, session.session_id)?.expanded ?? false;
+}
+
+function projectIndentStyle(projectId: string, session: ProjectSession) {
+  return sessionTreeIndentStyle(projectDepth(projectId, session));
+}
+
+function toggleProjectBranch(projectId: string, session: ProjectSession) {
+  const sessionId = session.session_id;
+  const forced =
+    projectTreeState.value.get(projectId)?.autoExpanded.has(sessionId) ?? false;
+  if (forced || filterCollapsedIds.value.has(sessionId)) {
+    toggleFilterCollapsed(sessionId);
+    return;
+  }
+  toggleParentExpanded(sessionId);
+}
+
+/** Descendants per project, so a folded child still reports its state. */
+const projectDescendants = computed(() => {
+  const byProject = new Map<string, Map<string, string[]>>();
+  for (const [projectId, state] of projectTreeState.value) {
+    byProject.set(projectId, sessionTreeDescendantIds(state.sessions));
+  }
+  return byProject;
+});
+
+function projectDescendantIds(projectId: string, sessionId: string) {
+  return projectDescendants.value.get(projectId)?.get(sessionId) ?? [];
+}
+
+/** True while the row hides children: only then does it stand in for them. */
+function projectFoldsChildren(
+  projectId: string,
+  session: ProjectSession,
+): boolean {
+  return (
+    projectChildCount(projectId, session) > 0 &&
+    !projectExpanded(projectId, session)
+  );
+}
+
+function projectChoiceCount(
+  projectId: string,
+  session: ProjectSession,
+): number {
+  const own = choiceAttention.hasAttention(session.session_id) ? 1 : 0;
+  if (!projectFoldsChildren(projectId, session)) return own;
+  let count = own;
+  for (const id of projectDescendantIds(projectId, session.session_id)) {
+    if (choiceAttention.hasAttention(id)) count += 1;
+  }
+  return count;
+}
+
+function projectUnreadCount(
+  projectId: string,
+  session: ProjectSession,
+): number {
+  const own = sessionHasUnreadMarker(session.session_id) ? 1 : 0;
+  if (!projectFoldsChildren(projectId, session)) return own;
+  let count = own;
+  for (const id of projectDescendantIds(projectId, session.session_id)) {
+    if (sessionHasUnreadMarker(id)) count += 1;
+  }
+  return count;
+}
+
+function projectRunning(
+  projectId: string,
+  session: ProjectSession,
+): boolean {
+  if (sessionRunning(session.session_id)) return true;
+  if (!projectFoldsChildren(projectId, session)) return false;
+  return projectDescendantIds(projectId, session.session_id).some((id) =>
+    sessionRunning(id),
+  );
 }
 
 function sessionRunning(sessionId: string) {
@@ -1051,6 +1319,52 @@ function onSessionRowDrop(
   background: #f59e0b;
   flex-shrink: 0;
   animation: project-session-choice-pulse 1.2s ease-in-out infinite;
+}
+
+/* 2026-12-09 "parents only" mode inside a project: the chevron owns the
+   expand toggle, the row body keeps opening the session. */
+.project-session-tree-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: rgba(var(--v-theme-on-surface), 0.45);
+  cursor: pointer;
+}
+
+.project-session-tree-toggle:hover {
+  color: rgba(var(--v-theme-on-surface), 0.85);
+  background: rgba(var(--v-theme-on-surface), 0.08);
+}
+
+.project-session-status-count {
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 7px;
+  background: rgba(var(--v-theme-on-surface), 0.14);
+  color: rgba(var(--v-theme-on-surface), 0.8);
+  font-size: 10px;
+  line-height: 14px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.project-session-row.is-tree-child::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 8px;
+  bottom: 8px;
+  width: 1px;
+  background: rgba(var(--v-theme-on-surface), 0.12);
+  border-radius: 1px;
 }
 
 @keyframes project-session-choice-pulse {

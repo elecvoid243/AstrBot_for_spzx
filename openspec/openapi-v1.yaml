@@ -12515,6 +12515,11 @@ components:
           type: string
         starred:
           type: boolean
+        star_color:
+          type: [string, "null"]
+          description: >-
+            Hex color of the session mark. An empty string clears the
+            color of an existing mark.
       additionalProperties: false
 
     ChatOpenFileRequest:
@@ -16111,6 +16116,7 @@ components:
         created_at: { type: [string, "null"] }
         updated_at: { type: [string, "null"] }
         starred: { type: boolean }
+        star_color: { type: [string, "null"] }
         session_type: { type: string, enum: [workflow_run] }
         run_conversation: { $ref: "#/components/schemas/RunConversationSummary" }
         archived: { type: boolean }

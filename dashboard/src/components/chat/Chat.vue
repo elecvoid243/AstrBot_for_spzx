@@ -182,50 +182,55 @@
           <span class="sidebar-group-title">{{
             tm("remoteConnections.local")
           }}</span>
-          <!-- 2026-12-09 "parents only" display mode: derived sessions fold
-               under the session they came from. Always visible (unlike the
-               run/chats scope switch, which needs run support enabled). -->
-          <button
-            type="button"
-            class="sidebar-scope-btn sidebar-tree-toggle"
-            :class="{ active: parentSessionsOnly }"
-            :aria-pressed="parentSessionsOnly"
-            :title="tm('conversation.tree.toggle')"
-            :aria-label="tm('conversation.tree.toggle')"
-            @click="toggleParentSessionsOnly()"
-          >
-            <v-icon size="16">mdi-file-tree-outline</v-icon>
-          </button>
-          <!-- Two exclusive scopes: ordinary chats or workflow runs. Icons
-               only, so the header row stays one line and the switch does not
-               compete with the section title for width. -->
-          <div
-            v-if="includeRunConversations"
-            class="sidebar-scope-switch"
-            role="group"
-            :aria-label="tm('conversation.filter.label')"
-          >
+          <!-- Trailing action cluster: the scope switch and the display mode
+               share one right-aligned group, so neither can float in the
+               middle of the header when the other is hidden. -->
+          <div class="sidebar-header-actions">
+            <!-- Two exclusive scopes: ordinary chats or workflow runs. Icons
+                 only, so the header row stays one line and the switch does not
+                 compete with the section title for width. -->
+            <div
+              v-if="includeRunConversations"
+              class="sidebar-scope-switch"
+              role="group"
+              :aria-label="tm('conversation.filter.label')"
+            >
+              <button
+                type="button"
+                class="sidebar-scope-btn"
+                :class="{ active: !runConversationsOnly }"
+                :aria-pressed="!runConversationsOnly"
+                :title="tm('conversation.filter.chats')"
+                :aria-label="tm('conversation.filter.chats')"
+                @click="runConversationsOnly = false"
+              >
+                <v-icon size="16">mdi-chat-outline</v-icon>
+              </button>
+              <button
+                type="button"
+                class="sidebar-scope-btn"
+                :class="{ active: runConversationsOnly }"
+                :aria-pressed="runConversationsOnly"
+                :title="tm('conversation.filter.runs')"
+                :aria-label="tm('conversation.filter.runs')"
+                @click="runConversationsOnly = true"
+              >
+                <v-icon size="16">mdi-source-branch</v-icon>
+              </button>
+            </div>
+            <!-- 2026-12-09 "parents only" display mode: derived sessions fold
+                 under the session they came from. It is the trailing item of
+                 the cluster so it sits at the right edge on its own. -->
             <button
               type="button"
-              class="sidebar-scope-btn"
-              :class="{ active: !runConversationsOnly }"
-              :aria-pressed="!runConversationsOnly"
-              :title="tm('conversation.filter.chats')"
-              :aria-label="tm('conversation.filter.chats')"
-              @click="runConversationsOnly = false"
+              class="sidebar-scope-btn sidebar-tree-toggle"
+              :class="{ active: parentSessionsOnly }"
+              :aria-pressed="parentSessionsOnly"
+              :title="tm('conversation.tree.toggle')"
+              :aria-label="tm('conversation.tree.toggle')"
+              @click="toggleParentSessionsOnly()"
             >
-              <v-icon size="16">mdi-chat-outline</v-icon>
-            </button>
-            <button
-              type="button"
-              class="sidebar-scope-btn"
-              :class="{ active: runConversationsOnly }"
-              :aria-pressed="runConversationsOnly"
-              :title="tm('conversation.filter.runs')"
-              :aria-label="tm('conversation.filter.runs')"
-              @click="runConversationsOnly = true"
-            >
-              <v-icon size="16">mdi-source-branch</v-icon>
+              <v-icon size="16">mdi-file-tree-outline</v-icon>
             </button>
           </div>
         </div>
@@ -8120,13 +8125,23 @@ function toggleTheme() {
   color: var(--sidebar-group-color);
 }
 
-/* Exclusive scope switch pinned to the right of the group title. Both
-   buttons are icon-only so the row height matches a plain group header. */
+/* Trailing header actions: the exclusive scope switch plus the display-mode
+   toggle. The cluster (not its children) carries the auto margin, so the
+   group stays at the right edge whether or not the run/chat switch is
+   rendered. Every button is icon-only so the row height matches a plain
+   group header. */
+.sidebar-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
 .sidebar-scope-switch {
   display: flex;
   align-items: center;
   gap: 2px;
-  margin-left: auto;
 }
 
 .sidebar-scope-btn {
@@ -8304,17 +8319,6 @@ function toggleTheme() {
   width: 1px;
   background: rgba(var(--v-theme-on-surface), 0.12);
   border-radius: 1px;
-}
-
-/* The mode button is pinned right whether or not the run/chat switch is
-   present: the first auto margin absorbs the free space, the second gets
-   none, so the pair stays against the right edge. */
-.sidebar-tree-toggle {
-  margin-left: auto;
-}
-
-.sidebar-scope-switch + .sidebar-tree-toggle {
-  margin-left: 4px;
 }
 
 @keyframes session-choice-pulse {

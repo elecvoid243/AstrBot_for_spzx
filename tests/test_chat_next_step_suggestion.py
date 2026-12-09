@@ -13,6 +13,7 @@ from astrbot.dashboard.services.chat_service import (
     ChatServiceError,
     _clip_head_tail,
     normalize_next_step_suggestion,
+    parse_next_step_suggestion,
 )
 
 SESSION_ID = "session-1"
@@ -25,7 +26,9 @@ def _record(role: str, text: str):
     )
 
 
-def _provider(answer: str = "Run the backend tests") -> SimpleNamespace:
+def _provider(
+    answer: str = "<next_step>Run the backend tests</next_step>",
+) -> SimpleNamespace:
     return SimpleNamespace(
         text_chat=AsyncMock(
             return_value=SimpleNamespace(completion_text=answer),
@@ -58,6 +61,61 @@ def _make_service(*, records=None, provider=None) -> ChatService:
         return_value={"selected_provider": "p1", "selected_model": "m1"}
     )
     return service
+
+
+def test_instruction_demands_the_block_format():
+    """The contract and the parser must name the same tag."""
+    assert "<next_step>" in NEXT_STEP_SUGGESTION_INSTRUCTION
+    assert "</next_step>" in NEXT_STEP_SUGGESTION_INSTRUCTION
+    assert NEXT_STEP_SUGGESTION_VERSION == "task-next-action-v2"
+
+
+def test_parse_reads_the_action_out_of_its_block():
+    assert (
+        parse_next_step_suggestion("<next_step>跑一遍 pytest</next_step>")
+        == "跑一遍 pytest"
+    )
+
+
+def test_parse_ignores_prose_and_fences_around_the_block():
+    """A chatty wrapper is tolerated; the block alone carries the answer."""
+    assert (
+        parse_next_step_suggestion("Sure! <next_step>跑一遍 pytest</next_step> ok")
+        == "跑一遍 pytest"
+    )
+    assert (
+        parse_next_step_suggestion("```xml\n<next_step>跑一遍 pytest</next_step>\n```")
+        == "跑一遍 pytest"
+    )
+
+
+def test_parse_takes_the_last_block():
+    """A model that restates its answer must not make the first draft win."""
+    answer = "<next_step>先跑 pytest</next_step>\n<next_step>再跑 ruff</next_step>"
+    assert parse_next_step_suggestion(answer) == "再跑 ruff"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "",
+        "任务已完成",
+        "<assistant></assistant>",
+        "**跑一遍 pytest**",
+        "<next_step>跑一遍 pytest",
+        "<next_step></next_step>",
+        "<next_step>   </next_step>",
+        "<next_step>无</next_step>",
+        "<next_step><assistant></assistant></next_step>",
+    ],
+)
+def test_parse_drops_anything_it_cannot_trust(answer):
+    """Unparsed, empty or content-free answers never reach the composer."""
+    assert parse_next_step_suggestion(answer) == ""
+
+
+def test_parse_handles_missing_input():
+    assert parse_next_step_suggestion(None) == ""
 
 
 def test_normalize_keeps_one_clean_line():
@@ -107,6 +165,38 @@ def test_normalize_empty_input():
 def test_normalize_rejects_a_content_free_answer(answer):
     """A model that means "nothing" often says so instead of returning empty."""
     assert normalize_next_step_suggestion(answer) == ""
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "<assistant></assistant>",
+        "<assistant>",
+        "</assistant>",
+        "</turn>",
+        "<user></user>",
+        "<assistant>  </assistant>",
+    ],
+)
+def test_normalize_rejects_a_transcript_fragment(answer):
+    """A model with nothing to say sometimes echoes the prompt tags instead."""
+    assert normalize_next_step_suggestion(answer) == ""
+
+
+def test_normalize_unwraps_a_tagged_answer():
+    """Tags that wrap real words are stripped, not thrown away with them."""
+    assert (
+        normalize_next_step_suggestion("<assistant>跑一遍 pytest</assistant>")
+        == "跑一遍 pytest"
+    )
+
+
+def test_normalize_keeps_a_tag_mentioned_mid_sentence():
+    """Only a LEADING tag marks a fragment; a real request keeps its words."""
+    assert (
+        normalize_next_step_suggestion("把 <user> 标签换成占位符")
+        == "把 <user> 标签换成占位符"
+    )
 
 
 def test_normalize_keeps_a_real_answer_that_mentions_nothing():
@@ -192,7 +282,7 @@ async def test_provider_failure_is_silent():
 
 @pytest.mark.asyncio
 async def test_over_long_answer_is_dropped():
-    service = _make_service(provider=_provider("y" * 400))
+    service = _make_service(provider=_provider(f"<next_step>{'y' * 400}</next_step>"))
 
     result = await service.next_step_suggestion("alice", SESSION_ID, {})
 

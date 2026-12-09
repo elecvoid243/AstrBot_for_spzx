@@ -46,6 +46,7 @@ from astrbot.dashboard.schemas import (
     ChatHistoryResponse,
     ChatMessagePatchRequest,
     ChatMessageRegenerateRequest,
+    ChatNextStepSuggestionRequest,
     ChatOpenFileRequest,
     ChatSessionBatchArchiveRequest,
     ChatSessionBatchDeleteRequest,
@@ -1024,7 +1025,31 @@ async def update_chat_session(
     )
 
 
+@router.post("/chat/sessions/{session_id}/next-step-suggestion")
+async def next_step_suggestion(
+    session_id: str,
+    payload: ChatNextStepSuggestionRequest,
+    auth: AuthContext = Depends(require_chat_scope),
+    service: ChatService = Depends(get_service),
+):
+    """Suggest one message the user could send next in this session.
+
+    2026-12-09: stateless by design — the newest turns are read, one short
+    line is generated, and nothing is stored. The ChatUI calls it after a
+    settled turn and keeps the answer in the browser, so a suggestion can
+    never outlive the conversation state it was built from.
+    """
+    return await _run(
+        lambda: service.next_step_suggestion(
+            auth.username,
+            session_id,
+            payload.model_dump(),
+        )
+    )
+
+
 @router.delete("/chat/sessions/{session_id}")
+
 async def delete_chat_session(
     session_id: str,
     request: Request,

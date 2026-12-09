@@ -266,6 +266,7 @@ USER_OPERATIONS = (
         "export_chat_session",
         "import_chat_sessions",
         "confirm_import_chat_sessions",
+        "next_step_suggestion",
     }
 )
 
@@ -636,6 +637,10 @@ async def validate_account_request(request: Request, account) -> None:
         "dashboard_update_session_display_name",
         "dashboard_update_message",
         "dashboard_regenerate_message",
+        # 2026-12-09: the next-step suggestion reads the caller's own session
+        # history and asks the model for one line; ownership is enforced below
+        # through the path session id.
+        "next_step_suggestion",
     }:
         query_fields = {
             "get_archived_chat_sessions": {
@@ -676,6 +681,11 @@ async def validate_account_request(request: Request, account) -> None:
                 "regenerate_chat_message": {
                     "config_id",
                     "thinking_effort",
+                    "selected_provider",
+                    "selected_model",
+                },
+                "next_step_suggestion": {
+                    "config_id",
                     "selected_provider",
                     "selected_model",
                 },

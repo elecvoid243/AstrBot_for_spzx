@@ -198,6 +198,7 @@ outline: deep
 | `PATCH` | `/api/v1/chat/sessions/{session_id}/messages/{message_id}` | — |
 | `POST` | `/api/v1/chat/sessions/{session_id}/messages/{message_id}/branch` | — |
 | `POST` | `/api/v1/chat/sessions/{session_id}/messages/{message_id}/regenerate` | — |
+| `POST` | `/api/v1/chat/sessions/{session_id}/next-step-suggestion` | — |
 | `GET` | `/api/v1/chat/sessions/{session_id}/selection` | — |
 | `PUT` | `/api/v1/chat/sessions/{session_id}/selection` | — |
 | `GET` | `/api/v1/chat/sessions/{session_id}/shell-sessions` | — |

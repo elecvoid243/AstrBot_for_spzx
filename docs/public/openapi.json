@@ -3557,6 +3557,37 @@
         }
       }
     },
+    "/api/v1/chat/sessions/{session_id}/next-step-suggestion": {
+      "post": {
+        "tags": [
+          "Chat"
+        ],
+        "summary": "Suggest one message the user could send next",
+        "description": "Stateless: the newest turns of the owned session are read and one short action line is generated. Nothing is stored. An empty `suggestion` means no useful action was supported, and the caller keeps its normal composer placeholder.\n\n**Required scope:** `chat`",
+        "operationId": "nextStepSuggestion",
+        "x-astrbot-scope": "chat",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/SessionId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatNextStepSuggestionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Ok"
+          }
+        }
+      }
+    },
     "/api/v1/chat/ui-settings": {
       "get": {
         "tags": [
@@ -9394,6 +9425,22 @@
             "type": "string"
           },
           "content": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ChatNextStepSuggestionRequest": {
+        "type": "object",
+        "description": "Model selection for one stateless next-step suggestion request. Omitted fields resolve the session's saved choice, exactly like a send.",
+        "properties": {
+          "config_id": {
+            "type": "string"
+          },
+          "selected_provider": {
+            "type": "string"
+          },
+          "selected_model": {
             "type": "string"
           }
         },

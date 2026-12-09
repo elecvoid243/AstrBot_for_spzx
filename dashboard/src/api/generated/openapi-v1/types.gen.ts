@@ -505,6 +505,15 @@ export type ChatMessageRegenerateRequest = {
     flags?: ChatFlags;
 };
 
+/**
+ * Model selection for one stateless next-step suggestion request. Omitted fields resolve the session's saved choice, exactly like a send.
+ */
+export type ChatNextStepSuggestionRequest = {
+    config_id?: string;
+    selected_provider?: string;
+    selected_model?: string;
+};
+
 export type ChatOpenFileRequest = {
     path: string;
 };
@@ -4354,6 +4363,17 @@ export type UpdateChatSessionSelectionData = {
 export type UpdateChatSessionSelectionResponse = (SuccessEnvelope);
 
 export type UpdateChatSessionSelectionError = unknown;
+
+export type NextStepSuggestionData = {
+    body: ChatNextStepSuggestionRequest;
+    path: {
+        session_id: string;
+    };
+};
+
+export type NextStepSuggestionResponse = (SuccessEnvelope);
+
+export type NextStepSuggestionError = unknown;
 
 export type GetChatUiSettingsResponse = (SuccessEnvelope);
 

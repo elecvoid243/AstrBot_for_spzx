@@ -194,6 +194,7 @@
   },
   "input": {
     "placeholder": "想问什么都可以",
+    "nextStepTabHint": "Tab 填入",
     "markdownPreview": "Markdown 预览",
     "projectPlaceholder": "接下来做点什么？",
     "send": "发送",
@@ -675,6 +676,10 @@
       "blue": "蓝色",
       "purple": "紫色",
       "black": "黑色"
+    },
+    "nextStepSuggestion": {
+      "title": "下一步建议",
+      "menuHint": "回合结束后在空输入框里提示可直接发送的一句；在此浏览器每轮请求一次模型"
     },
     "tree": {
       "toggle": "仅显示父会话",

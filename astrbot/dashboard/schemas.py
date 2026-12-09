@@ -470,6 +470,20 @@ class ChatSessionSelectionRequest(BaseModel):
     effort_preset: str | None = None
 
 
+class ChatNextStepSuggestionRequest(OpenModel):
+    """Model selection for one stateless next-step suggestion request.
+
+    2026-12-09: the ChatUI asks for the line right after a settled turn. The
+    fields mirror the regenerate selection so the suggestion uses the same
+    model the turn did; an omitted selection resolves the session's saved
+    choice, exactly like a send.
+    """
+
+    config_id: str | None = None
+    selected_provider: str | None = None
+    selected_model: str | None = None
+
+
 class ChatUiThinkingEffortValueRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

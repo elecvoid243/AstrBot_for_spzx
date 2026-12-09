@@ -182,6 +182,7 @@
   },
   "input": {
     "placeholder": "何でも聞いてください",
+    "nextStepTabHint": "Tab で入力",
     "markdownPreview": "Markdown プレビュー",
     "projectPlaceholder": "次に何をしますか？",
     "send": "送信",
@@ -367,6 +368,10 @@
       "blue": "青",
       "purple": "紫",
       "black": "黒"
+    },
+    "nextStepSuggestion": {
+      "title": "次の一手を提案",
+      "menuHint": "ターン終了後、空の入力欄に送信できる一文を表示します（このブラウザで1ターンにつき1回モデルを呼びます）"
     },
     "tree": {
       "toggle": "親セッションのみ表示",

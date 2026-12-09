@@ -194,6 +194,7 @@
   },
   "input": {
     "placeholder": "Ask anything...",
+    "nextStepTabHint": "Tab to fill",
     "markdownPreview": "Markdown preview",
     "projectPlaceholder": "What should we work on next?",
     "send": "Send",
@@ -675,6 +676,10 @@
       "blue": "Blue",
       "purple": "Purple",
       "black": "Black"
+    },
+    "nextStepSuggestion": {
+      "title": "Next-step suggestion",
+      "menuHint": "After a turn settles, hint a sendable line in the empty composer; one model request per turn in this browser"
     },
     "tree": {
       "toggle": "Parents only",

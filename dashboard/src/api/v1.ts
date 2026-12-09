@@ -20,6 +20,7 @@ import {
   type ChatChunkUploadRequest,
   type ChatMessagePatchRequest,
   type ChatMessageRegenerateRequest,
+  type ChatNextStepSuggestionRequest,
   type ChatProjectRequest,
   type ChatRequest,
   type ChatSessionBatchArchiveRequest,
@@ -1109,6 +1110,19 @@ export const chatApi = {
     return typed<{ session_id: string; removed: boolean }>(
       openApiV1.discardChatShellSession({
         path: { session_id: sessionId, shell_session_id: shellSessionId },
+      }),
+    );
+  },
+  /** 2026-12-09: one stateless next-step suggestion for the composer.
+   * Nothing is stored server-side, so the caller keeps the answer. */
+  nextStepSuggestion(
+    sessionId: string,
+    payload: ChatNextStepSuggestionRequest = {},
+  ) {
+    return typed<{ suggestion: string; prompt_version: string }>(
+      openApiV1.nextStepSuggestion({
+        path: { session_id: sessionId },
+        body: payload,
       }),
     );
   },

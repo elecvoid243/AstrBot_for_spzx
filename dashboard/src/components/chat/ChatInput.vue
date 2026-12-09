@@ -531,7 +531,7 @@
             @blur="handleBlur"
             @paste="handlePaste"
             :disabled="disabled"
-            :placeholder="props.placeholder || tm('input.placeholder')"
+            :placeholder="composerPlaceholder"
             :aria-label="isSubagent ? props.placeholder : undefined"
             class="chat-text-input"
             autocomplete="off"
@@ -553,7 +553,7 @@
             @blur="handleBlur"
             @paste="handlePaste"
             :disabled="disabled"
-            :placeholder="props.placeholder || tm('input.placeholder')"
+            :placeholder="composerPlaceholder"
             :aria-label="isSubagent ? props.placeholder : undefined"
             class="chat-textarea"
             autocomplete="off"
@@ -561,6 +561,15 @@
             autocapitalize="sentences"
             spellcheck="false"
           ></textarea>
+          <!-- 2026-12-09: the suggestion is the placeholder, so the key hint
+               needs its own element; it is decorative and never focusable. -->
+          <span
+            v-if="nextStepSuggestionText"
+            class="composer-suggestion-badge"
+            aria-hidden="true"
+          >
+            {{ tm("input.nextStepTabHint") }}
+          </span>
         </div>
         <div class="composer-toolbar">
           <div class="composer-toolbar__left" :class="{ 'composer-toolbar__left--user': isOrdinaryUser }">
@@ -869,6 +878,10 @@ import {
 } from "vue";
 import { useDisplay } from "vuetify";
 import { useModuleI18n } from "@/i18n/composables";
+import {
+  NEXT_STEP_SUGGESTION_TTL_MS,
+  useNextStepSuggestionStore,
+} from "@/stores/nextStepSuggestion";
 import type { ThinkingEffort } from "@/composables/useMessages";
 import { useCustomizerStore } from "@/stores/customizer";
 import { usePendingFollowUps } from "@/composables/usePendingFollowUps";
@@ -984,6 +997,12 @@ interface Props {
   enableStreaming: boolean;
   isRecording: boolean;
   isRunning: boolean;
+  /**
+   * 2026-12-09 next-step suggestion: only the main ChatUI composer opts in.
+   * Subagent, standalone and side composers leave it off, so a hint is never
+   * requested for a conversation the user is not looking at.
+   */
+  enableNextStepSuggestion?: boolean;
   sessionId?: string | null;
   /**
    * 2026-10-23 side-chat: session/UMO that owns the config-profile chip.
@@ -1127,15 +1146,6 @@ const chatMarkdownCustomTags = CHAT_MARKDOWN_CUSTOM_TAGS;
 // message list, so the custom components must be registered even when the
 // list is absent (e.g. the subagent composer). Registration is idempotent.
 registerChatMarkdownComponents();
-// 2026-12-09: the preview mirrors the draft while the composer is idle. It
-// stays hidden while the text field has focus so the user always edits the
-// raw text, and reappears on blur.
-const showMarkdownPreview = computed(
-  () =>
-    markdownPreviewEnabled.value &&
-    !inputFocused.value &&
-    localPrompt.value.trim().length > 0,
-);
 const imageInputRef = ref<HTMLInputElement | null>(null);
 const providerSelectorAvailable = ref(true);
 const isReplyClosing = ref(false);
@@ -1545,6 +1555,110 @@ const localPrompt = computed({
   },
 });
 
+// 2026-12-09: the markdown preview mirrors the draft while the composer is
+// idle. It stays hidden while the text field has focus so the user always
+// edits the raw text, and reappears on blur.
+const showMarkdownPreview = computed(
+  () =>
+    markdownPreviewEnabled.value &&
+    !inputFocused.value &&
+    localPrompt.value.trim().length > 0,
+);
+
+// 2026-12-09: next-step suggestion. The model proposes the line the user could
+// send next; the composer renders it as its placeholder, so it never competes
+// with a draft, and Tab fills it in without sending. Only a send retires it:
+// clearing the composer offers the same line again.
+const nextStepSuggestion = useNextStepSuggestionStore();
+const nextStepSuggestionText = computed(() => {
+  if (!props.enableNextStepSuggestion || isSubagent.value) return "";
+  // The user is already writing: the placeholder belongs to them.
+  if (localPrompt.value.trim()) return "";
+  return nextStepSuggestion.suggestionFor(props.sessionId);
+});
+const composerPlaceholder = computed(
+  () => nextStepSuggestionText.value || props.placeholder || tm("input.placeholder"),
+);
+
+let suggestionPruneTimer: number | undefined;
+
+/**
+ * Ask for the line that follows the turn which just settled.
+ *
+ * Fired only on an isRunning true→false edge, so opening an older session —
+ * whose last message may be days old — never costs a request. A draft in the
+ * composer also skips it: the suggestion could not be shown anyway.
+ */
+async function requestNextStepSuggestion() {
+  if (!props.enableNextStepSuggestion || isSubagent.value) return;
+  if (!props.sessionId || !nextStepSuggestion.enabled) return;
+  if (localPrompt.value.trim()) return;
+  await nextStepSuggestion.request(props.sessionId, {
+    config_id: props.configId || undefined,
+    selected_provider: providerModelSelection.selectedProviderId.value || undefined,
+    selected_model: providerModelSelection.selectedModelName.value || undefined,
+  });
+}
+
+/**
+ * Fill the composer with the suggestion. Deliberately does not send: the user
+ * keeps the last word on whether the line goes out.
+ */
+function acceptNextStepSuggestion() {
+  const text = nextStepSuggestionText.value;
+  if (!text) return;
+  localPrompt.value = text;
+  emit("update:prompt", text);
+  focusInput();
+  // Cursor at the end: an accepted line is usually edited, not replaced.
+  void nextTick(() => {
+    const field = inputField.value;
+    if (!field) return;
+    const end = field.value.length;
+    field.setSelectionRange(end, end);
+  });
+}
+
+// The session whose run the composer actually watched: a session switch also
+// flips `isRunning` off, and that must not be mistaken for a settled turn here.
+let runningSessionId: string | null = null;
+
+watch(
+  () => props.isRunning,
+  (running, wasRunning) => {
+    if (!props.sessionId) return;
+    if (running) {
+      runningSessionId = props.sessionId;
+      // A newer turn supersedes the hint that described the previous one.
+      nextStepSuggestion.retire(props.sessionId);
+      return;
+    }
+    if (!wasRunning) return;
+    const settledSessionId = runningSessionId;
+    runningSessionId = null;
+    // Leaving a running session is not a turn finishing in the one we opened;
+    // asking there would skip the "only right after a turn" rule entirely.
+    if (settledSessionId !== props.sessionId) return;
+    void requestNextStepSuggestion();
+  },
+);
+
+// Re-render once the entry expires, so an aged line cannot linger until some
+// unrelated update happens to touch the composer.
+watch(nextStepSuggestionText, (text) => {
+  if (suggestionPruneTimer !== undefined) window.clearTimeout(suggestionPruneTimer);
+  suggestionPruneTimer = undefined;
+  if (!text) return;
+  suggestionPruneTimer = window.setTimeout(
+    () => nextStepSuggestion.prune(),
+    NEXT_STEP_SUGGESTION_TTL_MS,
+  );
+});
+
+onBeforeUnmount(() => {
+  if (suggestionPruneTimer !== undefined) window.clearTimeout(suggestionPruneTimer);
+});
+
 const sessionPlatformId = computed(
   () => props.currentSession?.platform_id || "webchat",
 );
@@ -1721,6 +1835,20 @@ watch(inputIsMultiline, () => {
 });
 
 function handleKeyDown(e: KeyboardEvent) {
+  // 2026-12-09: Tab accepts the next-step suggestion. It can only be visible
+  // while the composer is empty, so a Tab in a draft still moves focus.
+  if (
+    e.key === "Tab" &&
+    nextStepSuggestionText.value &&
+    !e.shiftKey &&
+    !e.ctrlKey &&
+    !e.metaKey &&
+    !e.altKey
+  ) {
+    e.preventDefault();
+    acceptNextStepSuggestion();
+    return;
+  }
   // 命令提示激活时，拦截方向键和 Enter/Esc
   if (showCommandSuggestion.value && filteredCommands.value.length > 0) {
     if (e.key === "ArrowDown") {
@@ -1749,6 +1877,14 @@ function handleKeyDown(e: KeyboardEvent) {
       showCommandSuggestion.value = false;
       return;
     }
+  }
+
+  // 2026-12-09: close the next-step suggestion for this turn. The entry stays
+  // stored, so a dismissed line does not come back when the draft is cleared.
+  if (e.key === "Escape" && nextStepSuggestionText.value) {
+    e.preventDefault();
+    nextStepSuggestion.dismiss(props.sessionId);
+    return;
   }
 
   const isEnter = e.key === "Enter";
@@ -2697,6 +2833,47 @@ defineExpose({
   position: relative;
   border-top: 1px solid var(--v-theme-border);
   flex-shrink: 0;
+}
+
+/* 2026-12-09: markdown preview of the draft, rendered above the text
+   field. It is scrollable so a long draft cannot push the composer
+   out of the viewport. */
+.composer-markdown-preview {
+  width: 100%;
+  max-height: 30vh;
+  overflow-y: auto;
+  padding: 8px 12px 0;
+  font-size: 14px;
+  line-height: 1.6;
+  color: rgba(var(--v-theme-on-surface), 0.85);
+  border-bottom: 1px solid rgba(var(--v-theme-on-surface), 0.08);
+}
+
+/* Links in the preview must not navigate away from the chat, but the
+   surrounding text must stay selectable. */
+.composer-markdown-preview :deep(a) {
+  pointer-events: none;
+}
+
+/* 2026-12-09: "Tab 填入" hint of the next-step suggestion. The suggestion
+   itself is the native placeholder, which cannot carry a badge, so the hint
+   is positioned over the field's right end. */
+.input-field-shell {
+  position: relative;
+}
+
+.composer-suggestion-badge {
+  position: absolute;
+  right: 12px;
+  top: 6px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(var(--v-theme-on-surface), 0.08);
+  color: rgba(var(--v-theme-on-surface), 0.6);
+  font-size: 11px;
+  line-height: 18px;
+  white-space: nowrap;
+  pointer-events: none;
 }
 .subagent-drop-overlay {
   position: absolute;
@@ -3648,25 +3825,6 @@ defineExpose({
   .pending-follow-up-row__actions {
     opacity: 1;
   }
-}
-
-/* 2026-12-09: markdown preview of the composer draft. It sits above the
-   field so the raw text stays the editable source. */
-.composer-markdown-preview {
-  width: 100%;
-  max-height: 30vh;
-  overflow-y: auto;
-  padding: 8px 12px 0;
-  font-size: 14px;
-  line-height: 1.6;
-  color: rgba(var(--v-theme-on-surface), 0.85);
-  border-bottom: 1px solid rgba(var(--v-theme-on-surface), 0.08);
-}
-
-/* Links in the preview must not navigate away from the chat, but the
-   surrounding text must stay selectable. */
-.composer-markdown-preview :deep(a) {
-  pointer-events: none;
 }
 
 </style>

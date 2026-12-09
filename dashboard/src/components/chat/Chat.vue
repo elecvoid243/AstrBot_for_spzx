@@ -967,6 +967,38 @@
                 />
               </template>
             </v-list-item>
+
+            <!-- 2026-12-09: next-step suggestion switch. Browser-local on
+                 purpose: it decides whether THIS browser asks the model for a
+                 hint after a settled turn, and costs one request per turn
+                 while it is on. -->
+            <v-list-item
+              class="styled-menu-item settings-menu-item"
+              rounded="md"
+              @click="nextStepSuggestion.setEnabled(!nextStepSuggestion.enabled)"
+            >
+              <template #prepend>
+                <Sparkles :size="18" class="styled-menu-lucide-icon" />
+              </template>
+              <v-list-item-title>
+                {{ tm("conversation.nextStepSuggestion.title") }}
+              </v-list-item-title>
+              <v-list-item-subtitle class="devmode-menu-hint">
+                {{ tm("conversation.nextStepSuggestion.menuHint") }}
+              </v-list-item-subtitle>
+              <template #append>
+                <v-switch
+                  class="devmode-menu-switch"
+                  :model-value="nextStepSuggestion.enabled"
+                  density="compact"
+                  hide-details
+                  color="primary"
+                  :aria-label="tm('conversation.nextStepSuggestion.title')"
+                  @click.stop
+                  @update:model-value="nextStepSuggestion.setEnabled($event === true)"
+                />
+              </template>
+            </v-list-item>
           </div>
         </StyledMenu>
         <v-dialog v-model="showRemoteAccess" max-width="660" scrollable>
@@ -1295,6 +1327,7 @@
               :reply-to="chatInputReplyTarget"
               :send-shortcut="sendShortcut"
               :show-provider-selector="false"
+              :enable-next-step-suggestion="nextStepSuggestionEligible"
               :workspace-panel-open="gitDiffSidebarOpen"
               :placeholder="
                 activeProject ? tm('input.projectPlaceholder') : undefined
@@ -1620,6 +1653,7 @@ import {
   type ContextCompressionEntry,
 } from "@/composables/contextCompressionNotice";
 import StyledMenu from "@/components/shared/StyledMenu.vue";
+import { useNextStepSuggestionStore } from "@/stores/nextStepSuggestion";
 import ProjectDialog, {
   type ProjectFormData,
 } from "@/components/chat/ProjectDialog.vue";
@@ -1873,6 +1907,23 @@ const compressionNoticeEntry = ref<ContextCompressionEntry | null>(null);
 // Sessions with an unanswered ask_user_choice prompt — drives the sidebar
 // highlight and the browser attention signals.
 const choiceAttention = useInteractiveChoiceAttentionStore();
+const nextStepSuggestion = useNextStepSuggestionStore();
+
+/**
+ * 2026-12-09: whether the composer may offer a next-step suggestion.
+ *
+ * A hint only makes sense where a settled turn can be continued right here:
+ * an ordinary, local, non-archived chat. A standing goal or a question
+ * waiting for an answer already states the next step, so a suggestion there
+ * would compete with the decision the user owes.
+ */
+const nextStepSuggestionEligible = computed(() => {
+  const sessionId = currSessionId.value;
+  if (!sessionId || isReadonlySession.value) return false;
+  if (remoteConnectionId.value || isRunConversation.value) return false;
+  if (choiceAttention.hasAttention(sessionId)) return false;
+  return !String(currentGoal.value?.goal ?? "").trim();
+});
 // Sessions whose run finished while the user was elsewhere — calmer
 // steady-dot marker, cleared as soon as the session is opened.
 const finishedAttention = useRunFinishedAttentionStore();

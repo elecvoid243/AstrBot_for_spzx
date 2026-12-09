@@ -20,6 +20,7 @@ export interface ProjectLoadSubmitPayload {
 import { computed, ref, watch } from "vue";
 import { useModuleI18n } from "@/i18n/composables";
 import { useProjectPathHistory } from "@/composables/useProjectPathHistory";
+import { useSpcodeSession } from "@/composables/useSpcodeSession";
 import ProjectDirectoryBrowser from "./ProjectDirectoryBrowser.vue";
 import SpSegmentedControl from "./SpSegmentedControl.vue";
 
@@ -126,6 +127,15 @@ const { recentPaths, addToPathHistory, removeFromPathHistory } =
   useProjectPathHistory();
 const canSubmit = computed(() => path.value.trim().length > 0);
 
+// 2026-12-09: the codegraph sub-pages can act on the directory this session
+// already has loaded, so nobody has to retype a path they are sitting in.
+// The fallback in `useSpcodeSession` keeps this readable outside a session
+// (e.g. a bare dialog mount), where no directory is known and the shortcut
+// is not rendered at all.
+const { directory: sessionDirectory } = useSpcodeSession();
+const currentProjectPath = computed(() => (sessionDirectory.value ?? "").trim());
+const canUseCurrentProject = computed(() => currentProjectPath.value.length > 0);
+
 // Reset transient input when the dialog opens (restore every option to its
 // default; preserve the history dropdown). The path is cleared explicitly in
 // `openLoadDialog()` so the "浏览…" picker can pre-fill it when opened from
@@ -175,6 +185,19 @@ function onBrowserSelect(selectedPath: string): void {
  * dialog can always submit ``replace`` without a confirmation prompt: a
  * failed load leaves the previous project intact.
  */
+/**
+ * Run the active codegraph sub-page against the session’s loaded project.
+ *
+ * The shortcut only fills the same path field the user would type into, so
+ * it flows through ``onConfirm`` unchanged: no second submit path, and the
+ * recent-path history is updated exactly as a manual entry would.
+ */
+async function onUseCurrentProject(): Promise<void> {
+  if (!canUseCurrentProject.value) return;
+  path.value = currentProjectPath.value;
+  await onConfirm();
+}
+
 async function onConfirm(): Promise<void> {
   const trimmed = path.value.trim();
   if (!trimmed) return;
@@ -233,8 +256,26 @@ async function onConfirm(): Promise<void> {
               v-model="codegraphTab"
               :segments="codegraphSegments"
             />
-            <div class="text-caption text-medium-emphasis mt-2 mb-3">
-              {{ codegraphHint }}
+            <div class="codegraph-hint-row mt-2 mb-3">
+              <div class="text-caption text-medium-emphasis">
+                {{ codegraphHint }}
+              </div>
+              <!-- 2026-12-09: run the active sub-page on the directory the
+                   session already has loaded, instead of retyping a path.
+                   Hidden when nothing is loaded: there would be nothing to
+                   shortcut, and a dead control only invites a click. -->
+              <v-btn
+                v-if="canUseCurrentProject"
+                size="small"
+                variant="text"
+                class="codegraph-current-project"
+                prepend-icon="mdi-folder-check-outline"
+                data-testid="codegraph-use-current-project"
+                :title="currentProjectPath"
+                @click="onUseCurrentProject"
+              >
+                {{ tm("spcodeProjectLoad.dialog.useCurrentProject") }}
+              </v-btn>
             </div>
           </template>
           <v-text-field
@@ -324,6 +365,24 @@ async function onConfirm(): Promise<void> {
 </template>
 
 <style scoped>
+/* Hint text keeps the row, the shortcut sits at its trailing edge. */
+.codegraph-hint-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.codegraph-hint-row > .text-caption {
+  flex: 1;
+  min-width: 0;
+}
+
+.codegraph-current-project {
+  flex: 0 0 auto;
+  text-transform: none;
+}
+
 .history-list {
   max-height: 160px;
   overflow-y: auto;

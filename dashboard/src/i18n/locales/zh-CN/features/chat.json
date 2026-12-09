@@ -989,6 +989,7 @@
       "codegraphSetHint": "把指定目录设为 codegraph 默认项目，后续查询默认在此目录下；MCP 运行中会重启以应用新路径。",
       "codegraphInitSubmit": "初始化 / 更新",
       "codegraphSetSubmit": "设置默认目录",
+      "useCurrentProject": "用当前项目",
       "pathLabel": "项目路径",
       "pathPlaceholder": "例如 /Users/me/projects/my-app",
       "loadHint": "会自动注入项目内的 AGENTS.md（若存在）；未找到时不会生成。Codegraph 索引请在服务菜单中手动初始化。",

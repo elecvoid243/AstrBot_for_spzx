@@ -989,6 +989,7 @@
       "codegraphSetHint": "Make the selected directory codegraph's default project; queries default to it. A running MCP restarts to apply the new path.",
       "codegraphInitSubmit": "Initialize / update",
       "codegraphSetSubmit": "Set as default",
+      "useCurrentProject": "Use current project",
       "pathLabel": "Project Path",
       "pathPlaceholder": "e.g. /Users/me/projects/my-app",
       "loadHint": "Injects the project's AGENTS.md when it exists; nothing is generated when it is missing. Initialize the codegraph index manually from the services menu.",

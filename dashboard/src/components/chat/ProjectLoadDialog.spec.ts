@@ -7,10 +7,11 @@
 // Author: elecvoid243
 
 import { mount, type VueWrapper } from "@vue/test-utils";
-import { defineComponent, nextTick } from "vue";
+import { computed, defineComponent, nextTick } from "vue";
 import { describe, expect, it } from "vitest";
 
 import ProjectLoadDialog from "./ProjectLoadDialog.vue";
+import { SPCODE_SESSION_KEY } from "@/composables/useSpcodeSession";
 
 const dialogStub = defineComponent({
   props: { modelValue: { type: Boolean, default: false } },
@@ -214,5 +215,65 @@ describe("ProjectLoadDialog codegraph mode", () => {
       path: "C:/projects/demo",
       legacyText: "/codegraph set C:/projects/demo",
     });
+  });
+});
+
+describe("ProjectLoadDialog codegraph current-project shortcut", () => {
+  function mountWithDirectory(directory: string | null) {
+    return mount(ProjectLoadDialog, {
+      props: { wakePrefixes: ["/"], commandMode: "codegraph" },
+      global: {
+        stubs,
+        provide: {
+          [SPCODE_SESSION_KEY as unknown as string]: {
+            umo: computed(() => "umo-1"),
+            directory: computed(() => directory),
+            scoped: true,
+          },
+        },
+      },
+    });
+  }
+
+  it("submits the loaded project directory without retyping it", async () => {
+    const wrapper = mountWithDirectory("G:/loaded/project");
+    await openDialog(wrapper);
+
+    const shortcut = wrapper.get(
+      '[data-testid="codegraph-use-current-project"]',
+    );
+    await shortcut.trigger("click");
+    await nextTick();
+
+    expect(wrapper.emitted("submit")!.at(-1)![0]).toMatchObject({
+      mode: "codegraph-init",
+      path: "G:/loaded/project",
+      legacyText: "/codegraph init G:/loaded/project",
+    });
+  });
+
+  it("follows the active sub-page instead of always initializing", async () => {
+    const wrapper = mountWithDirectory("G:/loaded/project");
+    await openDialog(wrapper);
+
+    await buttonByText(wrapper, "设置默认目录").trigger("click");
+    await wrapper
+      .get('[data-testid="codegraph-use-current-project"]')
+      .trigger("click");
+    await nextTick();
+
+    expect(wrapper.emitted("submit")!.at(-1)![0]).toMatchObject({
+      mode: "codegraph",
+      path: "G:/loaded/project",
+    });
+  });
+
+  it("stays hidden when the session has no loaded project", async () => {
+    const wrapper = mountWithDirectory(null);
+    await openDialog(wrapper);
+
+    expect(
+      wrapper.find('[data-testid="codegraph-use-current-project"]').exists(),
+    ).toBe(false);
   });
 });

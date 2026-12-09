@@ -183,9 +183,7 @@
   },
   "input": {
     "placeholder": "何でも聞いてください",
-    "editDraft": "下書きを編集",
     "nextStepTabHint": "Tab で入力",
-    "markdownPreview": "Markdown プレビュー",
     "projectPlaceholder": "次に何をしますか？",
     "send": "送信",
     "clear": "クリア",

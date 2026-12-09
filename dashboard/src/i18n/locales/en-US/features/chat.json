@@ -194,9 +194,7 @@
   },
   "input": {
     "placeholder": "Ask anything...",
-    "editDraft": "Edit draft",
     "nextStepTabHint": "Tab to fill",
-    "markdownPreview": "Markdown preview",
     "projectPlaceholder": "What should we work on next?",
     "send": "Send",
     "clear": "Clear",

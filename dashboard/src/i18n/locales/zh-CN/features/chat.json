@@ -194,9 +194,7 @@
   },
   "input": {
     "placeholder": "想问什么都可以",
-    "editDraft": "编辑草稿",
     "nextStepTabHint": "Tab 填入",
-    "markdownPreview": "Markdown 预览",
     "projectPlaceholder": "接下来做点什么？",
     "send": "发送",
     "clear": "清空",

@@ -183,9 +183,7 @@
   },
   "input": {
     "placeholder": "Спросите что угодно...",
-    "editDraft": "Редактировать черновик",
     "nextStepTabHint": "Tab — вставить",
-    "markdownPreview": "Предпросмотр Markdown",
     "projectPlaceholder": "Что вы хотите сделать дальше?",
     "send": "Отправить",
     "clear": "Очистить",

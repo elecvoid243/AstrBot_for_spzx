@@ -35,6 +35,7 @@
   "settings": "設定",
   "changelog": "変更履歴",
   "documentation": "公式ドキュメント",
+  "guide": "使用ガイド",
   "faq": "FAQ",
   "github": "GitHub",
   "drag": "ドラッグ",
@@ -54,5 +55,21 @@
     "system": "システム設定"
   },
   "pluginView": "プラグインビュー",
+  "feedback": {
+    "button": "フィードバック",
+    "title": "フィードバック",
+    "subtitle": "問題や改善提案がありましたら、お知らせください。",
+    "contentLabel": "問題の説明",
+    "contentPlaceholder": "発生した問題や提案を、再現手順を含めてご記入ください…",
+    "attachments": "添付ファイル（スクリーンショット / ログ / ドキュメント、任意）",
+    "addAttachment": "添付ファイルを追加",
+    "maxHint": "添付ファイルは最大 10 件、1 件あたり 20 MB まで",
+    "tooManyFiles": "添付ファイルは最大 {max} 件です",
+    "submit": "送信",
+    "cancel": "キャンセル",
+    "success": "フィードバックを送信しました。ありがとうございます！",
+    "failed": "送信に失敗しました。しばらくしてから再試行してください",
+    "versionInfo": "バージョン情報が自動的に添付されます：{info}"
+  },
   "pluginViewType": "プラグインビュー"
 }

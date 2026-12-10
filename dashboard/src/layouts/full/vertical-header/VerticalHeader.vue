@@ -20,6 +20,7 @@ import DesktopUpdateProgress from "@/components/shared/DesktopUpdateProgress.vue
 import { useLanguageSwitcher } from "@/i18n/composables";
 import type { Locale } from "@/i18n/types";
 import AboutPage from "@/views/AboutPage.vue";
+import FeedbackDialog from "@/components/shared/FeedbackDialog.vue";
 import { authApi, isLegacyFallbackError, statsApi, updatesApi } from "@/api/v1";
 import { getDesktopRuntimeInfo } from "@/utils/desktopRuntime";
 import ProviderModelMenu from "@/components/chat/ProviderModelMenu.vue";
@@ -53,6 +54,9 @@ let accountWarningMd5 = ref(false);
 let accountWarningUpgrade = ref(false);
 let updateStatusDialog = ref(false);
 let aboutDialog = ref(false);
+// 使用教程入口：由更新源的核心版本检查地址推导，和 Skill 商店同一来源。
+const guideUrl = ref("");
+const feedbackDialogRef = ref<InstanceType<typeof FeedbackDialog> | null>(null);
 const username = localStorage.getItem("user");
 let password = ref("");
 let newPassword = ref("");
@@ -1134,6 +1138,22 @@ onMounted(async () => {
   if (isDesktopReleaseMode.value) {
     dashboardHasNewVersion.value = false;
   }
+  // 使用教程链接与 Skill 商店同源：取核心版本检查地址的父路径再拼 /guide/，
+  // 例如 http://host:11000/releases -> http://host:11000/guide/。
+  try {
+    const res = await updatesApi.sources();
+    const releaseApiUrl =
+      res.data?.data?.sources?.core_release_api_url?.value || "";
+    const source = new URL(releaseApiUrl);
+    if (source.host) {
+      const parent = source.pathname
+        .replace(/\/+$/, "")
+        .replace(/\/[^/]*$/, "");
+      guideUrl.value = `${source.origin}${parent}/guide/`;
+    }
+  } catch {
+    guideUrl.value = "";
+  }
 });
 </script>
 
@@ -1740,6 +1760,40 @@ onMounted(async () => {
           }}</v-list-item-title>
         </v-list-item>
 
+        <!-- 使用教程：跳转到更新源推导出的 guide 页面 -->
+        <v-list-item
+          v-if="guideUrl"
+          :href="guideUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="styled-menu-item"
+          rounded="md"
+        >
+          <template v-slot:prepend>
+            <v-icon>mdi-book-open-variant</v-icon>
+          </template>
+          <v-list-item-title>{{
+            t("core.navigation.guide")
+          }}</v-list-item-title>
+          <template v-slot:append>
+            <v-icon size="16" class="ml-2">mdi-open-in-new</v-icon>
+          </template>
+        </v-list-item>
+
+        <!-- 问题反馈 -->
+        <v-list-item
+          @click="feedbackDialogRef?.open()"
+          class="styled-menu-item"
+          rounded="md"
+        >
+          <template v-slot:prepend>
+            <v-icon>mdi-message-alert</v-icon>
+          </template>
+          <v-list-item-title>{{
+            t("core.navigation.feedback.button")
+          }}</v-list-item-title>
+        </v-list-item>
+
         <v-divider class="my-1" />
 
         <v-list-item
@@ -1753,6 +1807,7 @@ onMounted(async () => {
           </v-list-item-title>
         </v-list-item>
       </StyledMenu>
+      <FeedbackDialog ref="feedbackDialogRef" />
     </div>
 
     <!-- 更新对话框 -->

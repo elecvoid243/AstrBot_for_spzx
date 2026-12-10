@@ -247,31 +247,6 @@ async def helloworld(self, event: AstrMessageEvent):
 
 ### Event Hooks
 
-#### Context compaction
-
-`before_context_compaction` fires before an automatic compaction attempt or manual reset; `after_context_compaction` fires after a completed attempt, excluding exceptions and cancellations. Both receive `event` and an `info` dictionary without message contents. Before compaction, it contains `reason` and `tokens_before`; afterward it usually also contains `strategy` and `tokens_after`. If no report was produced, only the reason and input token count are supplied. Changes to the dictionary do not modify compaction.
-
-```python
-@filter.before_context_compaction()
-async def before_compaction(self, event, info):
-    print(info)
-
-@filter.after_context_compaction()
-async def after_compaction(self, event, info):
-    print(info)
-```
-
-#### ChatUI session creation
-
-`on_chatui_session_created` fires after a ChatUI session is committed, including imported sessions. It receives the session ID and creator name instead of a message event. Plugin errors do not roll back the created session.
-
-```python
-@filter.on_chatui_session_created()
-async def session_created(self, session_id: str, creator: str):
-    print(session_id, creator)
-```
-
-
 > [!TIP]
 > Event hooks do not support being used together with @filter.command, @filter.command_group, @filter.event_message_type, @filter.platform_adapter_type, or @filter.permission_type.
 

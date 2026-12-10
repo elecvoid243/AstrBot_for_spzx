@@ -17,34 +17,8 @@ Open the AstrBot admin panel, go to `Extensions → Skills` (`/extension/skills`
 You can upload Skills with the following requirements:
 
 1. The upload must be a `.zip` archive.
-2. After extraction, it can contain one or more Skill folders. The Skill name comes from the `name` field in `SKILL.md`, or the folder name when that field is absent.
+2. After extraction, it can contain one or more Skill folders. Each folder name is used as the Skill identifier in AstrBot. Use English letters, numbers, dots, underscores, or hyphens.
 3. Each Skill folder must include a file named exactly `SKILL.md`. The filename is case-sensitive. Its contents should preferably follow the Anthropic Skills specification. You can refer to Anthropic's documentation: https://code.claude.com/docs/en/skills
-
-Skill frontmatter can declare a `name` and an optional `namespace`:
-
-```yaml
----
-name: brainstorming
-namespace: SuperPowers
-description: Explore ideas before implementation.
----
-```
-
-This Skill is shown as `SuperPowers:brainstorming`. A namespace identifies the Skill's series; it is not inferred from the plugin or installation source. It can contain English letters, digits and hyphens. Display preserves case, while comparison and search ignore it. Without a declaration the Skill has no namespace. Batch upload can assign a namespace to Skills that do not declare one, leaving existing declarations intact.
-
-The chat slash menu, persona Skill selection and Skills management all search namespaces, names and qualified names. Searching `/brainstorming` lists matches across namespaces; select a specific Skill if the bare name is ambiguous. When a regular slash command has the same name, both appear in search, and directly executing the bare command still gives the command priority.
-
-![Example namespaces in the Skills management interface](./images/skill-namespaces.png)
-
-When Skills have the same qualified name, their directory names distinguish them; if those also match, their sources are included. Personas and other saved selections use stable identifiers, so changing a namespace through AstrBot keeps the original selection. Unambiguous old references are migrated; ambiguous ones need a user selection. Invalid namespaces are shown as errors and are not loaded until corrected.
-
-Skill frontmatter also supports two optional boolean fields:
-
-- `disable-model-invocation: true` excludes the Skill from the automatic model context inventory. It can still appear in the ChatUI `/` Skill menu for manual selection.
-- `user-invocable: false` hides the Skill from the ChatUI `/` Skill menu, while leaving it available for automatic model discovery.
-
-Both fields default to allowing the respective behavior. They control discovery and display, not access to Skill files.
-
 
 ## Skill Store
 
@@ -60,7 +34,7 @@ Entry mapping: the previous `Extensions → Skills → Skill Store` inline page 
 
 AstrBot can discover Skills from several places:
 
-- **Local Skills**: uploaded from the WebUI or placed under `data/skills/<skill_name>/SKILL.md`; namespaced Skills can be stored under `data/skills/<namespace>/<skill_dir>/SKILL.md`. These appear in the WebUI Skills management page.
+- **Local Skills**: uploaded from the WebUI or placed under `data/skills/<skill_name>/SKILL.md`. These appear in the WebUI Skills management page.
 - **Plugin-provided Skills**: plugins can bundle Skills in their own `skills/` directory. They appear in the WebUI, but are managed by the plugin, so they cannot be deleted or edited from the Local Skills page.
 - **Sandbox preset Skills**: when the sandbox runtime is used, AstrBot reads Skills discovered inside the sandbox and provides them to the Agent.
 - **Workspace Skills**: Skills under the current session workspace, at `skills/<skill_name>/SKILL.md`. They are currently injected only in local runtime, where the path is usually `data/workspaces/{normalized_umo}/skills/<skill_name>/SKILL.md`.
@@ -69,7 +43,14 @@ Workspace Skills are **request-scoped**. In local runtime, when AstrBot builds a
 
 If a persona is configured to select specific Skills, that list filters only local, plugin-provided, and sandbox Skills. Workspace Skills are still discovered and injected as part of the current request. Workspace Skills are disabled only when the persona is explicitly configured to use no Skills.
 
-Same-named Skills from different sources or namespaces can be distinguished; the source does not automatically become the namespace. When a Skill is edited or moved through AstrBot, saved selections retain their target. An externally copied or moved Skill is treated as newly discovered at its new location, and an old reference whose target is missing is reported as unavailable.
+When multiple sources contain a Skill with the same name, request-time priority is:
+
+1. If the current persona is explicitly configured to use no Skills, no Skills are injected, including Workspace Skills.
+2. If the current persona selects a specific Skill list, that list does not filter Workspace Skills.
+3. The current session's Workspace Skill has the highest priority. If it has the same name as a local, plugin, or sandbox Skill, it overrides that Skill for the current request only.
+4. Local Skills take priority over plugin-provided Skills and sandbox-only Skills.
+5. Plugin-provided Skills take priority over sandbox-only Skills.
+6. Sandbox-only Skills are injected only when there is no local, plugin, or workspace Skill with the same name.
 
 If a local Skill has been synced into the sandbox, AstrBot treats it as the same Skill. In sandbox runtime, the request will prefer the path that is readable inside the sandbox. Workspace Skills are not automatically synced into the sandbox yet.
 

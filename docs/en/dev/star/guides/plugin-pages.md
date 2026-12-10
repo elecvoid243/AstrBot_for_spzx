@@ -338,11 +338,7 @@ The context usually contains:
   "pageTitle": "Bridge Demo",
   "locale": "en-US",
   "i18n": {},
-  "isDark": false,
-  "themeColors": {
-    "primary": "#3c96ca",
-    "secondary": "#2f86bd"
-  }
+  "isDark": false
 }
 ```
 
@@ -502,7 +498,7 @@ async def export_file(self):
 
 ### `subscribeSSE(endpoint, handlers, params)`
 
-Subscribes to plugin backend SSE and returns `Promise<subscriptionId>`. `handlers` may include `onOpen`, `onMessage`, `onClose`, and `onError`.
+Subscribes to plugin backend SSE and returns `Promise<subscriptionId>`. `handlers` may include `onOpen`, `onMessage`, and `onError`.
 
 ```js
 const subscriptionId = await bridge.subscribeSSE(
@@ -514,9 +510,6 @@ const subscriptionId = await bridge.subscribeSSE(
     onMessage(event) {
       console.log(event.raw, event.parsed, event.lastEventId);
     },
-    onClose() {
-      console.log("SSE stream ended");
-    },
     onError() {
       console.warn("SSE error");
     },
@@ -526,8 +519,6 @@ const subscriptionId = await bridge.subscribeSSE(
 ```
 
 `event.raw` is the raw string. If the message is a JSON string, `event.parsed` is parsed automatically; otherwise it equals the raw string. `event.eventType` matches the SSE `event:` field and defaults to `message`.
-
-`onClose` is called when the stream ends, and `onError` is called if reading it fails. Calling `unsubscribeSSE` triggers neither callback. The bridge does not reconnect automatically; subscribe again if needed. Initial subscription failures reject the returned promise.
 
 The backend must return `text/event-stream`:
 
@@ -615,25 +606,6 @@ body {
 ```
 
 The server injects `data-theme` into returned HTML to reduce initial flashing. If JavaScript needs to react to theme changes, read `bridge.getContext()?.isDark` and listen with `onContext()`.
-
-### Following user-selected colors
-
-`context.themeColors` exposes the effective `primary` and `secondary` colors as CSS color strings. The View decides how to apply them.
-
-Use `bridge.onContext(handler)` to receive the initial palette and updates after theme switches, color edits, or resets. Server-injected initial contexts and older AstrBot versions may omit this field; fall back to the View's default colors rather than relying only on the first `ready()` result.
-
-```js
-const bridge = window.AstrBotPluginView;
-
-await bridge.ready();
-const off = bridge.onContext((context) => {
-  const primary = context.themeColors?.primary ?? "#3c96ca";
-  const secondary = context.themeColors?.secondary ?? "#2f86bd";
-  // Apply the colors to your View.
-});
-
-// Call off() when the View is disposed.
-```
 
 ## Static Asset Paths
 

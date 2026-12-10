@@ -1,4 +1,4 @@
-/* Auto-generated MDI subset – 410 icons */
+/* Auto-generated MDI subset – 412 icons */
 /* Do not edit manually. Run: pnpm run subset-icons */
 
 @font-face {
@@ -726,6 +726,10 @@
 
 .mdi-file-search-outline::before {
   content: "\F0C7D";
+}
+
+.mdi-file-tree-outline::before {
+  content: "\F13D2";
 }
 
 .mdi-file-upload::before {
@@ -1494,6 +1498,10 @@
 
 .mdi-tag-outline::before {
   content: "\F04FC";
+}
+
+.mdi-tag-plus-outline::before {
+  content: "\F1222";
 }
 
 .mdi-target::before {

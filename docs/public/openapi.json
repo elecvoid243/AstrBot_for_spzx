@@ -3,7 +3,7 @@
   "info": {
     "title": "AstrBot OpenAPI v1",
     "version": "0.1.0",
-    "description": "Target REST contract for migrating AstrBot HTTP APIs to /api/v1. Dynamic AstrBot configuration payloads are intentionally modeled as open JSON objects because their schemas are provided at runtime by template endpoints. Developer API keys currently support these scopes only: bot, provider, persona, im, config, chat, data, file, plugin, mcp, skill, workflow, plus the sensitive config:edit_admin and chat:admin sub-scopes. The config scope also grants bot and provider access, but no parent scope grants a sensitive sub-scope.\n"
+    "description": "Target REST contract for migrating AstrBot HTTP APIs to /api/v1. Dynamic AstrBot configuration payloads are intentionally modeled as open JSON objects because their schemas are provided at runtime by template endpoints. Developer API keys currently support these scopes only: bot, provider, persona, im, config, chat, data, file, plugin, mcp, skill, plus the sensitive config:edit_admin and chat:admin sub-scopes. The config scope also grants bot and provider access, but no parent scope grants a sensitive sub-scope.\n"
   },
   "x-astrbot-scope-definitions": {
     "bot": {
@@ -65,10 +65,6 @@
     "skill": {
       "description": "Manage Skills, archives, files, and Shipyard Neo Skill workflows.",
       "description_zh": "管理 Skills、Skill 压缩包、Skill 文件和 Shipyard Neo Skill 流程。"
-    },
-    "workflow": {
-      "description": "Start and read published workflow runs explicitly granted to this API key.",
-      "description_zh": "启动和读取显式授予此 API Key 的固定版本工作流运行。"
     }
   },
   "servers": [
@@ -1910,7 +1906,6 @@
           "Chat"
         ],
         "summary": "List webchat sessions",
-        "description": "Dashboard sessions may send cursor=start to pin the order for scrolling. Cursor requests return items and next_cursor in data, or expired=true when the client should restart with cursor=start. Numbered pages retain their existing response format.\n\n**Required scope:** `chat`",
         "operationId": "listChatSessions",
         "x-astrbot-scope": "chat",
         "parameters": [
@@ -1921,33 +1916,8 @@
             "$ref": "#/components/parameters/PageSize"
           },
           {
-            "name": "cursor",
-            "in": "query",
-            "description": "Dashboard-only pagination cursor, or start for a new list.",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
             "name": "username",
             "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "include_run_conversations",
-            "in": "query",
-            "description": "Include owned root run conversations when using a Dashboard cursor and administrator session.",
-            "schema": {
-              "type": "boolean",
-              "default": false
-            }
-          },
-          {
-            "name": "platform_id",
-            "in": "query",
-            "description": "Filter by platform. Set to workflow_run with include_run_conversations=true and a Dashboard cursor to list only owned run conversations.",
             "schema": {
               "type": "string"
             }
@@ -1957,7 +1927,8 @@
           "200": {
             "$ref": "#/components/responses/Ok"
           }
-        }
+        },
+        "description": "**Required scope:** `chat`"
       }
     },
     "/api/v1/chat/active-runs": {
@@ -2150,7 +2121,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ChatSessionBatchArchiveRequest"
+                "$ref": "#/components/schemas/ChatSessionBatchDeleteRequest"
               }
             }
           }
@@ -2176,7 +2147,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ChatSessionBatchArchiveRequest"
+                "$ref": "#/components/schemas/ChatSessionBatchDeleteRequest"
               }
             }
           }
@@ -2227,15 +2198,6 @@
             "schema": {
               "type": "string",
               "default": ""
-            }
-          },
-          {
-            "name": "include_run_conversations",
-            "in": "query",
-            "description": "Include owned root run conversations for Dashboard administrators.",
-            "schema": {
-              "type": "boolean",
-              "default": false
             }
           }
         ],
@@ -2373,44 +2335,6 @@
             "$ref": "#/components/responses/Ok"
           }
         }
-      }
-    },
-    "/api/v1/chat/sessions/{session_id}/creation-relations": {
-      "get": {
-        "tags": [
-          "Chat"
-        ],
-        "summary": "Get the creation source and direct destinations of an owned conversation",
-        "operationId": "getChatSessionCreationRelations",
-        "x-astrbot-scope": "chat",
-        "security": [
-          {
-            "BearerAuth": []
-          },
-          {
-            "ApiKeyAuth": []
-          }
-        ],
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/SessionId"
-          },
-          {
-            "name": "refresh_remote",
-            "in": "query",
-            "schema": {
-              "type": "boolean",
-              "default": false
-            },
-            "description": "Resolve confirmed deletions through the original remote bindings."
-          }
-        ],
-        "responses": {
-          "200": {
-            "$ref": "#/components/responses/ChatSessionCreationRelations"
-          }
-        },
-        "description": "**Required scope:** `chat`"
       }
     },
     "/api/v1/chat/sessions/{session_id}/history": {
@@ -3218,7 +3142,7 @@
         "tags": [
           "Chat"
         ],
-        "summary": "Retain an owned subagent or send it a follow-up",
+        "summary": "Deliver a user follow-up message into a running foreground subagent",
         "operationId": "postSubagentFollowUp",
         "description": "Requires current account ownership of the persisted WebChat session. Run and subagent identifiers do not grant access to another account.\n\n**Required scope:** `chat`",
         "x-astrbot-scope": "chat",
@@ -3546,37 +3470,6 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ChatSessionSelectionRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "$ref": "#/components/responses/Ok"
-          }
-        }
-      }
-    },
-    "/api/v1/chat/sessions/{session_id}/next-step-suggestion": {
-      "post": {
-        "tags": [
-          "Chat"
-        ],
-        "summary": "Suggest one message the user could send next",
-        "description": "Stateless: the newest turns of the owned session are read and one short action line is generated. Nothing is stored. An empty `suggestion` means no useful action was supported, and the caller keeps its normal composer placeholder.\n\n**Required scope:** `chat`",
-        "operationId": "nextStepSuggestion",
-        "x-astrbot-scope": "chat",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/SessionId"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ChatNextStepSuggestionRequest"
               }
             }
           }
@@ -6886,49 +6779,6 @@
                       "type": "string",
                       "format": "binary"
                     }
-                  },
-                  "namespace": {
-                    "type": "string",
-                    "description": "Namespace assigned to imported skills that do not declare one."
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "$ref": "#/components/responses/Ok"
-          }
-        },
-        "description": "**Required scope:** `skill`"
-      }
-    },
-    "/api/v1/skills/namespace": {
-      "post": {
-        "tags": [
-          "Skills"
-        ],
-        "summary": "Change the namespace of a local skill",
-        "operationId": "updateSkillNamespace",
-        "x-astrbot-scope": "skill",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "skill_id",
-                  "namespace"
-                ],
-                "properties": {
-                  "skill_id": {
-                    "type": "string"
-                  },
-                  "namespace": {
-                    "type": "string",
-                    "description": "New namespace, or an empty string to remove it."
                   }
                 }
               }
@@ -8722,43 +8572,22 @@
           "Subagents"
         ],
         "summary": "Get subagent orchestrator configuration",
-        "description": "The context mode is chosen per delegation.\n\n**Required scope:** `config`",
         "operationId": "getSubagentConfig",
         "x-astrbot-scope": "config",
-        "parameters": [
-          {
-            "name": "config_id",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "default": "default"
-            }
-          }
-        ],
         "responses": {
           "200": {
             "$ref": "#/components/responses/Ok"
           }
-        }
+        },
+        "description": "**Required scope:** `config`"
       },
       "put": {
         "tags": [
           "Subagents"
         ],
         "summary": "Update subagent orchestrator configuration",
-        "description": "The former context_inherit_mode field is ignored.\n\n**Required scope:** `config`",
         "operationId": "updateSubagentConfig",
         "x-astrbot-scope": "config",
-        "parameters": [
-          {
-            "name": "config_id",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "default": "default"
-            }
-          }
-        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -8773,7 +8602,8 @@
           "200": {
             "$ref": "#/components/responses/Ok"
           }
-        }
+        },
+        "description": "**Required scope:** `config`"
       }
     },
     "/api/v1/subagents/available-tools": {
@@ -8790,109 +8620,6 @@
           }
         },
         "description": "**Required scope:** `config`"
-      }
-    },
-    "/api/v1/workflows/{asset_id}/runs": {
-      "post": {
-        "tags": [
-          "Agent Teams workflows"
-        ],
-        "summary": "Start an authorized fixed workflow version",
-        "operationId": "start_public_workflow_api_v1_workflows__asset_id__runs_post",
-        "description": "The API key needs an explicit grant for this asset and exact published version. The request ID is scoped to the key. Retrying it with the same effective inputs returns the original root run.\n\n**Required scope:** `workflow`",
-        "x-astrbot-scope": "workflow",
-        "parameters": [
-          {
-            "name": "asset_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/WorkflowApiStartRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Committed root run and restricted result projection.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WorkflowApiRunResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/WorkflowValidationFailure"
-          },
-          "401": {
-            "description": "Invalid or missing API key"
-          },
-          "403": {
-            "description": "Insufficient scope or Dashboard-only inputs or resources"
-          },
-          "404": {
-            "description": "Workflow version not granted to this key"
-          },
-          "409": {
-            "description": "Changed payload under the same request ID or deleted asset"
-          },
-          "422": {
-            "description": "Invalid request envelope"
-          }
-        }
-      }
-    },
-    "/api/v1/workflows/runs/{run_id}": {
-      "get": {
-        "tags": [
-          "Agent Teams workflows"
-        ],
-        "summary": "Read the root run started by this API key",
-        "operationId": "get_public_workflow_run_api_v1_workflows_runs__run_id__get",
-        "description": "Returns status and the published result when complete. Requires the original API key and a current grant for the same fixed version.\n\n**Required scope:** `workflow`",
-        "x-astrbot-scope": "workflow",
-        "parameters": [
-          {
-            "name": "run_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Restricted root status and result.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WorkflowApiRunResponse"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Invalid or missing API key"
-          },
-          "403": {
-            "description": "Insufficient scope"
-          },
-          "404": {
-            "description": "Run or fixed version not available to this key"
-          }
-        }
       }
     }
   },
@@ -8922,26 +8649,6 @@
       }
     },
     "responses": {
-      "WorkflowValidationFailure": {
-        "description": "Workflow validation failed",
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/WorkflowValidationError"
-            }
-          }
-        }
-      },
-      "ChatSessionCreationRelations": {
-        "description": "Authorized conversation creation relationships.",
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/ChatSessionCreationRelationsResponse"
-            }
-          }
-        }
-      },
       "Ok": {
         "description": "Standard AstrBot success response",
         "content": {
@@ -9161,7 +8868,7 @@
           },
           "skill_name": {
             "type": "string",
-            "description": "Stable skill ID, qualified name, or unambiguous legacy name."
+            "description": "Name of the skill to nudge (any skill on disk)."
           }
         }
       },
@@ -9225,8 +8932,7 @@
           "stt",
           "tts",
           "embedding",
-          "rerank",
-          "decision"
+          "rerank"
         ]
       },
       "CreateConfigProfileRequest": {
@@ -9425,22 +9131,6 @@
             "type": "string"
           },
           "content": {
-            "type": "string"
-          }
-        },
-        "additionalProperties": false
-      },
-      "ChatNextStepSuggestionRequest": {
-        "type": "object",
-        "description": "Model selection for one stateless next-step suggestion request. Omitted fields resolve the session's saved choice, exactly like a send.",
-        "properties": {
-          "config_id": {
-            "type": "string"
-          },
-          "selected_provider": {
-            "type": "string"
-          },
-          "selected_model": {
             "type": "string"
           }
         },
@@ -9701,27 +9391,6 @@
         },
         "additionalProperties": false
       },
-      "ChatSessionBatchArchiveRequest": {
-        "type": "object",
-        "required": [
-          "session_ids"
-        ],
-        "properties": {
-          "session_ids": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "run_ids": {
-            "description": "Owned root run IDs, accepted only for administrator Dashboard sessions.",
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          }
-        }
-      },
       "ChatSessionPatchRequest": {
         "type": "object",
         "properties": {
@@ -9730,13 +9399,6 @@
           },
           "starred": {
             "type": "boolean"
-          },
-          "star_color": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Hex color of the session mark. An empty string clears the color of an existing mark."
           }
         },
         "additionalProperties": false
@@ -9757,7 +9419,8 @@
         "type": "object",
         "required": [
           "session_id",
-          "subagent_run_id"
+          "subagent_run_id",
+          "text"
         ],
         "properties": {
           "session_id": {
@@ -9768,24 +9431,6 @@
           },
           "text": {
             "type": "string"
-          },
-          "attachments": {
-            "type": "array",
-            "description": "Owned WebChat attachments included in a continuation.",
-            "items": {
-              "type": "object",
-              "additionalProperties": {
-                "type": "string"
-              }
-            }
-          },
-          "keep_alive": {
-            "type": "boolean",
-            "description": "Set instance retention for the current server lifetime."
-          },
-          "continue_conversation": {
-            "type": "boolean",
-            "description": "Start a new turn on a retained invocation after its current turn."
           }
         },
         "additionalProperties": false
@@ -11172,141 +10817,6 @@
         },
         "additionalProperties": true
       },
-      "WorkflowValidationError": {
-        "type": "object",
-        "required": [
-          "status",
-          "message",
-          "data"
-        ],
-        "properties": {
-          "status": {
-            "type": "string",
-            "const": "error"
-          },
-          "message": {
-            "type": "string"
-          },
-          "data": {
-            "type": "object",
-            "required": [
-              "fields"
-            ],
-            "properties": {
-              "fields": {
-                "type": "array",
-                "items": {
-                  "$ref": "#/components/schemas/WorkflowFieldDiagnostic"
-                }
-              }
-            }
-          }
-        }
-      },
-      "WorkflowFieldDiagnostic": {
-        "type": "object",
-        "required": [
-          "path",
-          "code",
-          "message"
-        ],
-        "properties": {
-          "path": {
-            "type": "string",
-            "description": "Definition path, including task index and input alias for input port errors."
-          },
-          "code": {
-            "type": "string",
-            "description": "Port diagnostics include REQUIRED, REFERENCE, INCOMPATIBLE, UNREACHABLE_DATA, and CYCLE."
-          },
-          "message": {
-            "type": "string"
-          }
-        }
-      },
-      "WorkflowApiStartRequest": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "version",
-          "request_id"
-        ],
-        "properties": {
-          "version": {
-            "type": "integer",
-            "minimum": 1
-          },
-          "request_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "pattern": "^\\S+$",
-            "description": "Unique identity for one explicit launch by this API key."
-          },
-          "inputs": {
-            "type": "object",
-            "additionalProperties": true
-          }
-        }
-      },
-      "WorkflowApiRunResponse": {
-        "type": "object",
-        "required": [
-          "status",
-          "data"
-        ],
-        "properties": {
-          "status": {
-            "type": "string",
-            "const": "ok"
-          },
-          "message": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "data": {
-            "type": "object",
-            "required": [
-              "run_id",
-              "asset_id",
-              "asset_version",
-              "status",
-              "result"
-            ],
-            "properties": {
-              "run_id": {
-                "type": "string"
-              },
-              "asset_id": {
-                "type": "string"
-              },
-              "asset_version": {
-                "type": "integer"
-              },
-              "status": {
-                "type": "string"
-              },
-              "result": {
-                "anyOf": [
-                  {
-                    "type": "object",
-                    "additionalProperties": true
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              }
-            }
-          }
-        }
-      },
       "ChatAgentMessageSource": {
         "type": "object",
         "description": "Server-owned Agent source, never accepted from message request bodies.",
@@ -11393,222 +10903,6 @@
           }
         }
       },
-      "RunConversationSummary": {
-        "type": "object",
-        "required": [
-          "run_id",
-          "asset_id",
-          "asset_version",
-          "status"
-        ],
-        "properties": {
-          "run_id": {
-            "type": "string"
-          },
-          "asset_id": {
-            "type": "string"
-          },
-          "asset_version": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "status": {
-            "type": "string"
-          },
-          "draft_revision": {
-            "type": "integer"
-          }
-        }
-      },
-      "ChatSessionMetadata": {
-        "type": "object",
-        "required": [
-          "session_id",
-          "platform_id",
-          "creator",
-          "display_name",
-          "is_group",
-          "created_at",
-          "updated_at",
-          "starred"
-        ],
-        "properties": {
-          "session_id": {
-            "type": "string"
-          },
-          "platform_id": {
-            "type": "string"
-          },
-          "creator": {
-            "type": "string"
-          },
-          "display_name": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "is_group": {
-            "type": "integer"
-          },
-          "created_at": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "updated_at": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "starred": {
-            "type": "boolean"
-          },
-          "star_color": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "session_type": {
-            "type": "string",
-            "enum": [
-              "workflow_run"
-            ]
-          },
-          "run_conversation": {
-            "$ref": "#/components/schemas/RunConversationSummary"
-          },
-          "archived": {
-            "type": "boolean"
-          }
-        }
-      },
-      "ChatSessionCreationSource": {
-        "type": "object",
-        "required": [
-          "kind"
-        ],
-        "properties": {
-          "kind": {
-            "type": "string",
-            "enum": [
-              "local_agent",
-              "remote",
-              "remote_agent"
-            ]
-          },
-          "session_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "display_name": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "credential_name": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        }
-      },
-      "ChatCreatedSession": {
-        "type": "object",
-        "required": [
-          "session_id"
-        ],
-        "properties": {
-          "session_id": {
-            "type": "string"
-          },
-          "display_name": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "connection_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "connection_revision": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "connection_name": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        }
-      },
-      "ChatSessionCreationRelations": {
-        "type": "object",
-        "required": [
-          "source",
-          "created"
-        ],
-        "properties": {
-          "source": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ChatSessionCreationSource"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "created": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ChatCreatedSession"
-            }
-          }
-        }
-      },
-      "ChatSessionCreationRelationsResponse": {
-        "type": "object",
-        "required": [
-          "status"
-        ],
-        "properties": {
-          "status": {
-            "type": "string"
-          },
-          "message": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "data": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ChatSessionCreationRelations"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        }
-      },
       "ChatHistoryPage": {
         "type": "object",
         "additionalProperties": true,
@@ -11618,9 +10912,6 @@
             "items": {
               "$ref": "#/components/schemas/ChatHistoryRecord"
             }
-          },
-          "session": {
-            "$ref": "#/components/schemas/ChatSessionMetadata"
           }
         }
       },

@@ -81,6 +81,15 @@
                   }}
                 </v-btn>
                 <v-btn
+                  variant="tonal"
+                  size="small"
+                  prepend-icon="mdi-tag-plus-outline"
+                  :disabled="selectedSkillNames.length === 0 || batchDeleting"
+                  @click="openBatchNamespaceDialog"
+                >
+                  {{ tm("skills.namespaceBulk") }}
+                </v-btn>
+                <v-btn
                   color="error"
                   variant="tonal"
                   size="small"
@@ -196,13 +205,25 @@
               </div>
 
               <template v-if="!batchSelectionEnabled" #actions>
-                <v-tooltip :text="tm('skills.namespaceEdit')" location="top">
+                <v-tooltip
+                  :text="
+                    skill.namespace
+                      ? tm('skills.namespaceEdit')
+                      : tm('skills.namespaceSet')
+                  "
+                  location="top"
+                >
                   <template #activator="{ props }">
                     <v-btn
                       v-bind="props"
-                      icon="mdi-tag-edit-outline"
+                      :icon="
+                        skill.namespace
+                          ? 'mdi-tag-outline'
+                          : 'mdi-tag-plus-outline'
+                      "
                       variant="text"
                       size="small"
+                      class="list-action-icon-btn"
                       :disabled="isReadOnlySourceSkill(skill)"
                       @click.stop="openNamespaceDialog(skill)"
                     />
@@ -555,9 +576,13 @@
             <v-icon size="18">mdi-information-outline</v-icon>
             <span>{{ tm("skills.structureRequirement") }}</span>
           </div>
-          <v-text-field
+          <v-combobox
             v-model="uploadNamespace"
+            :items="namespaceItems"
             :label="tm('skills.namespaceOptional')"
+            :rules="[namespaceRule]"
+            :hint="tm('skills.namespaceHint')"
+            persistent-hint
             variant="outlined"
             density="compact"
             clearable
@@ -743,34 +768,62 @@
 
     <v-dialog
       v-model="namespaceDialog.show"
-      max-width="480px"
+      max-width="520px"
       :persistent="namespaceDialog.saving"
     >
       <v-card>
         <v-card-title class="text-h3 pa-4 pb-0 pl-6">{{
-          tm("skills.namespaceEdit")
+          tm("skills.namespaceSet")
         }}</v-card-title>
-        <v-card-text
-          ><v-text-field
+        <v-card-text class="px-6 pt-2">
+          <div class="text-body-2 text-medium-emphasis mb-4">
+            {{
+              namespaceDialog.skillLabel ||
+              tm("skills.namespaceBulkTitle", {
+                count: namespaceDialog.bulkIds.length,
+              })
+            }}
+          </div>
+          <v-combobox
             v-model="namespaceDialog.value"
+            :items="namespaceItems"
             :label="tm('skills.namespaceOptional')"
+            :rules="[namespaceRule]"
+            :hint="tm('skills.namespaceHint')"
+            persistent-hint
             variant="outlined"
             density="compact"
             clearable
-        /></v-card-text>
+            :disabled="namespaceDialog.saving"
+            @keydown.enter.prevent="saveNamespace"
+          />
+          <div
+            v-if="namespaceDialog.skillLabel"
+            class="text-caption text-medium-emphasis mt-4"
+          >
+            {{
+              tm("skills.namespacePreview", {
+                name: namespacePreviewName,
+              })
+            }}
+          </div>
+        </v-card-text>
         <v-card-actions class="justify-end">
           <v-btn
             variant="text"
             :disabled="namespaceDialog.saving"
             @click="namespaceDialog.show = false"
-            >{{ tm("skills.cancel") }}</v-btn
           >
+            {{ tm("skills.cancel") }}
+          </v-btn>
           <v-btn
             variant="tonal"
             :loading="namespaceDialog.saving"
+            :disabled="!canSaveNamespace"
             @click="saveNamespace"
-            >{{ t("core.common.save") }}</v-btn
           >
+            {{ t("core.common.save") }}
+          </v-btn>
         </v-card-actions>
       </v-card>
     </v-dialog>
@@ -1056,6 +1109,11 @@ export default {
       show: false,
       value: "",
       skillId: "",
+      skillName: "",
+      skillLabel: "",
+      original: "",
+      bulkIds: [],
+      bulkOriginal: [],
       saving: false,
     });
     const uploadInput = ref(null);
@@ -1209,31 +1267,115 @@ export default {
       snackbar.show = true;
     };
 
+    const namespaceItems = computed(() => {
+      const seen = new Map();
+      for (const skill of skills.value) {
+        const namespace = String(skill.namespace || "").trim();
+        if (!namespace) continue;
+        const key = namespace.toLowerCase();
+        if (!seen.has(key)) seen.set(key, namespace);
+      }
+      return [...seen.values()].sort((a, b) =>
+        a.localeCompare(b, undefined, { sensitivity: "base" }),
+      );
+    });
+
+    // The backend accepts only letters, digits and hyphens; keep the field
+    // from submitting anything else.
+    const namespaceRule = (value) => {
+      const text = String(value || "").trim();
+      return !text || /^[A-Za-z0-9-]+$/.test(text)
+        ? true
+        : tm("skills.namespaceInvalid");
+    };
+
+    const namespaceValue = computed(() =>
+      String(namespaceDialog.value || "").trim(),
+    );
+    const namespacePreviewName = computed(() => {
+      if (!namespaceDialog.skillName) return "";
+      return namespaceValue.value
+        ? `${namespaceValue.value}:${namespaceDialog.skillName}`
+        : namespaceDialog.skillName;
+    });
+    const canSaveNamespace = computed(() => {
+      if (namespaceRule(namespaceValue.value) !== true) return false;
+      if (namespaceDialog.bulkIds.length > 0) {
+        return namespaceDialog.bulkOriginal.some(
+          (namespace) => namespace !== namespaceValue.value,
+        );
+      }
+      return namespaceValue.value !== String(namespaceDialog.original || "");
+    });
+
     const openNamespaceDialog = (skill) => {
       namespaceDialog.skillId = skill.skill_id || skill.name;
+      namespaceDialog.skillName = skill.name || "";
+      namespaceDialog.skillLabel = skill.qualified_name || skill.name || "";
       namespaceDialog.value = skill.namespace || "";
+      namespaceDialog.original = skill.namespace || "";
+      namespaceDialog.bulkIds = [];
+      namespaceDialog.bulkOriginal = [];
+      namespaceDialog.show = true;
+    };
+
+    const openBatchNamespaceDialog = () => {
+      const selected = new Set(selectedSkillNames.value);
+      const targets = visibleDeletableSkills.value.filter((skill) =>
+        selected.has(skill.skill_id || skill.name),
+      );
+      if (targets.length === 0) return;
+      const distinct = new Set(targets.map((skill) => skill.namespace || ""));
+      namespaceDialog.skillId = "";
+      namespaceDialog.skillName = "";
+      namespaceDialog.skillLabel = "";
+      namespaceDialog.value = distinct.size === 1 ? [...distinct][0] : "";
+      namespaceDialog.original = "";
+      namespaceDialog.bulkIds = targets.map(
+        (skill) => skill.skill_id || skill.name,
+      );
+      namespaceDialog.bulkOriginal = targets.map(
+        (skill) => skill.namespace || "",
+      );
       namespaceDialog.show = true;
     };
 
     const saveNamespace = async () => {
+      if (!canSaveNamespace.value || namespaceDialog.saving) return;
+      const namespace = namespaceValue.value;
+      const targets =
+        namespaceDialog.bulkIds.length > 0
+          ? [...namespaceDialog.bulkIds]
+          : [namespaceDialog.skillId];
+      const failed = [];
+      let lastError = "";
       namespaceDialog.saving = true;
       try {
-        const res = await skillApi.setNamespace(
-          namespaceDialog.skillId,
-          namespaceDialog.value || "",
-        );
-        if (res?.data?.status !== "ok") {
-          showMessage(
-            res?.data?.message || tm("skills.namespaceSaveFailed"),
-            "error",
-          );
+        for (const target of targets) {
+          try {
+            const res = await skillApi.setNamespace(target, namespace);
+            if (res?.data?.status !== "ok") {
+              lastError = res?.data?.message || "";
+              failed.push(target);
+            }
+          } catch (error) {
+            lastError = error?.response?.data?.message || "";
+            failed.push(target);
+          }
+        }
+        await fetchSkills();
+        if (failed.length === 0) {
+          namespaceDialog.show = false;
+          showMessage(tm("skills.namespaceSaved"));
           return;
         }
-        namespaceDialog.show = false;
-        await fetchSkills();
-      } catch (error) {
         showMessage(
-          error?.response?.data?.message || tm("skills.namespaceSaveFailed"),
+          targets.length === 1
+            ? lastError || tm("skills.namespaceSaveFailed")
+            : tm("skills.namespaceBulkPartial", {
+                succeeded: targets.length - failed.length,
+                failed: failed.length,
+              }),
           "error",
         );
       } finally {
@@ -2247,7 +2389,12 @@ export default {
       uploadDialog,
       uploadNamespace,
       namespaceDialog,
+      namespaceItems,
+      namespaceRule,
+      namespacePreviewName,
+      canSaveNamespace,
       openNamespaceDialog,
+      openBatchNamespaceDialog,
       saveNamespace,
       uploadInput,
       uploadItems,

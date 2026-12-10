@@ -2,28 +2,6 @@
 
 The AstrBot admin panel features plugin management, log viewing, visual configuration, statistics viewing, and more.
 
-## Project task boards
-
-Select a project in the ChatUI sidebar and switch from **Sessions** to **Task board** under its title. Each project has one board. Create, search, edit, and delete cards there. Drag a card to another column to change its status, or drop it between cards to reorder it. You can also set the status in the card details.
-
-![Project task board in ChatUI](./images/project-todo-board.png)
-
-Drag a list header to change the project’s column order, or focus its grip and use the left and right arrow keys. Each list fits its own cards and scrolls independently when full. Hold a dragged card near the top or bottom edge to scroll through a list, or near a side edge to reach the next list on a narrow screen.
-
-Open a card to add, rename, reorder, check off or delete checklist items. You can also add multiple named labels and edit their colors. Select **Save** to show the labels and checklist progress on the card. Completing the checklist leaves the final decision to move the card to **Done** with you.
-
-While chatting, hover over the project's sidebar row and select the board icon beside **＋**. The board opens in a floating window. Drag its title bar to move it and keep working in the chat underneath. Both views share the same cards.
-
-Under **Send to agent session** (formerly **Agent session**), choose an existing session or **Create a session for this task**. After selecting a session, you can add instructions for this dispatch, such as “Verify each checklist item and report any failures.” When you send, the agent receives these instructions followed by the card title, description and checklist. You can also leave the instructions blank. A new session uses the card title and belongs to its project. Once the session accepts the task, a **To do** card moves to **In progress**. Mark it **Done** after reviewing the result.
-
-![Optional instructions after selecting an agent session](./images/project-todo-guidance.png)
-
-Reminders can run once, daily, weekly, or every few hours. A reminder card appears in the lower-right corner with a bell, task title and description. The bell swings and the border pulses for ten seconds, then both settle. Clicking elsewhere or opening **Task details** leaves the reminder visible. Select its **×** button to dismiss this occurrence. Later occurrences follow the original schedule.
-
-![Persistent task reminder in ChatUI](./images/project-reminder-card.png)
-
-On Windows, the bound Dashboard administrator also receives persistent desktop cards while `main_bg.py` is running, even with the browser closed. Select **View task** to open the corresponding card. Dismissing a reminder on either surface also clears it on the other after synchronization. After sleep or restart, missed occurrences produce one reminder per unfinished card.
-
 ## Expose your sessions to a remote client
 
 Administrators enable **Settings → Security → Remote session access → Allow remote session connections**. The instance switch is off by default. Turning it off blocks new inbound and outbound remote operations, preserves configuration and leaves already started tasks running.
@@ -156,7 +134,6 @@ These paths use the current default sidebar. If you customized it, open `Setting
 | Previous History tab | Agent Teams → Runs → History, showing asset runs only |
 | Legacy autonomous team sidebar / Run Monitor | Versioned autonomous assets: Assets → Teams → New Autonomous Team; Runs → View Run displays dynamic members, task relationships and complete artifacts |
 | Runs → View Run → select task → Continue the same attempt | Compatible remote executors show **Query original remote run**; built-in checkpoint recovery retains **Continue the same attempt**. The action stays in the selected task's details. |
-| Cancel run beneath the Chat run conversation heading | Chat workflow run → Inbox & artifacts → Whole run controls → Cancel run |
 | New runs only showed waiting reasons | Agent Teams → Assets → Workflows → Edit Asset configures human questions / version approval; Runs → View Run → Human requests handles answers, previews, approvals or rejection and exact-version exports |
 
 Old log, trace, conversation, and statistics URLs still redirect to the corresponding tabs. Agent runners are now saved in each profile; they are no longer created as model providers. See [Agent Runners](./agent-runner.md) for the setup steps.
@@ -186,8 +163,7 @@ The existing single-account login remains the original administrator's entry poi
 
 ![Administrator-managed ordinary accounts](./images/multi-user-accounts.png)
 
-Ordinary users see only chat navigation. Select **New Chat**, enter a message, and select **Send** to receive a streamed reply using the selected profile. Open one of your sidebar conversations to reopen its history. Ordinary accounts support text and multimedia conversations, profile selection, and the input parameters described below. Ordinary accounts can also rename their sessions, mark them with a color, filter the sidebar by that mark, archive, restore and delete their own sessions, use batch operations, search messages, and browse older history pages and message markers. User messages render as Markdown with a one-click raw-text toggle, and a message taller than the height budget stays folded until expanded — the budget is measured height, not character count. The sidebar offers a parents-only mode that folds branch forks and agent-created sessions under the session they came from; the chevron at the start of a row expands them level by level. Edit and continue the latest user turn or retry the latest reply. Quoted messages must belong to the same owned session. Existing owned attachments and the selected profile, model and thinking effort are retained when editing and retrying. Projects, branches and side chats are available as described below. ZIP archives can be saved and restored as described in [Save and restore your Chat sessions](#save-and-restore-your-chat-sessions). Administrators maintain shared configuration; ordinary users do not edit instance configuration.
-
+Ordinary users see only chat navigation. Select **New Chat**, enter a message, and select **Send** to receive a streamed reply using the selected profile. Open one of your sidebar conversations to reopen its history. Ordinary accounts support text and multimedia conversations, profile selection, and the input parameters described below. Ordinary accounts can also rename, star, archive, restore and delete their own sessions, use batch operations, search messages, and browse older history pages and message markers. Edit and continue the latest user turn or retry the latest reply. Quoted messages must belong to the same owned session. Existing owned attachments and the selected profile, model and thinking effort are retained when editing and retrying. Projects, branches and side chats are available as described below. ZIP archives can be saved and restored as described in [Save and restore your Chat sessions](#save-and-restore-your-chat-sessions). Administrators maintain shared configuration; ordinary users do not edit instance configuration.
 
 Use **Upload files** (the paperclip), drag files into Chat, or paste an image to send images, audio, video, and files. The microphone retains the existing recorded-audio upload flow. Large files retain chunk progress, retry, and cancellation. Preview or remove staged attachments before sending; reopen your history to preview media or select **Download** for uploaded and model-generated files. Legacy administrator attachments remain with the original administrator. Knowing another account's attachment ID, upload task, stored filename, or download token does not grant access, message reuse, or cleanup permission.
 
@@ -215,11 +191,7 @@ Administrators also use only their own daily Chat projects and conversations. Si
 
 ![Personal project, branched conversation and independent side chat](/images/chat-multi-user-projects-en.png)
 
-While a reply is running, the send button becomes **Stop** when the composer is empty. Queue a follow-up with text, images or files, then choose **Append** to send it into the active conversation or interrupt the run first. The model receives files as readable attachment references. If the active run ends before consuming a follow-up, it is processed in the next turn. Reopening or refreshing your conversation reconnects to its active reply; another account cannot subscribe to that run, stop it, or answer its questions, even if it knows the identifiers. Interactive choice cards belong to their actual conversation.
-
-Intermediate replies stay visible while the run continues after **Append**. When the run ends, the **Worked** capsule folds its intermediate replies and consumed follow-ups. The final reply stays visible. **Force interrupt** ends the current run and sends the follow-up in a new turn.
-
-**Next-step suggestion**: when a reply settles and the composer is empty, the composer shows a suggested next message as its placeholder with **Tab to fill** at the end. Tab only fills the input — it never sends — and the text stays editable. Clearing the composer offers the line again; Escape closes it for that turn. A suggestion is shown for ten minutes after it was generated, so opening an older conversation never shows one, and none is generated while a goal is active or a question waits for an answer. It uses the session's own model without inheriting its thinking effort, is one line of at most 120 characters, and renders nothing when no clearly useful step exists. Failures and timeouts only keep the normal placeholder. The switch lives in **Chat sidebar → Settings → Next-step suggestion**, is stored in this browser and is on by default; while it is on, each settled turn makes one model request.
+While a reply is running, the send button becomes **Stop** when the composer is empty. A queued text follow-up can be sent into your own running conversation or sent after interrupting it. Reopening or refreshing your conversation reconnects to its active reply; another account cannot subscribe to that run, stop it, or answer its questions, even if it knows the identifiers. Interactive choice cards belong to their actual conversation.
 
 ![An ordinary user's own interactive question](./images/multi-user-runtime-choice.png)
 
@@ -371,8 +343,6 @@ menu to open that project file instead of the previous reference. These explicit
 actions preserve the existing check for unsaved edits; background project or
 worktree refreshes leave the reference in place.
 
-When reviewing a loaded SPCode project, the Agent can leave comments on source lines. Under **Assistant comments**, click the file path and line numbers below a finding to open the file, highlight its lines and read the comment beside the source. The preview starts at the left edge of the source. The line marker in the source view reopens the comment. Comments are saved with the reply. If the file has changed, the reply still shows the finding and the file pane marks the original location as unavailable.
-
 ### Preview images, documents and spreadsheets
 
 Absolute references to images, PDF, DOCX, XLSX, CSV and Markdown open the
@@ -499,8 +469,6 @@ The recipient shows a compact source card above the Agent message, with the sour
 
 The tool returns an accepted message/run location without waiting for the recipient to finish. Acceptance does not mean execution completed. Busy sessions use the ordinary safe follow-up mechanism; if they cannot accept input safely, the tool explains why. Switching or closing the page does not stop the run: reopen the session to read its complete saved output. Use the ordinary Stop button to stop execution. That automatic chain cannot restart the stopped recipient; a later human message can begin a fresh turn. Each server-tracked automatic chain accepts up to the instance-configured limit (15 sends by default). Concurrent sends share that budget; a new human message starts a new chain, including a follow-up to an active execution. There is no persistent queue, automatic completion report or process-restart recovery guarantee.
 
-To wait for another session to send a message, the Agent can call `wait_for_chat_message`. Any accepted, unprocessed cross-session message ends the wait; messages already queued trigger an immediate return, while processed history does not. New user input also ends the wait. Capturable messages are delivered in order through the ordinary follow-up mechanism; attachments that cannot be captured retain their separate turn. The default wait is 30 seconds, adjustable from 1 to 3600 seconds. Timing out does not stop other sessions, and a wait does not resume automatically after the current run is stopped or the process restarts. A recipient finishing its run does not itself end the wait; existing admission restrictions and remote reverse-binding requirements still apply.
-
 ### Agent cross-session settings
 
 Administrators can open **Settings → General → Agent cross-session access** to turn Agent discovery, reading, creation, sending and new incoming Agent messages on or off for the whole instance. It is enabled by default. Saving applies immediately; session config profiles cannot override these settings. Human chat and executions already started continue. Existing tool activation and permission controls still apply.
@@ -530,10 +498,6 @@ Output is bounded, not a guarantee of complete content. Text, visible choice que
 
 Ask A to open a conversation titled “Research notes”. The Agent can call `create_chat_session(title)` to create an independent, empty ordinary conversation B. Omit the project to inherit A's current project, pass an existing owned `project_name` or `project_id` to select another project, or pass `project_id: null` for no project. Omitted model and thinking settings inherit the values effective in A's execution, including one-turn overrides. The source profile is inherited without changing A's saved preferences. Optional `selected_provider`, an allowed `selected_model`, and `thinking_effort` choose available settings explicitly.
 
-The **Session relationships** button appears in the toolbar when the current conversation has a creation source or created sessions. In A, **Created sessions** links to the local and remote conversations its agent created. In B, **Creation source** links back to A. For a remotely created conversation, the origin shows the credential name configured on the receiving instance and identifies whether the caller was a person or an agent. Remote entries remain visible as **Unavailable** when access is interrupted. Confirmed deletions remove the entry. Relationships are recorded for new conversations.
-
-![Session relationships menu with a creation source, local and remote destinations, and an unavailable entry](./images/chat-session-relationships.png)
-
 A project name is the ChatUI sidebar folder title, not a filesystem path. For example, `create_chat_session(title="Research notes", project_name="Research project")` selects that existing folder directly, even when it contains no conversations. Names match saved titles verbatim and are case-sensitive; spaces are part of the title. Copy the `project_name` returned by `list_chat_sessions` unchanged. The tool never creates a folder. `project_name` and `project_id` are mutually exclusive, including `project_id: null`; omitting both inherits A's project. Unknown, empty or incorrectly typed names are rejected before allocating a conversation. Duplicate names within your account return candidate `project_id` values: retry with one of those IDs. Other accounts' folders do not participate in matching.
 
 Without `text`, the tool only creates B and does not start a model. Nonempty first-message `text` uses the same send path and provenance described above. B does not copy A's history or create a side chat or hidden member. Creation refreshes the existing ordinary/project conversation lists. Click B to open its history or continue manually; A and B can keep exchanging messages with `send_chat_message`.
@@ -547,8 +511,6 @@ The first screenshot shows an empty project conversation created without a first
 The tool returns the created conversation ID, `project_id`, `project_name` and opening location; both project fields are `null` for no project. If creation succeeds but the first message is rejected, it returns `created_send_failed`, the session ID and `send_error`. Ask the Agent to reuse that ID for sending. Retrying the same real tool invocation reuses its creation result within the current execution; this does not provide process-restart recovery. Configuration failures clean up the incomplete session. First-message sends share the original automatic chain's configured send limit (15 by default): creating another conversation cannot reset that budget.
 
 The reasoning sidebar follows the latest activity when opened. Scrolling up or dragging its scrollbar pauses following; scrolling back down to the bottom resumes it. Opening the sidebar through search or a file-change entry prioritizes that location, and streaming updates do not pull it back to the bottom.
-
-When the agent views an image with the file read tool, a thumbnail appears under **Viewed image** in the reasoning sidebar. Select the thumbnail to view it fullscreen. Press **Esc** or select the close button in the upper-right corner to return to the sidebar.
 
 The yellow/red message markers beside the chat scrollbar are now short grayscale ticks. A longer, darker tick marks the turn being read; hollow ticks indicate inherited history. Hover or focus a tick to preview the user question as a title, with the corresponding reply excerpt in muted text below. Reasoning and tool logs are excluded. Click to jump. Dense ticks are grouped: the picker shows up to 20 questions and reply excerpts per page and opens on the page containing the current turn. Older messages load automatically when needed. On touch devices, tap a tick to navigate.
 
@@ -576,11 +538,7 @@ Under `Settings → Maintenance`, backup imports also show upload progress and o
 
 ### Subagent pages
 
-The top toolbar contains **Main conversation** and the **Subagents** menu. Click a subagent card in the main reply or select a call in the menu to open a page with its task, streamed thoughts, tool calls and replies.
-
-In a local conversation, open the **Subagents** menu and click the **Keep subagent for follow-ups** pin beside an available subagent. Cleaned-up entries show saved history. Open an invocation of the retained subagent to type a message, attach images or files with the paperclip, paste an image, or drop a file onto the composer. A message sent during an active turn starts a new turn when the current one ends. Replies appear in order on the same page. Click the pin again to restore automatic cleanup. Retention lasts for the current server process, and saved transcripts remain available after a restart.
-
-![The subagent page with retention enabled and the follow-up composer open](./images/subagent-follow-up.png)
+The existing top toolbar contains **Main conversation** and the **Subagents** menu, without repeating the conversation title in the message area. Each invocation has its own read-only page. Click the subagent card in the main reply, or select a call in the menu, to view its assigned task, streamed thoughts, tools and answer using the same message layout as the main conversation. Cards retain their original compact styling. Subagent pages have no message composer or follow-up input.
 
 ![Main conversation with the subagent picker](./images/subagent-pages-main.png)
 
@@ -590,7 +548,7 @@ Repeated calls to the same subagent instance share one initially collapsed entry
 
 ![Read-only subagent page with live output and the reasoning drawer on the right](./images/subagent-pages-detail.png)
 
-Use the **Information** button beside a subagent entry to inspect its latest invocation's system prompt, effective tools and Skills, Provider ID, context inheritance, timeout and working directory. If a Fork request falls back to Normal, the snapshot shows the requested mode and the reason. Expanded calls retain their own Information buttons. Configuration snapshots load on demand and remain available after cleanup. Older invocations without a saved snapshot show an explicit notice. On desktop, thoughts open in a drawer beside the transcript on the right; narrow screens retain the full-screen drawer.
+Use the **Information** button beside a subagent entry to inspect its latest invocation's system prompt, effective tools and Skills, Provider ID, context inheritance, timeout and working directory. Expanded calls retain their own Information buttons. Configuration snapshots load on demand and remain available after cleanup. Older invocations without a saved snapshot show an explicit notice. On desktop, thoughts open in a drawer beside the transcript on the right; narrow screens retain the full-screen drawer.
 
 ![Configuration captured for a subagent invocation](./images/subagent-configuration.png)
 
@@ -600,8 +558,8 @@ New calls update the menu without switching your page. Use **Main conversation**
 | --- | --- |
 | Main conversation / Subagents below a repeated message-area title | Main conversation / Subagents in the existing top toolbar |
 | Every repeated invocation shown at the top level | Group by instance → expand IDs, times and message previews → select a call |
-| Expand a subagent card inside a main reply | Click the card → that invocation's page |
-| **Keep subagent for follow-ups** at the bottom of the invocation page | Open **Subagents** in the top toolbar → pin an entry → open the invocation to send a message |
+| Expand a subagent card inside a main reply | Click the card → that invocation's read-only page |
+| Follow-up input inside the expanded card | Removed; subagent pages are read-only |
 | Old subagent execution cards | Subagents → Cleaned up → the saved invocation |
 
 ### Side Chats and Branch Threads
@@ -661,8 +619,6 @@ This is an embedded page, with no back/forward controls. Its address bar keeps t
 ## Visual Configuration
 
 Select `Config` in the sidebar, then choose the profile to edit from the selector at the top. Sections appear in this order: `AI`, `Platforms & Messages`, `Access Control`, `Plugin`, and `Ext.`. Use the search control at the top to find a setting.
-
-**Subagent Orchestration** at the top of the page opens the selected profile's subagent policy. **Back to Configuration** returns to that profile. See [Subagent configuration](./subagent.md#configuration).
 
 - In `AI`, built-in AI settings have `Model`, `Persona`, `Capabilities`, and `Advanced` tabs. Use `… → Change execution mode` beside the AI heading to connect a third-party agent.
 - `Access Control` contains administrator IDs and the session whitelist, including whitelist logs and administrator exemptions.
@@ -790,8 +746,6 @@ Normal observation receives frames over SSE without periodically refetching snap
 
 The previous iframe entry maps from **Web preview** to **Web preview → Web preview**; its bookmarks retain their existing behavior. Another chat cannot view or operate an occupied browser. Ask the owning chat to close all browser sessions before handing it to another chat. Hiding the sidebar, switching workbench tabs, or putting the Dashboard browser tab in the background stops its observation subscription while execution continues. Reopening obtains a fresh snapshot and stream. After an interruption, click **Refresh snapshot** to reconnect. Switching chats clears the previous image, actions and subscription before authorizing the new chat. After a page refresh, reopen the sidebar to resume observation.
 
-When another WebChat conversation under your account is using the browser, click **Go to owning chat** in the occupied panel to switch to that conversation. Reopen **Web Preview → Agent browser** there to view the browser.
-
 Opening Agent browser checks its status and subscribes once. There is no automatic polling, timed refresh, or reconnection after a lost connection, network recovery or returning to the browser tab. Click **Refresh** beside the address to check again or reconnect. Healthy connections continue receiving live frames. Interruptions retain the last frame with **Showing the last frame · click refresh to reconnect**; cached pixels cannot authorize input. Confirmed closure, disabled plugins, access or ownership changes, and switching accounts, chats or browser identities clear the old image. Manual control still sends lease heartbeats; these do not refresh the page.
 
 This local example uses real private Chromium behind a test control connection, with a simulated observation interruption:
@@ -873,7 +827,7 @@ Modify the `password` in the `dashboard` configuration in the data/cmd_config.js
 > [!TIP]
 > For more details, see [FAQ - Forgot Dashboard Password](/en/faq.md#forgot-dashboard-password).
 
-Workspace entry mapping: **Workflow Assets → Assets → Teams / Workflows**, **Role templates → Assets → Role templates**, **Independent Runs → Runs → All runs / In progress / Needs attention / History**. Configure versioned assets and start runs directly, without migration or legacy run checks. History displays asset runs only. See the [asset and run workspace](./agent-team-workflows.md#previous-entry-points) for current screenshots and controls.
+Workspace entry mapping: **Workflow Assets → Assets → Teams / Workflows**, **Role templates → Assets → Role templates**, **Independent Runs → Runs → All runs / In progress / Needs attention / History**. Configure versioned assets and start runs directly, without migration or legacy run checks. History displays asset runs only. See the [asset and run workspace](./agent-team-workflows.md#navigation-and-previous-entry-points) for current screenshots and controls.
 
 
 ## Skill Store

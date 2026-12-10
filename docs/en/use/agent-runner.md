@@ -37,8 +37,6 @@ Platforms like Dify, Coze, Bailian Application, and DeerFlow have this loop buil
 
 AstrBot uses its built-in AI by default. Select a chat model under **Config → AI → Model**, and configure personas, knowledge bases, and tools as needed.
 
-For the built-in runner, **Tool Schema Mode** under **Config → AI → Advanced** controls how AstrBot presents tools to the model. **Full schema** is the default and sends complete tool definitions. **Skills-like (two-stage)** sends names and descriptions first and requests parameters after the model selects a tool. **Tool discovery** supplies complete definitions for built-in tools and shows a short description for each available plugin and MCP source, and lets the model search their tools by capability. Changes apply to the next request.
-
 To connect an external application, select the execution mode and enter its connection settings directly in the current configuration profile:
 
 1. Open **Config** in the WebUI sidebar, select the profile to edit, and open **AI**.

@@ -253,6 +253,14 @@ class SQLiteDatabase(BaseDatabase):
                     await conn.exec_driver_sql(
                         f"ALTER TABLE chatui_project_todos ADD COLUMN {name} JSON NOT NULL DEFAULT '[]'"
                     )
+            # 2026-12-12: card creation and modification times. Cards created
+            # before this column keep 0, so the board reports an unknown time
+            # instead of an invented one.
+            for name in ("created_at", "updated_at"):
+                if name not in card_columns:
+                    await conn.exec_driver_sql(
+                        f"ALTER TABLE chatui_project_todos ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0"
+                    )
             await self._ensure_chatui_project_spcode_columns(conn)
             await self._ensure_session_project_relation_position_column(conn)
             await self._ensure_conversation_indexes(conn)

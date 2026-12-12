@@ -321,6 +321,7 @@
           ref="projectListRef"
           :projects="projects"
           :project-sessions="projectSessionsById"
+          :board-counts="boardCounts"
           :mark-filter="markFilterColor"
           :is-dark="isDark"
           :loading-project-ids="loadingProjectSessionIds"
@@ -1594,7 +1595,7 @@ const chatAccountRevision = accountSessionRevision.value;
 const auth = useAuthStore();
 const isOrdinaryUser = computed(() => auth.role === "user");
 const chatError = ref("");
-import { isAxiosError } from "axios";
+import axios, { isAxiosError } from "axios";
 import {
   Archive,
   ArchiveRestore,
@@ -2316,6 +2317,34 @@ function raiseBoard(id: string) {
   }
   closeMobileSidebar();
 }
+
+// 2026-12-12: open board cards per project, powering the task board badge
+// next to every project row in the sidebar.
+const boardCounts = ref<Record<string, { todo: number; doing: number }>>({});
+
+let boardCountsRequest = 0;
+
+/** Refresh the sidebar board badge counts from the server. */
+async function loadBoardCounts() {
+  const revision = accountSessionRevision.value;
+  const request = ++boardCountsRequest;
+  try {
+    const { data } = await axios.get("/api/project-todos/summary");
+    // Drop a late answer so it cannot overwrite a newer one.
+    if (revision !== accountSessionRevision.value) return;
+    if (request !== boardCountsRequest) return;
+    boardCounts.value = data.data ?? {};
+  } catch {
+    /* The badge keeps its previous value until the next refresh. */
+  }
+}
+
+// The board announces every card change; the sidebar badge follows it so the
+// count stays in sync with the board the user is editing.
+onMounted(() => window.addEventListener("astrbot-board-change", loadBoardCounts));
+onBeforeUnmount(() =>
+  window.removeEventListener("astrbot-board-change", loadBoardCounts),
+);
 
 async function openBoardCard(project: string, card: string) {
   if (!projects.value.some(item => item.project_id === project)) {
@@ -3356,6 +3385,8 @@ watch(
     selectedProjectId.value = null;
     projectDialogOpen.value = false;
     editingProject.value = null;
+    boardCounts.value = {};
+    void loadBoardCounts();
     onSessionDragEnd();
   },
   { flush: "sync" },
@@ -3385,6 +3416,7 @@ onMounted(async () => {
     await Promise.all([
       getSessions(),
       getProjects(),
+      loadBoardCounts(),
       ...(isOrdinaryUser.value ? [] : [loadTokenProviders()]),
     ]);
     const routeSessionId = getRouteSessionId();

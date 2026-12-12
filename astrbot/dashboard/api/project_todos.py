@@ -258,6 +258,44 @@ async def project_todo_targets(request: Request, owner: Owner):
         )
 
 
+@router.get("/summary")
+async def project_todo_summary(request: Request, owner: Owner):
+    """Count the open cards of every owned project for the sidebar badge.
+
+    Args:
+        request: Dashboard request.
+        owner: Authenticated resource owner.
+
+    Returns:
+        Per-project open card counts keyed by project id.
+    """
+    async with request.app.state.db.get_db() as session:
+        rows = (
+            await session.execute(
+                select(
+                    ProjectTodo.project_id,
+                    ProjectTodo.status,
+                    func.count(ProjectTodo.id),
+                )
+                .join(
+                    ChatUIProject,
+                    ChatUIProject.project_id == ProjectTodo.project_id,
+                )
+                .where(
+                    ChatUIProject.creator == owner,
+                    ProjectTodo.status != "done",
+                )
+                .group_by(ProjectTodo.project_id, ProjectTodo.status)
+            )
+        ).all()
+    counts: dict[str, dict[str, int]] = {}
+    for project_id, status, count in rows:
+        entry = counts.setdefault(project_id, {"todo": 0, "doing": 0})
+        if status in entry:
+            entry[status] = count
+    return ok(counts)
+
+
 @router.get("/{project_id}")
 async def list_project_todos(request: Request, project: Project):
     async with request.app.state.db.get_db() as session:
@@ -317,6 +355,7 @@ async def save_project_todo(
                 project_id=project.project_id,
                 title=body.title,
                 position=(last or 0) + 1,
+                created_at=int(time.time()),
             )
             session.add(card)
         elif card.project_id != project.project_id:
@@ -342,6 +381,7 @@ async def save_project_todo(
         if "labels" in body.model_fields_set:
             card.labels = [label.model_dump(mode="json") for label in body.labels]
         card.revision += 1
+        card.updated_at = int(time.time())
     return ok()
 
 
@@ -383,6 +423,7 @@ async def move_project_todo(
             card.next_due = Reminder(**card.reminder).next_after(int(time.time()))
         card.status = body.status
         card.revision += 1
+        card.updated_at = int(time.time())
     return ok()
 
 
@@ -497,6 +538,7 @@ async def dispatch_project_todo(
         if card.status == "todo":
             card.status = "doing"
         card.revision += 1
+        card.updated_at = int(time.time())
         await session.commit()
     return ok({"session_id": sid})
 

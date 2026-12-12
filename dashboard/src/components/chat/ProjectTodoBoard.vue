@@ -107,7 +107,9 @@
                 card.unread_at ||
                 card.next_due ||
                 card.session_id ||
-                card.checklist.length
+                card.checklist.length ||
+                card.created_at ||
+                card.updated_at
               "
               class="card-meta"
             >
@@ -142,6 +144,28 @@
               <span v-if="card.session_id" class="meta-chip assigned"
                 ><MessagesSquare :size="12" />{{ tm("board.assigned") }}</span
               >
+              <span
+                v-if="card.created_at"
+                class="meta-chip stamp"
+                :title="tm('board.created') + ' · ' + stamp(card.created_at)"
+              >
+                <Clock :size="12" aria-hidden="true" />
+                <span class="stamp-label">{{ tm("board.created") }}</span>
+                <time :datetime="new Date(card.created_at * 1000).toISOString()">{{
+                  stamp(card.created_at)
+                }}</time>
+              </span>
+              <span
+                v-if="card.updated_at"
+                class="meta-chip stamp"
+                :title="tm('board.updated') + ' · ' + stamp(card.updated_at)"
+              >
+                <History :size="12" aria-hidden="true" />
+                <span class="stamp-label">{{ tm("board.updated") }}</span>
+                <time :datetime="new Date(card.updated_at * 1000).toISOString()">{{
+                  stamp(card.updated_at)
+                }}</time>
+              </span>
             </span>
           </button>
           <div
@@ -215,6 +239,25 @@
             v-model:labels="draft.labels"
             :new-id="uuid"
           />
+          <div
+            v-if="draft.revision != null && (draft.created_at || draft.updated_at)"
+            class="card-stamps"
+          >
+            <span v-if="draft.created_at" class="stamp">
+              <Clock :size="13" aria-hidden="true" />
+              <span class="stamp-label">{{ tm("board.created") }}</span>
+              <time :datetime="new Date(draft.created_at * 1000).toISOString()">{{
+                stamp(draft.created_at)
+              }}</time>
+            </span>
+            <span v-if="draft.updated_at" class="stamp">
+              <History :size="13" aria-hidden="true" />
+              <span class="stamp-label">{{ tm("board.updated") }}</span>
+              <time :datetime="new Date(draft.updated_at * 1000).toISOString()">{{
+                stamp(draft.updated_at)
+              }}</time>
+            </span>
+          </div>
           <div class="field-pair">
             <v-select
               v-model="draft.status"
@@ -377,7 +420,9 @@ import {
   CircleCheck,
   CircleDashed,
   CircleDot,
+  Clock,
   GripVertical,
+  History,
   ListChecks,
   MessagesSquare,
   Plus,
@@ -409,6 +454,8 @@ interface Card {
   next_due: number | null;
   unread_at: number | null;
   session_id: string | null;
+  created_at: number;
+  updated_at: number;
 }
 interface Target {
   id: string;
@@ -437,6 +484,20 @@ const reminderDate = computed(
 const stageOptions = computed(() =>
   stages.value.map((value) => ({ value, title: tm("board." + value) })),
 );
+const stampFormat = computed(
+  () =>
+    new Intl.DateTimeFormat(locale.value, {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    }),
+);
+/** Format a board timestamp (Unix seconds) in the active locale. */
+function stamp(value: number) {
+  return stampFormat.value.format(value * 1000);
+}
 const reminderOptions = computed(() =>
   ["none", "once", "daily", "weekly", "hours"].map((value) => ({
     value,
@@ -663,6 +724,8 @@ function edit(card?: Card, source?: HTMLElement, stage: Stage = "todo") {
         next_due: null,
         unread_at: null,
         session_id: null,
+        created_at: 0,
+        updated_at: 0,
       };
   const r = card?.reminder,
     t = new Date(
@@ -1189,6 +1252,27 @@ function shiftLane(stage: Stage, delta: number) {
 .meta-chip.unread {
   background: rgba(var(--v-theme-warning), 0.15);
   color: var(--board-ink);
+}
+.meta-chip.stamp {
+  font-variant-numeric: tabular-nums;
+}
+.meta-chip.stamp .stamp-label {
+  opacity: 0.72;
+}
+.card-stamps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  color: var(--board-muted);
+  font-size: 12px;
+}
+.card-stamps .stamp {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.card-stamps .stamp-label {
+  font-weight: 600;
 }
 .empty-lane {
   display: grid;

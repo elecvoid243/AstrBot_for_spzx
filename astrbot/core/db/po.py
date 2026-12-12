@@ -1108,6 +1108,19 @@ class ProjectTodo(SQLModel, table=True):
     pending_session_id: str | None = None
     dispatch_receipt: str | None = None
     revision: int = 0
+    created_at: int = 0
+    """Unix seconds when the card was created.
+
+    0 marks a card created before this column existed, so the board reports
+    an unknown creation time instead of an invented one.
+    """
+    updated_at: int = 0
+    """Unix seconds of the last change to the card.
+
+    Content edits, lane moves (including a move to done) and agent
+    dispatches all refresh it. 0 marks a card whose history predates this
+    column.
+    """
 
 
 class SessionProjectRelation(SQLModel, table=True):

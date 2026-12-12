@@ -41,6 +41,30 @@
             />
             <ChevronRight v-else :size="16" class="project-chevron" />
           </span>
+          <span class="project-board-slot" @click.stop>
+            <v-btn
+              icon
+              size="x-small"
+              variant="text"
+              class="project-action-btn project-board-btn"
+              :class="{
+                'has-todo': boardBadges[project.project_id]?.tone === 'todo',
+                'has-doing': boardBadges[project.project_id]?.tone === 'doing',
+              }"
+              :title="boardTitle(project.project_id)"
+              :aria-label="boardTitle(project.project_id)"
+              @keydown.stop
+              @click.stop="$emit('openBoard', project.project_id)"
+            >
+              <Columns3 :size="15" />
+              <span
+                v-if="boardBadges[project.project_id]"
+                class="project-board-count"
+                aria-hidden="true"
+                >{{ boardBadges[project.project_id].count }}</span
+              >
+            </v-btn>
+          </span>
           <span class="project-actions" @click.stop>
             <!-- 2026-09-15 (elecvoid243): quick-create shortcut — runs the
                  same flow as the "create new session" button on the project
@@ -55,11 +79,6 @@
               @click="handleCreateSession(project.project_id)"
             >
               <CirclePlus :size="15" />
-            </v-btn>
-            <v-btn icon size="x-small" variant="text" class="project-action-btn"
-              :title="tm('board.label')" :aria-label="tm('board.label')" @keydown.stop
-              @click.stop="$emit('openBoard', project.project_id)">
-              <Columns3 :size="15"/>
             </v-btn>
             <v-btn
               icon
@@ -604,6 +623,9 @@ interface Props {
   markFilter?: string | null;
   /** Dark themes draw the black mark as off-white (see sessionStarColors). */
   isDark?: boolean;
+  /** 2026-12-12: open board cards per project, used by the task board button
+   * badge. Unfinished cards win over in-progress ones. */
+  boardCounts?: Record<string, { todo: number; doing: number }>;
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -616,6 +638,7 @@ const props = withDefaults(defineProps<Props>(), {
   dragOverSessionId: null,
   dragInsertBefore: true,
   isDark: false,
+  boardCounts: () => ({}),
 });
 
 const emit = defineEmits<{
@@ -657,6 +680,35 @@ const emit = defineEmits<{
 
 const { tm } = useModuleI18n("features/chat");
 const confirmDialog = useConfirmDialog();
+
+/** 2026-12-12: badge state of the task board button. Unfinished cards win
+ * over in-progress ones, so a project that still has to-do work shows the
+ * to-do count; a project with only in-progress work shows that count. A
+ * project whose board is empty or fully done keeps the plain button. */
+const boardBadges = computed(() => {
+  const badges: Record<
+    string,
+    { count: number; tone: "todo" | "doing" }
+  > = {};
+  for (const [projectId, counts] of Object.entries(props.boardCounts ?? {})) {
+    if (counts.todo > 0) badges[projectId] = { count: counts.todo, tone: "todo" };
+    else if (counts.doing > 0)
+      badges[projectId] = { count: counts.doing, tone: "doing" };
+  }
+  return badges;
+});
+
+/** Accessible name of the board button: the plain label plus the open card
+ * count when the project has one. */
+function boardTitle(projectId: string): string {
+  const badge = boardBadges.value[projectId];
+  if (!badge) return tm("board.label");
+  const count = tm(
+    badge.tone === "todo" ? "board.todoCount" : "board.doingCount",
+    { count: badge.count },
+  );
+  return `${tm("board.label")} · ${count}`;
+}
 
 // 2026-09-01 (elecvoid243): read the ask_user_choice attention store
 // directly instead of prop-drilling it — the flat session list excludes
@@ -1126,7 +1178,7 @@ function onSessionRowDrop(
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 4px 114px 4px 10px;
+  padding: 4px 120px 4px 10px;
   position: relative;
   box-sizing: border-box;
   cursor: pointer;
@@ -1138,7 +1190,9 @@ function onSessionRowDrop(
    2026-09-15 (elecvoid243): project rows gained a quick-create action and
    now carry 3 buttons as well, so both share the same inset.
    2026-10-04 (elecvoid243): session rows dropped to two actions (rename +
-   overflow = 56px plus a 6px edge inset), so their inset shrinks with it. */
+   overflow = 56px plus a 6px edge inset), so their inset shrinks with it.
+   2026-12-12: project rows also reserve room for the always-visible task
+   board button and its badge. */
 .project-session-row {
   padding-right: 62px;
 }
@@ -1238,6 +1292,55 @@ function onSessionRowDrop(
   visibility: hidden;
 }
 
+/* 2026-12-12: the task board button stays visible for every project so its
+   open-card badge can be read without hovering the row. */
+.project-board-slot {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  z-index: 1;
+}
+
+.project-board-btn {
+  position: relative;
+}
+
+.project-board-btn.has-todo {
+  color: #f59e0b;
+}
+
+.project-board-btn.has-doing {
+  color: rgb(var(--v-theme-primary));
+}
+
+.project-board-count {
+  position: absolute;
+  top: -3px;
+  right: -4px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  border-radius: 8px;
+  font-size: 10px;
+  line-height: 15px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  color: #fff;
+  pointer-events: none;
+}
+
+.project-board-btn.has-todo .project-board-count {
+  background: #f59e0b;
+}
+
+.project-board-btn.has-doing .project-board-count {
+  background: rgb(var(--v-theme-primary));
+}
+
 .project-row:hover .project-actions,
 .project-row:focus-within .project-actions,
 .project-session-row:hover .project-session-actions,
@@ -1253,8 +1356,19 @@ function onSessionRowDrop(
   right: 6px;
   gap: 4px;
 }
+
+/* 2026-12-12: the always-visible task board button owns the row edge, so
+   the hover actions shift left to make room for it. The hover cluster may
+   overlap the tail of the project title, exactly as it did before the board
+   button became permanent. */
+.project-actions {
+  right: 36px;
+}
 @media (hover: none) {
   .project-row .project-actions {opacity:1;pointer-events:auto;visibility:visible}
+  /* Touch devices keep every action visible, so the title reserves their
+     width as well. */
+  .project-row {padding-right:140px}
 }
 
 .project-session-list {

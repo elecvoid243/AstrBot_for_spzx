@@ -16,15 +16,15 @@
     </div>
     <div class="srq-skills">
       <div
-        v-for="name in block.skills"
-        :key="name"
+        v-for="entry in block.skills"
+        :key="entry"
         class="srq-row"
-        :title="name"
+        :title="skillGuide.skillLabel(entry)"
       >
         <v-icon size="14" class="srq-skill-icon"
           >mdi-lightbulb-on-outline</v-icon
         >
-        <span class="srq-name">{{ name }}</span>
+        <span class="srq-name">{{ skillGuide.skillLabel(entry) }}</span>
       </div>
     </div>
   </div>
@@ -32,11 +32,15 @@
 
 <script setup lang="ts">
 import { useModuleI18n } from "@/i18n/composables";
+import { useSkillGuide } from "@/composables/useSkillGuide";
 import type { SkillRequestBlock } from "@/utils/parseSkillRequests";
 
 defineProps<{ block: SkillRequestBlock }>();
 
 const { tm } = useModuleI18n("features/chat");
+// 2026-12-12 (elecvoid243): a namespaced skill is stored as an opaque id
+// (skill_<hash>), so the chip shows the skill name instead of that id.
+const skillGuide = useSkillGuide();
 </script>
 
 <style scoped>

@@ -1751,6 +1751,7 @@ import {
 import { useMediaHandling } from "@/composables/useMediaHandling";
 import { useRecording } from "@/composables/useRecording";
 import { useProjects } from "@/composables/useProjects";
+import { useSkillGuide } from "@/composables/useSkillGuide";
 import { useDragUpload } from "@/composables/useDragUpload";
 import { useProviderModelSelection } from "@/composables/useProviderModelSelection";
 import { useChatHeaderStore } from "@/stores/chatHeader";
@@ -5071,6 +5072,10 @@ async function selectSession(sessionId: string, pushRoute = true) {
   await focusChatInput();
 }
 
+// The skill guide singleton owns the skill lists, so the request block
+// below can resolve a queued skill id to the name the user picked.
+const skillGuide = useSkillGuide();
+
 async function sendCurrentMessage(skillNames: string[] = []) {
   if (isRunConversation.value) return;
   if (isOrdinaryUser.value && (sending.value || !!chatError.value)) return;
@@ -5157,12 +5162,16 @@ async function sendCurrentMessage(skillNames: string[] = []) {
     // the dashboard history never renders. The block shape is the
     // contract parsed back by utils/parseSkillRequests.ts — keep the two
     // byte-for-byte aligned.
+    // 2026-12-12 (elecvoid243): a namespaced skill is queued by its
+    // opaque id, so the block carries the skill name the user picked. The
+    // model reads this text too, so it must not leak the internal id.
+    const skillLabels = skillNames.map((id) => skillGuide.skillLabel(id));
     const skillText =
-      skillNames.length
+      skillLabels.length
         ? [
             "[Requested skills]",
             "The user explicitly queued the following skill(s) for this request.",
-            ...skillNames.map((name) => `- \`${name}\``),
+            ...skillLabels.map((label) => `- \`${label}\``),
           ].join("\n")
         : "";
     // Concatenate user text + comment block + references block + skills

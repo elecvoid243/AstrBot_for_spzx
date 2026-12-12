@@ -471,12 +471,12 @@
             :key="name"
             class="skill-guide-chip"
           >
-            <span class="skill-guide-chip__name" :title="skillQueueLabel(name)">{{ skillQueueLabel(name) }}</span>
+            <span class="skill-guide-chip__name" :title="skillGuide.skillLabel(name)">{{ skillGuide.skillLabel(name) }}</span>
             <button
               type="button"
               class="skill-guide-chip__remove"
-              :aria-label="tm('input.skillGuide.removeTitle', { name: skillQueueLabel(name) })"
-              :title="tm('input.skillGuide.removeTitle', { name: skillQueueLabel(name) })"
+              :aria-label="tm('input.skillGuide.removeTitle', { name: skillGuide.skillLabel(name) })"
+              :title="tm('input.skillGuide.removeTitle', { name: skillGuide.skillLabel(name) })"
               @click="skillGuide.toggleSkill(name)"
             >
               <v-icon icon="mdi-close" size="12"></v-icon>
@@ -1613,11 +1613,6 @@ const sessionIsGroup = computed(() => Boolean(props.currentSession?.is_group));
 // badges row above the composer read the same refs, so the popover ✓
 // marks and the badges can never diverge.
 const skillGuide = useSkillGuide();
-
-function skillQueueLabel(id: string): string {
-  const skill = skillGuide.candidateSkills.value.find((item) => (item.skill_id || item.name) === id);
-  return skill?.qualified_name || skill?.name || id;
-}
 
 /**
  * 2026-09-08 (elecvoid243): skill pseudo-commands for the "/" palette.

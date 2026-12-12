@@ -159,6 +159,31 @@ describe("candidateSkills", () => {
   });
 });
 
+describe("skillLabel", () => {
+  it("resolves a namespaced skill id to its qualified name", async () => {
+    activeMock.mockResolvedValue({ data: { status: "ok", data: { persona: null, skills: [
+      { name: "brainstorming", skill_id: "skill_e21ff52dfa2a410eba9cd85a156ad5bf", namespace: "superpowers", qualified_name: "superpowers:brainstorming", description: "", path: "a", source_type: "local_only" },
+    ] } } });
+    await guide.setSession(UMO);
+
+    expect(guide.skillLabel("skill_e21ff52dfa2a410eba9cd85a156ad5bf")).toBe(
+      "superpowers:brainstorming",
+    );
+  });
+
+  it("keeps the plain name for a skill without a qualified name", async () => {
+    await primeSession();
+
+    expect(guide.skillLabel("pdf")).toBe("pdf");
+  });
+
+  it("falls back to the raw entry for an unknown skill", async () => {
+    await primeSession();
+
+    expect(guide.skillLabel("skill_unknown")).toBe("skill_unknown");
+  });
+});
+
 describe("queueSkill", () => {
   it("queues a namespaced skill selected in the skill menu", async () => {
     activeMock.mockResolvedValue({ data: { status: "ok", data: { persona: null, skills: [

@@ -307,6 +307,22 @@ export function useSkillGuide() {
   }
 
   /**
+   * Display label of a queued skill.
+   *
+   * Namespaced skills are addressed by an opaque id (skill_<hash>), so the
+   * human-readable name has to be resolved from the skill lists. The
+   * qualified name ("namespace:name") wins, matching every other skill
+   * surface in the dashboard. Falls back to the raw entry when the skill
+   * is unknown (lists not loaded yet, or the skill was removed).
+   */
+  function skillLabel(id: string): string {
+    const skill = [...skills.value, ...allSkills.value].find(
+      (item) => (item.skill_id || item.name) === id,
+    )
+    return skill?.qualified_name || skill?.name || id
+  }
+
+  /**
    * Toggle a skill on/off the one-shot queue.
    *
    * Queuing POSTs /skill-guide/load. Un-queuing a SINGLE skill works
@@ -413,6 +429,7 @@ export function useSkillGuide() {
     refresh,
     setShowAll,
     refreshAllSkills,
+    skillLabel,
     queueSkill,
     toggleSkill,
     clearAll,

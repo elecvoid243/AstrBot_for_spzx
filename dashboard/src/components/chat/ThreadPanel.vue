@@ -124,9 +124,14 @@ import {
 } from "@/composables/useProviderModelSelection";
 import { useMediaHandling } from "@/composables/useMediaHandling";
 import { useRecording } from "@/composables/useRecording";
+import { useSkillGuide } from "@/composables/useSkillGuide";
 import { useToast } from "@/utils/toast";
 import type { Session } from "@/composables/useSessions";
 import { parseFileChangesPayload } from "@/utils/fileChangeTool";
+
+// The skill guide singleton owns the skill lists, so the request block
+// below can resolve a queued skill id to the name the user picked.
+const skillGuide = useSkillGuide();
 
 const accountRevision = accountSessionRevision.value;
 const props = defineProps<{
@@ -363,11 +368,15 @@ async function loadThread(threadId: string) {
 }
 
 function buildSkillText(skillNames: string[]): string {
-  return skillNames.length
+  // 2026-12-12 (elecvoid243): a namespaced skill is queued by its opaque
+  // id, so the block carries the skill name the user picked. The model
+  // reads this text too, so it must not leak the internal id.
+  const skillLabels = skillNames.map((id) => skillGuide.skillLabel(id));
+  return skillLabels.length
     ? [
         "[Requested skills]",
         "The user explicitly queued the following skill(s) for this request.",
-        ...skillNames.map((name) => `- \`${name}\``),
+        ...skillLabels.map((label) => `- \`${label}\``),
       ].join("\n")
     : "";
 }

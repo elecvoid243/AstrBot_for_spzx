@@ -7,7 +7,7 @@
 
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia } from "pinia";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createVuetify } from "vuetify";
 import * as components from "vuetify/components";
 import axios from "axios";
@@ -51,6 +51,10 @@ function mountBoard(cards: unknown[]) {
   });
 }
 
+beforeEach(() => {
+  localStorage.removeItem("chat.boardShowTimes");
+});
+
 afterEach(() => {
   vi.restoreAllMocks();
 });
@@ -79,6 +83,32 @@ describe("ProjectTodoBoard card timestamps", () => {
     await flushPromises();
 
     expect(wrap.findAll(".meta-chip.stamp")).toHaveLength(0);
+    wrap.unmount();
+  });
+
+  it("hides every card time when the toggle is switched off", async () => {
+    const wrap = mountBoard([card()]);
+    await flushPromises();
+
+    expect(wrap.findAll(".meta-chip.stamp")).toHaveLength(2);
+
+    await wrap.find(".time-toggle").trigger("click");
+    await flushPromises();
+
+    expect(wrap.findAll(".meta-chip.stamp")).toHaveLength(0);
+    expect(localStorage.getItem("chat.boardShowTimes")).toBe("0");
+    wrap.unmount();
+  });
+
+  it("remembers the hidden times on the next board", async () => {
+    localStorage.setItem("chat.boardShowTimes", "0");
+    const wrap = mountBoard([card()]);
+    await flushPromises();
+
+    expect(wrap.findAll(".meta-chip.stamp")).toHaveLength(0);
+    expect(
+      wrap.find(".time-toggle").attributes("aria-pressed"),
+    ).toBe("false");
     wrap.unmount();
   });
 

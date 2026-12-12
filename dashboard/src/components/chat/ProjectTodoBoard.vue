@@ -12,6 +12,18 @@
         />
       </div>
       <div class="board-actions">
+        <button
+          class="time-toggle"
+          type="button"
+          :class="{ active: showTimes }"
+          :aria-pressed="showTimes"
+          :title="showTimes ? tm('board.hideTimes') : tm('board.showTimes')"
+          :aria-label="showTimes ? tm('board.hideTimes') : tm('board.showTimes')"
+          @click="toggleTimes"
+        >
+          <Clock v-if="showTimes" :size="16" aria-hidden="true" />
+          <ClockFading v-else :size="16" aria-hidden="true" />
+        </button>
         <div class="board-search" role="search">
           <Search :size="16" aria-hidden="true" />
           <input
@@ -145,7 +157,7 @@
                 ><MessagesSquare :size="12" />{{ tm("board.assigned") }}</span
               >
               <span
-                v-if="card.created_at"
+                v-if="showTimes && card.created_at"
                 class="meta-chip stamp"
                 :title="tm('board.created') + ' · ' + stamp(card.created_at)"
               >
@@ -156,7 +168,7 @@
                 }}</time>
               </span>
               <span
-                v-if="card.updated_at"
+                v-if="showTimes && card.updated_at"
                 class="meta-chip stamp"
                 :title="tm('board.updated') + ' · ' + stamp(card.updated_at)"
               >
@@ -240,7 +252,11 @@
             :new-id="uuid"
           />
           <div
-            v-if="draft.revision != null && (draft.created_at || draft.updated_at)"
+            v-if="
+              showTimes &&
+              draft.revision != null &&
+              (draft.created_at || draft.updated_at)
+            "
             class="card-stamps"
           >
             <span v-if="draft.created_at" class="stamp">
@@ -421,6 +437,7 @@ import {
   CircleDashed,
   CircleDot,
   Clock,
+  ClockFading,
   GripVertical,
   History,
   ListChecks,
@@ -517,6 +534,25 @@ const cards = ref<Card[]>([]),
   draft = ref<Card | null>(null),
   targets = ref<Target[]>([]),
   search = ref("");
+/** 2026-12-12: the board can hide every card timestamp, so a dense board
+ * keeps its space for the tasks themselves. The choice is remembered. */
+const showTimes = ref(readTimesPreference());
+function readTimesPreference(): boolean {
+  try {
+    const raw = localStorage.getItem("chat.boardShowTimes");
+    return raw === null ? true : raw === "1";
+  } catch {
+    return true;
+  }
+}
+function toggleTimes() {
+  showTimes.value = !showTimes.value;
+  try {
+    localStorage.setItem("chat.boardShowTimes", showTimes.value ? "1" : "0");
+  } catch {
+    /* The preference lasts this session when storage is unavailable. */
+  }
+}
 const visible = computed(() =>
   cards.value.filter((card) =>
     [
@@ -936,11 +972,31 @@ function shiftLane(stage: Stage, delta: number) {
   border-radius: inherit;
 }
 .board-search,
-.new-card {
+.new-card,
+.time-toggle {
   min-height: 36px;
   border-radius: 9px;
   gap: 7px;
   font-size: 13px;
+}
+.time-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  padding: 0;
+  border: 1px solid var(--board-edge);
+  background: var(--board-surface);
+  color: var(--board-muted);
+}
+.time-toggle.active {
+  border-color: rgba(var(--v-theme-primary), 0.5);
+  background: rgba(var(--v-theme-primary), 0.1);
+  color: rgb(var(--v-theme-primary));
+}
+.time-toggle:focus-visible {
+  outline: 2px solid rgb(var(--v-theme-primary));
+  outline-offset: 1px;
 }
 .board-search {
   width: clamp(132px, 20cqi, 220px);
@@ -1254,6 +1310,10 @@ function shiftLane(stage: Stage, delta: number) {
   color: var(--board-ink);
 }
 .meta-chip.stamp {
+  /* 2026-12-12: the timestamps stay compact so a card keeps its space. */
+  font-size: 10.5px;
+  gap: 3px;
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 .meta-chip.stamp .stamp-label {
@@ -1264,7 +1324,7 @@ function shiftLane(stage: Stage, delta: number) {
   flex-wrap: wrap;
   gap: 6px 18px;
   color: var(--board-muted);
-  font-size: 12px;
+  font-size: 11.5px;
 }
 .card-stamps .stamp {
   display: inline-flex;

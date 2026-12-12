@@ -25,6 +25,8 @@
     "progress": "Готово {done} из {total}",
     "created": "Создано",
     "updated": "Обновлено",
+    "showTimes": "Показать время карточек",
+    "hideTimes": "Скрыть время карточек",
     "todoCount": "{count} к выполнению",
     "doingCount": "{count} в работе",
     "clearSearch": "Очистить поиск",

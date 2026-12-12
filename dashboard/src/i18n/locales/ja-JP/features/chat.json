@@ -25,6 +25,8 @@
     "progress": "{total} 件中 {done} 件完了",
     "created": "作成日時",
     "updated": "更新",
+    "showTimes": "カード時刻を表示",
+    "hideTimes": "カード時刻を非表示",
     "todoCount": "未完了 {count} 件",
     "doingCount": "進行中 {count} 件",
     "clearSearch": "検索をクリア",

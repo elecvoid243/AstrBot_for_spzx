@@ -25,6 +25,8 @@
     "progress": "{done} of {total} done",
     "created": "Created",
     "updated": "Updated",
+    "showTimes": "Show card times",
+    "hideTimes": "Hide card times",
     "todoCount": "{count} to-do",
     "doingCount": "{count} in progress",
     "clearSearch": "Clear search",

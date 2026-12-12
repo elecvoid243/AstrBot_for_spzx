@@ -339,6 +339,64 @@ describe("ChatMessageList thinking reveal", () => {
   });
 });
 
+describe("ChatMessageList reveal by record id", () => {
+  /** Whether the capsule of one specific row is expanded. */
+  function capsuleExpandedFor(wrapper: ReturnType<typeof mountList>, id: string | number) {
+    const pill = wrapper.get(`[data-message-id="${id}"]`).find(".agent-work-pill");
+    return pill.exists() && pill.attributes("aria-expanded") === "true";
+  }
+
+  it("opens the capsule of the record the id names, not the indexed row", () => {
+    const wrapper = mountList({
+      messages: [userRecord(1), workedBotRecord(2), workedBotRecord(3)],
+      revealWorkIndex: 1,
+      revealWorkMessageId: 3,
+    });
+    expect(capsuleExpandedFor(wrapper, 2)).toBe(false);
+    expect(capsuleExpandedFor(wrapper, 3)).toBe(true);
+  });
+
+  it("does not settle on the indexed row while the matched record is missing", async () => {
+    // A jump that arrives before its session is loaded must not latch onto
+    // a row of the session still on screen: the index points at record 2,
+    // the id names a record that is not in the window yet.
+    const wrapper = mountList({
+      messages: [userRecord(1), workedBotRecord(2)],
+      revealWorkIndex: 1,
+      revealWorkMessageId: 99,
+    });
+    expect(capsuleExpandedFor(wrapper, 2)).toBe(false);
+
+    // The record arrives with the paged-in history and is revealed then.
+    await wrapper.setProps({
+      messages: [userRecord(1), workedBotRecord(2), workedBotRecord(99)],
+    });
+    expect(capsuleExpandedFor(wrapper, 99)).toBe(true);
+    expect(capsuleExpandedFor(wrapper, 2)).toBe(false);
+  });
+
+  it("expands the branch divider for a hit in inherited history", () => {
+    const divider = {
+      id: "divider",
+      content: {
+        type: "branch_info",
+        source_session_id: "source",
+        inherited_count: 1,
+      },
+    };
+    const wrapper = mountList({
+      messages: [workedBotRecord(1), divider, userRecord(2)],
+      revealWorkIndex: 0,
+      revealWorkMessageId: 1,
+    });
+    // The inherited row hides behind the collapsed divider, so the jump
+    // would have nothing to land on. The reveal opens the divider with it.
+    const row = wrapper.get('[data-message-id="1"]').element as HTMLElement;
+    expect(row.style.display).not.toBe("none");
+    expect(capsuleExpandedFor(wrapper, 1)).toBe(true);
+  });
+});
+
 describe("ChatMessageList sent media", () => {
   it("renders audio and video controls beside downloadable sent attachments", async () => {
     const wrapper = mountList({

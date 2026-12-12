@@ -7,6 +7,10 @@ from datetime import datetime
 from io import BytesIO
 
 from astrbot.core import logger
+from astrbot.core.agent.context.repetition import (
+    RepetitionSanitizeConfig,
+    sanitize_history_think_parts,
+)
 from astrbot.core.agent.message import strip_tool_discovery_metadata
 from astrbot.core.core_lifecycle import AstrBotCoreLifecycle
 from astrbot.core.db import BaseDatabase
@@ -16,6 +20,17 @@ from astrbot.core.utils.webchat_access import webchat_resource_owner
 
 class ConversationServiceError(Exception):
     pass
+
+
+# The ChatUI read path folds repeated reasoning before the history leaves the
+# server, so the search has to fold it the same way to match what the reader
+# actually sees.
+_THINK_SANITIZE_CONFIG = RepetitionSanitizeConfig()
+
+# How many of a session's newest history rows the search scans. A session with
+# more rows than this is only partially covered, which is why the match index
+# is rebased onto the session's whole history.
+SEARCH_HISTORY_WINDOW = 1000
 
 
 @dataclass
@@ -140,11 +155,21 @@ class ConversationService:
         sidebar shows (``get_platform_sessions_by_creator_paginated`` for the
         authenticated user) and reads each session's history with the exact
         call ``get_session`` uses (``platform_history_mgr.get(..., page=1,
-        page_size=1000)``). The enumerate index over that list is the
-        ``message_index``, which matches the frontend ``data-message-index``
-        because the read path is order-preserving and 1:1 (the sanitizer keeps
-        order/length and the frontend maps history to records without
-        filtering).
+        page_size=SEARCH_HISTORY_WINDOW)``). That read returns the session's
+        NEWEST rows, so the enumerate index over it is rebased onto the
+        session's whole history (``total_rows - len(history_ls)``) before it
+        becomes the ``message_index``. The rebased index is what matches the
+        frontend ``data-message-index``; the read path is order-preserving and
+        1:1 (the sanitizer keeps order/length and the frontend maps history to
+        records without filtering).
+
+        Each match also carries ``message_id``, the history row id. The
+        frontend uses it to address the exact record when it reveals the
+        match, so the landing does not depend on the index staying aligned.
+
+        The searched text is the text the ChatUI renders: repeated reasoning
+        is folded the same way the read path folds it, so a hit never points
+        at a folded-away block the reader cannot see.
 
         Args:
             q: Search keyword (required, min 1 char).
@@ -219,7 +244,7 @@ class ConversationService:
                     platform_id=platform_id,
                     user_id=session_id,
                     page=1,
-                    page_size=1000,
+                    page_size=SEARCH_HISTORY_WINDOW,
                 )
             except Exception as exc:
                 # One corrupt session must not break the whole search.
@@ -227,6 +252,25 @@ class ConversationService:
                 continue
 
             conv_matches: list[dict] = []
+            # The read above returns the newest `SEARCH_HISTORY_WINDOW` rows, so
+            # its first row is not the session's first message. A full window
+            # means older rows exist that the read did not return; the count
+            # gives the base offset that turns the enumerate index into the
+            # absolute index the frontend's `data-message-index` uses (it
+            # counts from the very first message of the session).
+            base_index = 0
+            if len(history_ls) >= SEARCH_HISTORY_WINDOW:
+                try:
+                    total_rows = await self.platform_history_mgr.count(
+                        platform_id=platform_id,
+                        user_id=session_id,
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        f"消息搜索统计历史行数失败 session={session_id}: {exc!s}"
+                    )
+                    continue
+                base_index = max(0, total_rows - len(history_ls))
             for idx, record in enumerate(history_ls):
                 content = self._record_content(record)
                 if not isinstance(content, dict):
@@ -243,6 +287,20 @@ class ConversationService:
                 full_text = self._extract_search_text(content)
                 if not full_text:
                     continue
+                if lower_q not in full_text.lower():
+                    continue
+
+                if ctype == "bot":
+                    # The ChatUI renders the sanitized thinking, not the stored
+                    # text. A hit inside a folded repetition would land on text
+                    # the reader cannot see, so the record is folded the same
+                    # way the read path folds it before matching.
+                    sanitize_history_think_parts(
+                        [{"content": content}], _THINK_SANITIZE_CONFIG
+                    )
+                    full_text = self._extract_search_text(content)
+                    if lower_q not in full_text.lower():
+                        continue
 
                 lower_text = full_text.lower()
                 pos = lower_text.find(lower_q)
@@ -271,7 +329,13 @@ class ConversationService:
                 match_offset = snippet.lower().find(lower_q)
                 conv_matches.append(
                     {
-                        "message_index": idx,
+                        # Absolute index inside the session's whole history: the
+                        # frontend's `data-message-index` counts from its first
+                        # message, not from the newest window read here.
+                        "message_index": base_index + idx,
+                        # The history row id, so the jump can address the exact
+                        # record even when the absolute index drifts.
+                        "message_id": getattr(record, "id", None),
                         "role": role,
                         "snippet": snippet,
                         "match_offset": max(0, match_offset),

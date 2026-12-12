@@ -83,7 +83,7 @@ import {
   accountSessionRevision,
   assertCurrentAccount,
 } from "@/utils/accountSession";
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { Search, X, ChevronDown } from "@lucide/vue";
 import {
   messageApi,
@@ -96,6 +96,7 @@ const props = defineProps<{ modelValue: boolean }>();
 const emit = defineEmits<{ (e: "update:modelValue", v: boolean): void }>();
 
 const { tm } = useModuleI18n("features/chat");
+const route = useRoute();
 const router = useRouter();
 
 const inputRef = ref<HTMLInputElement | null>(null);
@@ -201,18 +202,34 @@ async function goPage(p: number) {
   }
 }
 
-function goTo(conv: SearchConversation, m: SearchMatch) {
+async function goTo(conv: SearchConversation, m: SearchMatch) {
   closeDialog();
   // The keyword rides along: a hit inside a collapsed agent-work capsule (or
   // inside its thinking text) only becomes readable if the list knows what
-  // was searched for.
-  router.push({
+  // was searched for. The record id rides along too: it pins the landing to
+  // the exact row even if the absolute index drifts.
+  const keyword = query.value.trim();
+  const jump = {
+    scrollToIndex: String(m.message_index),
+    scrollToKeyword: keyword,
+    ...(m.message_id != null ? { scrollToMessageId: String(m.message_id) } : {}),
+  };
+  // A jump that could not land keeps its params in the route. Pushing the
+  // identical query again would be a duplicate navigation the router drops,
+  // so the stale params are cleared first and the jump is armed anew.
+  if (route.query.scrollToIndex === jump.scrollToIndex) {
+    const {
+      scrollToIndex: _index,
+      scrollToKeyword: _keyword,
+      scrollToMessageId: _id,
+      ...rest
+    } = route.query;
+    await router.replace({ query: rest });
+  }
+  await router.push({
     name: "ChatDetail",
     params: { conversationId: conv.session_id },
-    query: {
-      scrollToIndex: String(m.message_index),
-      scrollToKeyword: query.value.trim(),
-    },
+    query: jump,
   });
 }
 

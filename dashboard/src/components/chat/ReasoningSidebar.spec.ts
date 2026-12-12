@@ -192,6 +192,23 @@ describe("reasoning sidebar scrolling", () => {
     },
   );
 
+  it("lands on the keyword again when the target changes under it", async () => {
+    // The search reports one hit per message, so several hits share a
+    // keyword. The sidebar must land on the new hit, not stay where the
+    // previous one left it.
+    const { wrapper } = await mountSidebar({
+      focusQuery: "keyword",
+      focusKey: "1:0",
+    });
+    await nextTick();
+    expect(timeline.text).toHaveBeenCalledWith("keyword");
+
+    await wrapper.setProps({ focusKey: "2:0" });
+    await nextTick();
+    await nextTick();
+    expect(timeline.text).toHaveBeenCalledTimes(2);
+  });
+
   it("cancels scheduled scrolling on close and unmount", async () => {
     const { wrapper, geometry } = await mountSidebar();
     expect(frames.size).toBe(1);

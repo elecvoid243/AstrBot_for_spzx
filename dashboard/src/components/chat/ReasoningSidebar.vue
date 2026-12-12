@@ -71,6 +71,13 @@ const props = defineProps<{
    * the main message list never renders inline.
    */
   focusQuery?: string | null;
+  /**
+   * Identity of the content the sidebar shows. The search reports one hit per
+   * message, so several hits share a keyword; the key changes with the
+   * target, and the sidebar lands on the keyword again instead of staying
+   * where the previous hit left it.
+   */
+  focusKey?: string | null;
 }>();
 
 const sidebarBody = ref<HTMLElement | null>(null);
@@ -214,7 +221,7 @@ watch(
 // Message-search reveal: land on the thought that holds the keyword (the
 // timeline scrolls itself, so no file target is involved).
 watch(
-  [() => props.modelValue, () => props.focusQuery],
+  [() => props.modelValue, () => props.focusQuery, () => props.focusKey],
   async ([open, query]) => {
     if (!open || !query) return;
     shouldStickToBottom.value = false;

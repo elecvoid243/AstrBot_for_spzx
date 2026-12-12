@@ -1206,6 +1206,7 @@
               :history-error="historyPaging?.error || null"
               :history-offset="historyOffset"
               :reveal-work-index="revealWorkIndex"
+              :reveal-work-message-id="revealWorkMessageId"
               :reveal-work-query="revealWorkQuery"
               :current-umo="currentUmo ?? undefined"
               :session-id="currSessionId ?? undefined"
@@ -1475,6 +1476,7 @@
       :is-dark="isDark"
       :focus-call-id="activeReasoningTarget?.callId ?? null"
       :focus-query="activeReasoningTarget?.query ?? null"
+      :focus-key="activeReasoningFocusKey"
     />
     <ChatDevModeInspector
       :model-value="chatHeader.devModeOpen"
@@ -2296,6 +2298,10 @@ const branchHistoryCollapsed = ref(true);
 // is rendered; clearing it after a successful landing lets a repeated search
 // to the same index reveal again.
 const revealWorkIndex = ref<number | null>(null);
+// History row id of that same jump. The list resolves the reveal by id, so a
+// jump that arrives while another session is still on screen cannot open the
+// wrong capsule and latch the reveal onto the wrong record.
+const revealWorkMessageId = ref<number | null>(null);
 // Keyword of that same jump. The list forwards it to the reasoning sidebar
 // when the hit sits in the thinking text, so the sidebar opens on the matched
 // thought instead of its top.
@@ -2791,6 +2797,15 @@ const activeReasoningParts = computed<MessagePart[]>(() => {
   );
   const block = blocks[activeReasoningTarget.value.blockIndex];
   return block?.kind === "thinking" ? block.parts : [];
+});
+
+// Identity of the reasoning target the sidebar shows. The search reports
+// one hit per message, so several hits share a keyword; the key changes with
+// the target and the sidebar lands on the keyword again for the next hit.
+const activeReasoningFocusKey = computed(() => {
+  const target = activeReasoningTarget.value;
+  if (!target) return null;
+  return `${target.message.id ?? ""}:${target.blockIndex}`;
 });
 
 const activeReasoningIsStreaming = computed(() => {
@@ -3312,12 +3327,24 @@ async function scrollToMessageFromQuery() {
   if (!idxStr) return;
   const target = parseInt(idxStr, 10);
   if (isNaN(target) || target < 0) return;
+  // The jump belongs to the session the route names. While a different
+  // session is still on screen the reveal would be handed to that list — the
+  // wrong capsule would open and the wrong row would be searched for the
+  // keyword — so the params stay in the route and the session watcher runs
+  // the jump once the target session is loaded.
+  const routeSessionId = getRouteSessionId();
+  if (routeSessionId && routeSessionId !== currSessionId.value) return;
+  // The record id pins the reveal to the matched row: the absolute index is
+  // only a fallback for a result that predates the id.
+  const idRaw = route.query.scrollToMessageId as string | undefined;
+  const messageId = idRaw ? Number(idRaw) : null;
   // Ask the list to open the target message's agent-work capsule before the
   // landing is measured: a match inside the collapsed work trail is invisible
   // otherwise. The list adopts the index whenever the row appears, so this
   // also covers a target that still has to be paged in. The keyword goes with
   // it — the capsule is not enough when the hit is in the thinking text.
   revealWorkIndex.value = target;
+  revealWorkMessageId.value = Number.isFinite(messageId) ? messageId : null;
   revealWorkQuery.value = (route.query.scrollToKeyword as string) || "";
   await nextTick();
   await new Promise((r) => setTimeout(r, 300));
@@ -3325,14 +3352,16 @@ async function scrollToMessageFromQuery() {
   // jumpToIndex pages older history until the target is rendered. If the
   // target cannot be reached (no more history), leave the query so the next
   // session open retries.
-  if (await jumpToIndex(target)) {
+  if (await jumpToIndex(target, true, revealWorkMessageId.value)) {
     // Consumed: the capsule is expanded by now and stays that way, while the
     // cleared index keeps a later jump to the same row able to reveal again.
     revealWorkIndex.value = null;
+    revealWorkMessageId.value = null;
     revealWorkQuery.value = "";
     const {
       scrollToIndex: _index,
       scrollToKeyword: _keyword,
+      scrollToMessageId: _id,
       ...rest
     } = route.query;
     router.replace({ query: rest });
@@ -5927,11 +5956,22 @@ async function jumpToViewport(
  *
  * @param targetIndex: Absolute history index to land on.
  * @param animate: Glide across the travel instead of landing on it.
+ * @param messageId: History row id of the same message. When given, the row is
+ *   addressed by that id first, so the landing cannot drift onto a
+ *   neighbouring row when the absolute index no longer matches.
  * @returns True when the target row was found and the landing was started.
  */
-function jumpToIndex(targetIndex: number, animate = true): Promise<boolean> {
+function jumpToIndex(
+  targetIndex: number,
+  animate = true,
+  messageId: number | null = null,
+): Promise<boolean> {
   return jumpToViewport(
-    { index: targetIndex, id: null, offset: null },
+    {
+      index: targetIndex,
+      id: messageId != null ? String(messageId) : null,
+      offset: null,
+    },
     animate,
   );
 }

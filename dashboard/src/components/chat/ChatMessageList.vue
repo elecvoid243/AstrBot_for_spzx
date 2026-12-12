@@ -884,6 +884,13 @@ const props = withDefaults(
      * the message flow, so the text is otherwise unreadable.
      */
     revealWorkQuery?: string;
+    /**
+     * History row id of the revealed message. The id identifies the matched
+     * record exactly, so a reveal that arrives while another session is still
+     * on screen cannot latch onto a row of that session. Null falls back to
+     * the absolute index.
+     */
+    revealWorkMessageId?: number | null;
   }>(),
   {
     isDark: false,
@@ -904,6 +911,7 @@ const props = withDefaults(
     historyError: null,
     historyOffset: 0,
     revealWorkIndex: null,
+    revealWorkMessageId: null,
     revealWorkQuery: "",
   },
 );
@@ -1878,30 +1886,47 @@ function injectionTooltip(message: ChatRecord) {
 
 // A search hit can sit inside the work trail the capsule hides, so a jump
 // from the message-search dialog hands over the target's absolute history
-// index. The row may still be missing when the request arrives (the jump
-// pages older history first), so the reveal waits for it and is then adopted
-// into expandedAgentWork — from that point the capsule is an ordinary
-// expansion the user can collapse again. The parent clears the index once the
-// landing is done, which re-arms the next jump, even to the same index.
-const adoptedRevealIndex = ref<number | null>(null);
+// index and the id of the matched record. The row may still be missing when
+// the request arrives (the jump pages older history first), so the reveal
+// waits for it and is then adopted into expandedAgentWork — from that point
+// the capsule is an ordinary expansion the user can collapse again. The
+// parent clears the index once the landing is done, which re-arms the next
+// jump, even to the same index.
+const adoptedRevealKey = ref<string | null>(null);
 
 watch(
   [
     () => props.revealWorkIndex,
+    () => props.revealWorkMessageId,
     () => props.messages,
     () => props.historyOffset,
   ],
   () => {
     const target = props.revealWorkIndex;
     if (target == null) {
-      adoptedRevealIndex.value = null;
+      adoptedRevealKey.value = null;
       return;
     }
-    if (adoptedRevealIndex.value === target) return;
-    const localIndex = target - props.historyOffset;
+    // The record id names the matched row exactly; the absolute index is only
+    // the fallback for a jump that carries no id. Keying the adoption on the
+    // id keeps a jump to the same index in another session from being taken
+    // for the one already applied here.
+    const wantedId = props.revealWorkMessageId;
+    const revealKey = wantedId != null ? `id:${wantedId}` : `idx:${target}`;
+    if (adoptedRevealKey.value === revealKey) return;
+    const localIndex =
+      wantedId != null
+        ? props.messages.findIndex(
+            (candidate) => String(candidate.id) === String(wantedId),
+          )
+        : target - props.historyOffset;
+    if (localIndex < 0) return;
     const message = props.messages[localIndex];
     if (!message) return;
-    adoptedRevealIndex.value = target;
+    adoptedRevealKey.value = revealKey;
+    // History inherited from a branched session hides behind the collapsed
+    // branch divider, so the matched row would not even be on screen.
+    if (isCollapsedInherited(localIndex)) toggleBranchCollapsed();
     const ownerIndex =
       agentWorkLayout.value.ownerByRow.get(localIndex) ?? localIndex;
     const key = agentWorkKey(props.messages[ownerIndex], ownerIndex);

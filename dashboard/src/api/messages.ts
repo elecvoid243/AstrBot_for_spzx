@@ -5,7 +5,10 @@ import {
 } from "@/utils/accountSession";
 
 export interface SearchMatch {
+  /** Absolute index of the matched record inside the session's whole history. */
   message_index: number;
+  /** History row id of the matched record; stable across index shifts. */
+  message_id: number | null;
   role: string;
   snippet: string;
   match_offset: number;

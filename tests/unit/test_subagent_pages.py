@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from astrbot.core.agent.response import AgentResponse
 from astrbot.core.astr_agent_tool_exec import FunctionToolExecutor
@@ -39,9 +40,123 @@ async def progress(tmp_path, monkeypatch):
     agent_session.subagent_status["worker"] = "RUNNING"
     monkeypatch.setattr(SubAgentManager, "_sessions", {UMO: agent_session})
     yield registry, config
-    if registry.tasks:
-        await asyncio.gather(*list(registry.tasks), return_exceptions=True)
+    await registry.flush()
     await database.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_progress_coalesces_deltas_and_commits_image_and_terminal_events(
+    progress, monkeypatch
+):
+    registry, config = progress
+    stored = SubagentProgress(registry.database())
+    merge = AsyncSession.merge
+    revisions = []
+
+    async def track_merge(session, snapshot):
+        revisions.append(snapshot.revision)
+        return await merge(session, snapshot)
+
+    monkeypatch.setattr(AsyncSession, "merge", track_merge)
+    data = {"subagent_run_id": "run", "agent_name": "worker"}
+    await registry.record(UMO, config.instance_id, True, {**data, "kind": "started"})
+    delta = {**data, "kind": "reasoning_delta", "payload": {"text": "x"}}
+    for _ in range(10):
+        await registry.record(UMO, config.instance_id, True, delta)
+    assert (await stored.get_run("parent", "run"))["revision"] == 1
+    assert (await registry.get_run("parent", "run"))["reasoning"] == "x" * 10
+    assert len(registry.pending) == 1
+    await registry.record(
+        UMO,
+        config.instance_id,
+        True,
+        {
+            **data,
+            "kind": "tool_call_result",
+            "payload": {"id": "tool", "image_attachment_ids": ["image"]},
+        },
+    )
+    assert (await stored.get_run("parent", "run"))["revision"] == 12
+    assert not registry.pending
+    await registry.record(UMO, config.instance_id, True, delta)
+    await registry.record(UMO, config.instance_id, True, {**data, "kind": "timeout"})
+    await asyncio.wait_for(registry.flush(), timeout=2)
+    assert revisions == [1, 12, 14]
+    assert (await stored.get_run("parent", "run"))["status"] == "timeout"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flush_during_write", [True, False])
+async def test_progress_flush_keeps_deltas_arriving_during_a_write(
+    progress, monkeypatch, flush_during_write
+):
+    registry, config = progress
+    stored = SubagentProgress(registry.database())
+    data = {"subagent_run_id": "run", "agent_name": "worker"}
+    await registry.record(UMO, config.instance_id, True, {**data, "kind": "started"})
+    writing, release = asyncio.Event(), asyncio.Event()
+    merge = AsyncSession.merge
+
+    async def blocked_merge(session, snapshot):
+        writing.set()
+        await release.wait()
+        return await merge(session, snapshot)
+
+    monkeypatch.setattr(AsyncSession, "merge", blocked_merge)
+    monkeypatch.setattr(registry, "SNAPSHOT_INTERVAL", 0 if flush_during_write else 60)
+    delta = {**data, "kind": "reasoning_delta", "payload": {"text": "x"}}
+    await registry.record(UMO, config.instance_id, True, delta)
+    draining = None if flush_during_write else asyncio.create_task(registry.flush())
+    try:
+        await asyncio.wait_for(writing.wait(), timeout=2)
+        monkeypatch.setattr(registry, "SNAPSHOT_INTERVAL", 60)
+        await registry.record(UMO, config.instance_id, True, delta)
+        if draining is None:
+            draining = asyncio.create_task(registry.flush())
+        await asyncio.sleep(0)
+        assert not draining.done()
+    finally:
+        release.set()
+    await asyncio.wait_for(draining, timeout=2)
+    if not flush_during_write:
+        # An export must not wait for a new timer started after its own snapshot.
+        assert (await stored.get_run("parent", "run"))["reasoning"] == "x"
+        await asyncio.wait_for(registry.flush(), timeout=2)
+    assert (await stored.get_run("parent", "run"))["reasoning"] == "xx"
+    assert not registry.pending
+
+
+@pytest.mark.asyncio
+async def test_progress_flush_continues_after_one_failed_write(progress, monkeypatch):
+    registry, config = progress
+    stored = SubagentProgress(registry.database())
+    for run_id in ("retry", "saved"):
+        data = {"subagent_run_id": run_id, "agent_name": "worker"}
+        await registry.record(
+            UMO, config.instance_id, True, {**data, "kind": "started"}
+        )
+        await registry.record(
+            UMO,
+            config.instance_id,
+            True,
+            {**data, "kind": "text_delta", "payload": {"text": "progress"}},
+        )
+
+    merge = AsyncSession.merge
+
+    async def fail_one(session, snapshot):
+        if snapshot.run_id == "retry":
+            raise RuntimeError("Storage temporarily unavailable")
+        return await merge(session, snapshot)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AsyncSession, "merge", fail_one)
+        with pytest.raises(RuntimeError, match="Failed to flush 1 subagent snapshot"):
+            await asyncio.wait_for(registry.flush(), timeout=2)
+    assert (await stored.get_run("parent", "retry"))["revision"] == 1
+    assert (await stored.get_run("parent", "saved"))["revision"] == 2
+    await registry.flush()
+    assert (await stored.get_run("parent", "retry"))["revision"] == 2
 
 
 @pytest.mark.asyncio
@@ -373,7 +488,14 @@ async def test_session_deletion_does_not_resurrect_a_late_background_trace(progr
         "payload": {},
     }
     await registry.record(UMO, config.instance_id, True, data)
+    await registry.record(
+        UMO,
+        config.instance_id,
+        True,
+        {**data, "kind": "text_delta", "payload": {"text": "pending"}},
+    )
     await registry.delete_session("parent")
+    await asyncio.wait_for(registry.flush(), timeout=2)
     await registry.record(
         UMO,
         config.instance_id,

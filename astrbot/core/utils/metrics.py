@@ -4,7 +4,9 @@ import platform
 import socket
 import sys
 import uuid
+from collections import Counter
 from contextlib import suppress
+from datetime import datetime
 from typing import Any
 
 import aiohttp
@@ -47,6 +49,10 @@ class Metric:
     _iid_cache = None
     _has_uploaded_once = False
     _upload_interval_seconds = 10 * 60
+    _platform_interval_seconds = 30
+    _pending_platform_stats: Counter[tuple[datetime, str, str]] = Counter()
+    _platform_writer: asyncio.Task | None = None
+    _platform_lock = asyncio.Lock()
     _max_pending_metric_groups = 64
     # 计数器字段：不参与分组键。token 三项必须在这里，否则每个 token 数值
     # 都会生成一个新的指标分组，一次 flush 就能产生成百上千行。
@@ -144,15 +150,42 @@ class Metric:
             Metric._flush_task = asyncio.create_task(Metric._flush_periodically())
 
     @staticmethod
-    async def _save_platform_stats(kwargs: dict[str, Any]) -> None:
-        try:
-            if "adapter_name" in kwargs:
-                await db_helper.insert_platform_stats(
-                    platform_id=kwargs["adapter_name"],
-                    platform_type=kwargs.get("adapter_type", "unknown"),
+    async def _save_platform_stats() -> None:
+        """Persist local counters until the queue drains, independently of uploads."""
+        while Metric._pending_platform_stats:
+            await asyncio.sleep(Metric._platform_interval_seconds)
+            try:
+                await Metric.flush_platform_stats()
+            except Exception:
+                logger.exception(
+                    "Failed to save platform stats, retrying next interval"
                 )
-        except Exception as e:
-            logger.error(f"保存指标到数据库失败: {e}")
+
+    @staticmethod
+    async def flush_platform_stats() -> None:
+        """Persist one snapshot without waiting for later arrivals or network uploads.
+
+        Raises:
+            Exception: The database rejected the batch. Counts stay queued.
+        """
+        # Adapters schedule Metric.upload with create_task just before returning.
+        await asyncio.sleep(0)
+        async with Metric._platform_lock:
+            if not Metric._pending_platform_stats:
+                return
+            batch = Metric._pending_platform_stats.copy()
+            await db_helper.insert_platform_stats_batch(batch)
+            # New events may have arrived during the transaction.
+            Metric._pending_platform_stats -= batch
+            writer = Metric._platform_writer
+            if (
+                not Metric._pending_platform_stats
+                and writer is not None
+                and writer is not asyncio.current_task()
+            ):
+                # Only a sleeping or waiting writer can be cancelled under this lock.
+                writer.cancel()
+                Metric._platform_writer = None
 
     @staticmethod
     async def _add_pending_metrics(kwargs: dict[str, Any]) -> None:
@@ -259,5 +292,12 @@ class Metric:
         if Metric._is_disabled():
             return
 
-        await Metric._save_platform_stats(kwargs)
+        if "adapter_name" in kwargs:
+            hour = datetime.now().replace(minute=0, second=0, microsecond=0)
+            key = (hour, kwargs["adapter_name"], kwargs.get("adapter_type", "unknown"))
+            Metric._pending_platform_stats[key] += 1
+            if Metric._platform_writer is None or Metric._platform_writer.done():
+                Metric._platform_writer = asyncio.create_task(
+                    Metric._save_platform_stats()
+                )
         await Metric._add_pending_metrics(dict(kwargs))

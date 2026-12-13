@@ -823,31 +823,48 @@ class SQLiteDatabase(BaseDatabase):
         count=1,
         timestamp=None,
     ) -> None:
-        """Insert a new platform statistic record."""
-        async with self.get_db() as session:
-            session: AsyncSession
-            async with session.begin():
-                if timestamp is None:
-                    timestamp = datetime.now().replace(
-                        minute=0,
-                        second=0,
-                        microsecond=0,
-                    )
-                current_hour = timestamp
-                await session.execute(
-                    text("""
-                    INSERT INTO platform_stats (timestamp, platform_id, platform_type, count)
-                    VALUES (:timestamp, :platform_id, :platform_type, :count)
-                    ON CONFLICT(timestamp, platform_id, platform_type) DO UPDATE SET
-                        count = platform_stats.count + EXCLUDED.count
-                    """),
+        """Increment one platform statistic.
+
+        Args:
+            platform_id: Platform identifier.
+            platform_type: Adapter type.
+            count: Number of events to add.
+            timestamp: Stored timestamp, defaulting to the current local hour.
+        """
+        if timestamp is None:
+            timestamp = datetime.now().replace(minute=0, second=0, microsecond=0)
+        await self.insert_platform_stats_batch(
+            {(timestamp, platform_id, platform_type): count}
+        )
+
+    async def insert_platform_stats_batch(
+        self, counts: dict[tuple[datetime, str, str], int]
+    ) -> None:
+        """Increment all supplied platform counters in a single transaction.
+
+        Args:
+            counts: Increments keyed by timestamp, platform ID and adapter type.
+        """
+        if not counts:
+            return
+        async with self.get_db() as session, session.begin():
+            await session.execute(
+                text("""
+                INSERT INTO platform_stats (timestamp, platform_id, platform_type, count)
+                VALUES (:timestamp, :platform_id, :platform_type, :count)
+                ON CONFLICT(timestamp, platform_id, platform_type) DO UPDATE SET
+                    count = platform_stats.count + EXCLUDED.count
+                """),
+                [
                     {
-                        "timestamp": current_hour,
+                        "timestamp": timestamp,
                         "platform_id": platform_id,
                         "platform_type": platform_type,
                         "count": count,
-                    },
-                )
+                    }
+                    for (timestamp, platform_id, platform_type), count in counts.items()
+                ],
+            )
 
     async def count_platform_stats(self) -> int:
         """Count the number of platform statistics records."""

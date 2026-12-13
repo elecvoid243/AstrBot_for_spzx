@@ -20,6 +20,8 @@ from astrbot.core.platform.sources.webchat.message_parts_helper import (
 class SubagentProgress:
     """Own active traces, durable snapshots and bounded page subscriptions."""
 
+    SNAPSHOT_INTERVAL = 5.0
+
     def __init__(self, db=None):
         """Initialize storage and subscriptions.
 
@@ -31,6 +33,7 @@ class SubagentProgress:
         self.subscribers: dict[str, set[asyncio.Queue]] = defaultdict(set)
         self.tasks: set[asyncio.Task] = set()
         self.pending: dict[str, asyncio.Task] = {}
+        self.dirty: dict[str, WebChatSubagentRun] = {}
         self.write_lock = asyncio.Lock()
         self.legacy_indexed: set[str] = set()
         self.deleted_sessions: set[str] = set()
@@ -96,12 +99,40 @@ class SubagentProgress:
             row: Live invocation whose latest revision must be saved.
         """
         async with self.write_lock:
-            if row.session_id in self.deleted_sessions:
+            if self.dirty.get(row.run_id) is not row:
                 return
+            # Only sleeping or queued writers are cancellable. A new delta
+            # during the transaction must start its own snapshot window.
+            timer = self.pending.pop(row.run_id, None)
+            if timer is not None and timer is not asyncio.current_task():
+                timer.cancel()
             snapshot = WebChatSubagentRun.model_validate(row.model_dump())
             async with self.database().get_db() as session:
                 await session.merge(snapshot)
                 await session.commit()
+            if row.revision == snapshot.revision:
+                self.dirty.pop(row.run_id, None)
+
+    async def flush(self) -> None:
+        """Save pending progress and drain writes present at the start of the flush.
+
+        Raises:
+            RuntimeError: One or more snapshots failed to persist.
+        """
+        tasks = tuple(self.tasks)
+        failures = []
+        for row in tuple(self.dirty.values()):
+            try:
+                await self.persist(row)
+            except Exception as exc:
+                failures.append(exc)
+                logger.exception("Failed to flush subagent progress")
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        if failures:
+            raise RuntimeError(
+                f"Failed to flush {len(failures)} subagent snapshot(s)"
+            ) from failures[0]
 
     async def record(
         self, umo: str, instance_id: str, background: bool, data: dict
@@ -168,6 +199,7 @@ class SubagentProgress:
         row.revision += 1
         row.status = row.data.get("status", "running")
         row.data.update(self.metadata(row))
+        self.dirty[run_id] = row
         terminal = kind in {"completed", "failed", "timeout"}
         # The preview can be requested as soon as the event is published.
         has_image_preview = kind == "tool_call_result" and data.get("payload", {}).get(
@@ -177,17 +209,14 @@ class SubagentProgress:
             await self.persist(row)
         elif run_id not in self.pending:
 
-            async def flush():
+            async def delayed_snapshot():
                 try:
-                    await asyncio.sleep(0.5)
-                    if run_id in self.active:
-                        await self.persist(row)
+                    await asyncio.sleep(self.SNAPSHOT_INTERVAL)
+                    await self.persist(row)
                 except Exception:
                     logger.exception("Failed to persist subagent progress")
-                finally:
-                    self.pending.pop(run_id, None)
 
-            task = asyncio.create_task(flush())
+            task = asyncio.create_task(delayed_snapshot())
             self.pending[run_id] = task
             self.tasks.add(task)
             task.add_done_callback(self.tasks.discard)
@@ -465,6 +494,9 @@ class SubagentProgress:
             for run_id, (row, _) in list(self.active.items()):
                 if row.session_id == session_id:
                     self.active.pop(run_id, None)
+                    self.dirty.pop(run_id, None)
+                    if timer := self.pending.pop(run_id, None):
+                        timer.cancel()
             async with (db or self.database()).get_db() as session:
                 scope = WebChatSubagentRun.session_id == session_id
                 traces = await session.execute(

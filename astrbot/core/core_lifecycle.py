@@ -35,12 +35,14 @@ from astrbot.core.star.context import Context
 from astrbot.core.star.star_handler import EventType, star_handlers_registry, star_map
 from astrbot.core.star.star_manager import PluginManager
 from astrbot.core.subagent_orchestrator import SubAgentOrchestrator
+from astrbot.core.subagent_progress import subagent_progress
 from astrbot.core.umop_config_router import UmopConfigRouter
 from astrbot.core.updater import AstrBotUpdater
 from astrbot.core.utils.event_loop_diagnostics import (
     create_event_loop_diagnostic_tasks,
 )
 from astrbot.core.utils.llm_metadata import update_llm_metadata  # noqa: F401
+from astrbot.core.utils.metrics import Metric
 from astrbot.core.utils.migra_helper import migra
 from astrbot.core.utils.temp_dir_cleaner import TempDirCleaner
 
@@ -476,6 +478,12 @@ class AstrBotCoreLifecycle:
             except Exception as e:
                 logger.error(f"任务 {task.get_name()} 发生错误: {e}")
 
+        for flush in (subagent_progress.flush, Metric.flush_platform_stats):
+            try:
+                await flush()
+            except Exception:
+                logger.exception("Failed to flush pending writes on shutdown")
+
         # 释放数据库引擎连接池
         try:
             await self.db.engine.dispose()
@@ -492,6 +500,11 @@ class AstrBotCoreLifecycle:
         await self.kb_manager.terminate()
         if sp.db_helper is self.db:
             await sp.close()
+        for flush in (subagent_progress.flush, Metric.flush_platform_stats):
+            try:
+                await flush()
+            except Exception:
+                logger.exception("Failed to flush pending writes on restart")
         self.dashboard_shutdown_event.set()
         threading.Thread(
             target=restart_process,

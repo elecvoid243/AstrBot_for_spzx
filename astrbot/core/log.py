@@ -193,6 +193,7 @@ class LogManager:
     _configured = False
     _console_sink_id: int | None = None
     _file_sink_id: int | None = None
+    active_log_path: Path | None = None
     _trace_sink_id: int | None = None
     _plugin_logger_names: set[str] = set()
     _plugin_level_overrides: dict[str, str] | None = None
@@ -549,18 +550,21 @@ class LogManager:
 
         cls._remove_sink(cls._file_sink_id)
         cls._file_sink_id = None
+        cls.active_log_path = None
 
         if not enable_file:
             return
 
         try:
+            resolved_path = cls._resolve_log_path(file_path)
             cls._file_sink_id = cls._add_file_sink(
-                file_path=cls._resolve_log_path(file_path),
+                file_path=resolved_path,
                 level=logger.level,
                 max_mb=max_mb,
                 backup_count=3,
                 trace=False,
             )
+            cls.active_log_path = Path(resolved_path)
         except Exception as e:
             logger.error(f"Failed to add file sink: {e}")
 

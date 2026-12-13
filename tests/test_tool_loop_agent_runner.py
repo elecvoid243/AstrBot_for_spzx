@@ -473,7 +473,8 @@ class BlockingSubagentContext(Context):
         # Subclassing Context makes `get_llm_tool_manager` reachable, so the
         # handoff toolset builder needs a minimal provider_manager stub.
         self.provider_manager = SimpleNamespace(
-            llm_tools=SimpleNamespace(func_list=[], get_full_tool_set=lambda: [])
+            llm_tools=SimpleNamespace(func_list=[], get_full_tool_set=lambda: []),
+            inst_map={},
         )
 
     async def get_current_chat_provider_id(self, _umo: str) -> str:
@@ -547,6 +548,110 @@ def runner():
 
 def _make_large_tool_result_text() -> str:
     return "x" * 100000
+
+
+@pytest.mark.asyncio
+async def test_team_progress_batches_deltas_without_delaying_provider_chunks(
+    runner, mock_provider, mock_hooks, mock_tool_executor
+):
+    """Keep the first delta live and save the tail before the delivery ends."""
+    records = []
+    flushed = asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    async def record(identity, kind, data):
+        records.append((identity, kind, data, loop.time()))
+        if len(records) == 2:
+            flushed.set()
+
+    async def stream():
+        yield LLMResponse(role="assistant", is_chunk=True, completion_text="first")
+        for _ in range(4):
+            yield LLMResponse(
+                role="assistant",
+                is_chunk=True,
+                completion_text="x" * 1024,
+                reasoning_content="thought",
+            )
+        await asyncio.wait_for(flushed.wait(), timeout=5)
+        yield LLMResponse(role="assistant", is_chunk=True, completion_text="tail")
+        yield LLMResponse(
+            role="assistant", completion_text="first" + "x" * 4096 + "tail"
+        )
+
+    mock_provider.text_chat_stream = stream
+    await runner.reset(
+        provider=mock_provider,
+        request=ProviderRequest(prompt="test"),
+        run_context=ContextWrapper(context=None),
+        tool_executor=mock_tool_executor,
+        agent_hooks=mock_hooks,
+    )
+    start = loop.time()
+    chunks = []
+    async for response in runner._iter_provider_stream(
+        {},
+        invocation_id="invocation",
+        receipt={"receipt_id": "delivery"},
+        output_token_budget=None,
+        process_sink=record,
+    ):
+        if response.is_chunk:
+            chunks.append(response.completion_text)
+            if len(chunks) == 1:
+                assert records[0][2]["text"] == "first"
+
+    assert chunks == ["first", *(["x" * 1024] * 4), "tail"]
+    assert [kind for _, kind, _, _ in records] == ["model_delta"] * 3 + [
+        "model_delivery"
+    ]
+    assert records[1][3] - start >= 0.9
+    assert records[1][2]["reasoning_content"] == "thought" * 4
+    assert [r[2]["sequence"] for r in records[:-1]] == [0, 1, 2]
+    assert "".join(r[2]["text"] for r in records[:-1]) == records[-1][2]["text"]
+
+
+@pytest.mark.asyncio
+async def test_team_progress_saves_oversized_chunks_and_pending_tail_on_close(
+    runner, mock_provider, mock_hooks, mock_tool_executor
+):
+    """Keep every fragment when a consumer stops before the final response."""
+    limit = runner.TEAM_DELTA_MAX_CHARS
+    chunk = "x" * (limit * 2 + 1)
+
+    async def stream():
+        for text in ("first", chunk, "tail"):
+            yield LLMResponse(role="assistant", is_chunk=True, completion_text=text)
+
+    mock_provider.text_chat_stream = stream
+    await runner.reset(
+        provider=mock_provider,
+        request=ProviderRequest(prompt="test"),
+        run_context=ContextWrapper(context=None),
+        tool_executor=mock_tool_executor,
+        agent_hooks=mock_hooks,
+    )
+    sink = AsyncMock()
+    responses = runner._iter_provider_stream(
+        {},
+        invocation_id="invocation",
+        receipt={"receipt_id": "delivery"},
+        output_token_budget=None,
+        process_sink=sink,
+    )
+    try:
+        for text in ("first", chunk, "tail"):
+            assert (await anext(responses)).completion_text == text
+        assert sink.await_count == 4
+    finally:
+        await responses.aclose()
+    assert [call.args[2]["text"] for call in sink.await_args_list] == [
+        "first",
+        "x" * limit,
+        "x" * limit,
+        "x",
+        "tail",
+    ]
 
 
 @pytest.mark.asyncio

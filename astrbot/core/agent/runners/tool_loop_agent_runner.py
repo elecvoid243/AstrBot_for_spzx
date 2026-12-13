@@ -206,6 +206,8 @@ _CONTEXT_WINDOW_MARKER = "Current window id:"
 
 
 class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
+    TEAM_DELTA_FLUSH_SECONDS = 1.0
+    TEAM_DELTA_MAX_CHARS = 8192
     TOOL_RESULT_MAX_ESTIMATED_TOKENS = 27_500
     TOOL_RESULT_PREVIEW_MAX_ESTIMATED_TOKENS = 7000
     EMPTY_OUTPUT_RETRY_ATTEMPTS = 3
@@ -2730,15 +2732,11 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         async def flush() -> None:
             nonlocal pending_text, pending_reasoning, sequence
             async with flush_lock:
-                while pending_text or pending_reasoning:
-                    text_part, pending_text = (
-                        pending_text[:2048],
-                        pending_text[2048:],
-                    )
-                    reasoning_part, pending_reasoning = (
-                        pending_reasoning[:2048],
-                        pending_reasoning[2048:],
-                    )
+                # Leave chunks arriving during a slow commit for the next batch.
+                text, reasoning = pending_text, pending_reasoning
+                pending_text = pending_reasoning = ""
+                limit = self.TEAM_DELTA_MAX_CHARS
+                for start in range(0, max(len(text), len(reasoning)), limit):
                     await process_sink(
                         f"{delivery_id}:delta:{sequence}",
                         "model_delta",
@@ -2746,8 +2744,8 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                             "invocation_id": invocation_id,
                             "receipt_id": delivery_id,
                             "sequence": sequence,
-                            "text": text_part,
-                            "reasoning_content": reasoning_part,
+                            "text": text[start : start + limit],
+                            "reasoning_content": reasoning[start : start + limit],
                         },
                     )
                     sequence += 1
@@ -2757,7 +2755,9 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         async def flush_periodically() -> None:
             while not timer_stop.is_set():
                 try:
-                    await asyncio.wait_for(timer_stop.wait(), timeout=0.2)
+                    await asyncio.wait_for(
+                        timer_stop.wait(), timeout=self.TEAM_DELTA_FLUSH_SECONDS
+                    )
                 except asyncio.TimeoutError:
                     await flush()
 
@@ -2823,8 +2823,11 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 if resp.is_chunk and timer:
                     pending_text += resp.completion_text or ""
                     pending_reasoning += resp.reasoning_content or ""
+                    # Publish the first fragment immediately for live observers.
                     if (pending_text or pending_reasoning) and (
-                        first or len(pending_text) + len(pending_reasoning) >= 2048
+                        first
+                        or len(pending_text) + len(pending_reasoning)
+                        >= self.TEAM_DELTA_MAX_CHARS
                     ):
                         await flush()
                         first = False

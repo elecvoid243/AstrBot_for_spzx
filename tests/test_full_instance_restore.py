@@ -605,7 +605,7 @@ async def test_partial_restore_receipt_allows_admin_retry_after_interruption(
         await asyncio.wait_for(recovering.restore_task, 10)
         assert recovering.restore_phase == "failed"
         assert recovering.restore_mutated
-        rebuilt = type(recovering)(db, core)
+        rebuilt = type(recovering)(db, core, account_service=recovering.accounts)
         assert rebuilt.restore_phase == "failed" and rebuilt.restore_mutated
         await current.post(
             f"/api/v1/backups/{archive.name}/import",
@@ -652,7 +652,7 @@ async def test_unreadable_restore_receipt_keeps_admin_recovery(
     (Path(backups.backup_dir) / ".restore-state.json").write_text(
         content, encoding="utf-8"
     )
-    rebuilt = type(backups)(db, core)
+    rebuilt = type(backups)(db, core, account_service=backups.accounts)
     assert rebuilt.restore_phase == "failed" and rebuilt.restore_mutated
     assert rebuilt.get_progress(rebuilt.last_restore_task_id)["status"] == "failed"
 
@@ -745,7 +745,10 @@ async def test_full_restore_awaits_actual_scheduler_job_final_write(
 
 @pytest.mark.asyncio
 async def test_full_restore_drains_scheduler_metadata_writes(recovery, monkeypatch):
+    from unittest.mock import AsyncMock
+
     from astrbot.core.cron.manager import CronJobManager
+    from astrbot.dashboard.services import backup_service
 
     client, _, core, db, admin, _, backups = recovery
     cron = CronJobManager(db)
@@ -777,8 +780,14 @@ async def test_full_restore_drains_scheduler_metadata_writes(recovery, monkeypat
         ).export_all(backups.backup_dir)
     )
     original = importer.AstrBotImporter._clear_main_db
+    snapshots = AsyncMock()
+    stats = AsyncMock()
+    monkeypatch.setattr(backup_service.subagent_progress, "flush", snapshots)
+    monkeypatch.setattr(backup_service.Metric, "flush_platform_stats", stats)
 
     async def before_replace(self, *args, **kwargs):
+        snapshots.assert_awaited_once()
+        stats.assert_awaited_once()
         before_clear.append(finished.is_set())
         return await original(self, *args, **kwargs)
 

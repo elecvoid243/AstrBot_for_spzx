@@ -20,10 +20,12 @@ from astrbot.core.backup.exporter import AstrBotExporter
 from astrbot.core.backup.importer import AstrBotImporter
 from astrbot.core.core_lifecycle import AstrBotCoreLifecycle
 from astrbot.core.db import BaseDatabase
+from astrbot.core.subagent_progress import subagent_progress
 from astrbot.core.utils.astrbot_path import (
     get_astrbot_backups_path,
     get_astrbot_data_path,
 )
+from astrbot.core.utils.metrics import Metric
 from astrbot.core.utils.upload import UploadTooLargeError
 from astrbot.dashboard.services.account_service import AccountService
 from astrbot.dashboard.services.chunked_upload_service import (
@@ -301,6 +303,8 @@ class BackupService:
             preferences = getattr(self.core_lifecycle.umop_config_router, "sp", None)
             if preferences is not None:
                 await preferences.flush()
+            await subagent_progress.flush()
+            await Metric.flush_platform_stats()
             kb_manager = getattr(self.core_lifecycle, "kb_manager", None)
             exporter = AstrBotExporter(
                 main_db=self.db,
@@ -647,6 +651,8 @@ class BackupService:
         preferences = getattr(core.umop_config_router, "sp", None)
         if preferences is not None:
             await preferences.close()
+        await subagent_progress.flush()
+        await Metric.flush_platform_stats()
         for conversation in list(webchat_queue_mgr.queues):
             webchat_queue_mgr.remove_queues(conversation)
         for run_id in list(orphan_run_registry._runs):

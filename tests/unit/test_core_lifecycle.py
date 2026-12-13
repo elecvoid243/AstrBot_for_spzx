@@ -233,6 +233,7 @@ class TestAstrBotCoreLifecycleErrorHandling:
         lifecycle.provider_manager = MagicMock()
         lifecycle.provider_manager.llm_tools = MagicMock()
         lifecycle.persona_mgr = MagicMock()
+        lifecycle.astrbot_config_mgr = MagicMock(confs={})
         lifecycle.astrbot_config = mock_astrbot_config
         lifecycle.astrbot_config.get = MagicMock(return_value={})
 
@@ -406,6 +407,7 @@ class TestAstrBotCoreLifecycleInitialize:
 
         mock_persona_mgr = MagicMock()
         mock_persona_mgr.initialize = AsyncMock()
+        mock_persona_mgr.migrate_skill_references = AsyncMock()
 
         mock_provider_manager = MagicMock()
         mock_provider_manager.initialize = AsyncMock()
@@ -436,8 +438,11 @@ class TestAstrBotCoreLifecycleInitialize:
         mock_event_bus = MagicMock()
 
         with (
-            patch("astrbot.core.core_lifecycle.astrbot_config", mock_astrbot_config),
-            patch("astrbot.core.core_lifecycle.html_renderer", mock_html_renderer),
+            patch.multiple(
+                "astrbot.core.core_lifecycle",
+                astrbot_config=mock_astrbot_config,
+                html_renderer=mock_html_renderer,
+            ),
             patch(
                 "astrbot.core.core_lifecycle.UmopConfigRouter",
                 return_value=mock_umop_config_router,
@@ -551,8 +556,11 @@ class TestAstrBotCoreLifecycleInitialize:
 
         # Mock components that need to be created for initialize to continue
         with (
-            patch("astrbot.core.core_lifecycle.astrbot_config", mock_astrbot_config),
-            patch("astrbot.core.core_lifecycle.html_renderer", mock_html_renderer),
+            patch.multiple(
+                "astrbot.core.core_lifecycle",
+                astrbot_config=mock_astrbot_config,
+                html_renderer=mock_html_renderer,
+            ),
             patch(
                 "astrbot.core.core_lifecycle.UmopConfigRouter",
                 return_value=mock_umop_config_router,
@@ -563,7 +571,9 @@ class TestAstrBotCoreLifecycleInitialize:
             ),
             patch(
                 "astrbot.core.core_lifecycle.PersonaManager",
-                return_value=MagicMock(initialize=AsyncMock()),
+                return_value=MagicMock(
+                    initialize=AsyncMock(), migrate_skill_references=AsyncMock()
+                ),
             ),
             patch(
                 "astrbot.core.core_lifecycle.ProviderManager",
@@ -823,7 +833,16 @@ class TestAstrBotCoreLifecycleStopAdditional:
 
         lifecycle.curr_tasks = []
 
-        await lifecycle.stop()
+        mock_db.engine.dispose = AsyncMock()
+        with (
+            patch("astrbot.core.core_lifecycle.subagent_progress.flush") as snapshots,
+            patch("astrbot.core.core_lifecycle.Metric.flush_platform_stats") as stats,
+        ):
+            snapshots.side_effect = RuntimeError("Snapshot unavailable")
+            await lifecycle.stop()
+            snapshots.assert_awaited_once()
+            stats.assert_awaited_once()
+            mock_db.engine.dispose.assert_awaited_once()
 
         # Verify all managers were terminated
         lifecycle.provider_manager.terminate.assert_awaited_once()
@@ -897,8 +916,14 @@ class TestAstrBotCoreLifecycleRestart:
 
         lifecycle.astrbot_updater = MagicMock()
 
-        with patch("astrbot.core.core_lifecycle.threading.Thread") as mock_thread:
+        with (
+            patch("astrbot.core.core_lifecycle.threading.Thread") as mock_thread,
+            patch("astrbot.core.core_lifecycle.subagent_progress.flush") as snapshots,
+            patch("astrbot.core.core_lifecycle.Metric.flush_platform_stats") as stats,
+        ):
             await lifecycle.restart()
+            snapshots.assert_awaited_once()
+            stats.assert_awaited_once()
 
             # Verify managers were terminated
             lifecycle.provider_manager.terminate.assert_awaited_once()

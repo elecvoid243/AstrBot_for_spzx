@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import logging
 import mimetypes
 import os
 import socket
@@ -41,24 +42,23 @@ import webbrowser
 from pathlib import Path
 from urllib.parse import urlparse
 
-# -----------------------------------------------------------------------------
-# pythonw 下 stdout/stderr 为 None，loguru / print 写日志时会抛 OSError。
-# 必须在 import astrbot 之前把它们重定向到一个真实可写的对象 / 文件。
-# -----------------------------------------------------------------------------
-_LOG_DIR = Path(__file__).parent / "data" / "logs"
-_LOG_DIR.mkdir(parents=True, exist_ok=True)
-_BG_LOG_FILE = _LOG_DIR / "astrbot.log"
-
 
 def _ensure_stdio() -> None:
-    """确保 sys.stdout / sys.stderr 可写（pythonw 下二者为 None）。"""
-    if sys.stdout is None or sys.stderr is None:
-        # 以行缓冲方式打开，方便实时查看
-        f = open(_BG_LOG_FILE, "a", encoding="utf-8", buffering=1)
-        if sys.stdout is None:
-            sys.stdout = f
-        if sys.stderr is None:
-            sys.stderr = f
+    """Supply missing pythonw streams before Loguru binds its console sink."""
+    # Only the configured file sink should open the log or manage its rotation.
+    if (
+        sys.stdout is None
+        and sys.stderr is None
+        and sys.excepthook is sys.__excepthook__
+    ):
+        # Report uncaught exceptions, but never feed Loguru's own stderr back to it.
+        sys.excepthook = lambda *exc_info: logging.getLogger("astrbot").critical(
+            "Uncaught exception in the background launcher", exc_info=exc_info
+        )
+    if sys.stdout is None:
+        sys.stdout = Path(os.devnull).open("w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = sys.stdout
 
 
 _ensure_stdio()
@@ -93,6 +93,7 @@ def _apply_startup_env_flags(argv: list[str]) -> None:
 _apply_startup_env_flags(sys.argv[1:])
 
 from astrbot.core import LogBroker, LogManager, db_helper, logger  # noqa: E402
+from astrbot.core.config.astrbot_config import ASTRBOT_CONFIG_PATH  # noqa: E402
 from astrbot.core.config.default import VERSION  # noqa: E402
 from astrbot.core.initial_loader import InitialLoader  # noqa: E402
 from astrbot.core.updater import AstrBotUpdater  # noqa: E402
@@ -122,9 +123,6 @@ logo_tmpl = r"""
 # 托盘图标路径
 TRAY_ICON_PATH = Path(__file__).parent / "docs" / "public" / "logo.png"
 
-# 命令行配置路径（需从中读取 dashboard host/port）
-_CMD_CONFIG_PATH = Path(__file__).parent / "data" / "cmd_config.json"
-
 
 def _get_default_webui_url() -> str:
     """构造 WebUI 访问地址，与服务端绑定逻辑保持一致。
@@ -149,7 +147,7 @@ def _get_default_webui_url() -> str:
     scheme = "http"
 
     try:
-        with open(_CMD_CONFIG_PATH, encoding="utf-8-sig") as f:
+        with Path(ASTRBOT_CONFIG_PATH).open(encoding="utf-8-sig") as f:
             dashboard = json.load(f).get("dashboard") or {}
         if not host:
             host = dashboard.get("host", default_host)
@@ -354,10 +352,14 @@ class AstrBotBackground:
             webbrowser.open(_get_default_webui_url())
 
         def on_open_log(icon, item):  # noqa: ARG001
+            path = LogManager.active_log_path
+            if path is None or not path.is_file():
+                webbrowser.open(f"{_get_default_webui_url()}/#/data/logs")
+                return
             try:
-                os.startfile(str(_BG_LOG_FILE))  # type: ignore[attr-defined]
-            except Exception:  # noqa: BLE001
-                webbrowser.open(_BG_LOG_FILE.as_uri())
+                os.startfile(str(path))  # type: ignore[attr-defined]
+            except (AttributeError, OSError):
+                webbrowser.open(path.as_uri())
 
         def on_quit(icon, item):  # noqa: ARG001
             logger.info("User quit AstrBot from tray")
@@ -369,7 +371,7 @@ class AstrBotBackground:
 
         menu = pystray.Menu(
             pystray.MenuItem("打开 WebUI", on_open_webui, default=True),
-            pystray.MenuItem("打开日志文件", on_open_log),
+            pystray.MenuItem("打开日志", on_open_log),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("退出 AstrBot", on_quit),
         )

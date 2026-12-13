@@ -62,7 +62,8 @@ withDefaults(defineProps<{ state?: GenerationState }>(), { state: "done" });
   stroke-dasharray: 18 100;
 }
 
-.generation-indicator.is-slow .track {
+.generation-indicator.is-slow .track,
+.generation-indicator.is-off .track {
   animation: none;
 }
 

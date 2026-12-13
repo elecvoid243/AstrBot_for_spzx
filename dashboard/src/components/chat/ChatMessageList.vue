@@ -27,9 +27,13 @@
           <span v-else>{{ tm("history.loadOlder") }}</span>
         </button>
       </div>
-      <div
+      <MessageRow
         v-for="(msg, msgIndex) in messages"
         :key="msg.id || `${msgIndex}-${msg.created_at || ''}`"
+        :message="msg"
+        v-slot="{ comments, rowRefs }"
+      >
+      <div
         v-show="
           !isCollapsedInherited(msgIndex) && !foldedRowIndexes.has(msgIndex)
         "
@@ -298,7 +302,7 @@
                   aria-hidden="true"
                 ></div>
                 <template
-                  v-for="(entry, blockIndex) in visibleBlocks(msg, msgIndex)"
+                  v-for="entry in visibleBlocks(msg, msgIndex)"
                   :key="`block-${entry.index}-${entry.block.kind}`"
                 >
                   <ReasoningBlock
@@ -307,12 +311,7 @@
                     :is-dark="isDark"
                     :initial-expanded="false"
                     :is-streaming="isMessageStreaming(msg, msgIndex)"
-                    :has-non-reasoning-content="
-                      hasFollowingContentBlock(
-                        visibleBlocks(msg, msgIndex),
-                        blockIndex,
-                      )
-                    "
+                    :has-non-reasoning-content="entry.hasFollowingContent"
                     :open-in-sidebar="
                       variant === 'main' &&
                       (!remoteHistory || Boolean(remoteScope))
@@ -356,7 +355,7 @@
                         :part="part"
                         :enabled="remoteReady === true"
                         :is-dark="isDark"
-                        :is-ignored="isInteractiveChoiceIgnored(msg)"
+                        :is-ignored="isInteractiveChoiceIgnored(msg, msgIndex)"
                         @preview="openImage($event)"
                       />
                       <button
@@ -381,7 +380,7 @@
                         :text="part.text || ''"
                         :is-dark="isDark"
                         :custom-html-tags="customMarkdownTags"
-                        :refs="resolvedMessageRefs(msg)"
+                        :refs="rowRefs"
                         :remote="remoteHistory"
                       />
 
@@ -394,7 +393,7 @@
                         <ThreadedMarkdownMessagePart
                           :text="part.text || ''"
                           :threads="messageThreads(msg)"
-                          :refs="resolvedMessageRefs(msg)"
+                          :refs="rowRefs"
                           :is-dark="isDark"
                           :custom-html-tags="customMarkdownTags"
                           :is-streaming="isMessageStreaming(msg, msgIndex)"
@@ -405,7 +404,7 @@
                       <MarkdownMessagePart
                         v-else-if="part.type === 'plain'"
                         :content="part.text || ''"
-                        :refs="resolvedMessageRefs(msg)"
+                        :refs="rowRefs"
                         :is-dark="isDark"
                         :custom-html-tags="customMarkdownTags"
                         :is-streaming="isMessageStreaming(msg, msgIndex)"
@@ -505,7 +504,7 @@
                         :part="part as unknown as InteractiveChoicePart"
                         :umo="props.currentUmo"
                         :is-dark="isDark"
-                        :is-ignored="isInteractiveChoiceIgnored(msg)"
+                        :is-ignored="isInteractiveChoiceIgnored(msg, msgIndex)"
                         @submit="onInteractiveChoiceSubmit"
                         @cancel="onInteractiveChoiceCancel"
                       />
@@ -525,8 +524,8 @@
                 </template>
 
                 <AssistantFileCommentsCard
-                  v-if="commentsByMessage.get(msg)?.length"
-                  :comments="commentsByMessage.get(msg) || []"
+                  v-if="comments.length"
+                  :comments="comments"
                   :read-only="remoteHistory || messageContent(msg).fileChangeSourceUnavailable"
                 />
                 <FileChangeSummaryCard
@@ -731,11 +730,11 @@
                 </v-list-item>
               </StyledMenu>
               <div
-                v-if="messageRefs(msg).length"
+                v-if="rowRefs.used.length"
                 class="message-meta-refs"
               >
                 <ActionRef
-                  :refs="resolvedMessageRefs(msg)"
+                  :refs="rowRefs"
                   @open-refs="handleOpenRefs"
                 />
               </div>
@@ -743,6 +742,7 @@
           </template>
         </div>
       </div>
+      </MessageRow>
     </div>
 
     <RefsSidebar
@@ -769,7 +769,18 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, provide, onMounted, reactive, ref, watch } from "vue";
+import {
+  computed,
+  defineComponent,
+  nextTick,
+  provide,
+  onMounted,
+  reactive,
+  ref,
+  type PropType,
+  type SlotsType,
+  watch,
+} from "vue";
 import { RouterLink } from "vue-router";
 import { Check, ChevronDown } from "@lucide/vue";
 import axios from "axios";
@@ -826,6 +837,29 @@ import type {
 import { useI18n, useModuleI18n } from "@/i18n/composables";
 import { copyToClipboard } from "@/utils/clipboard";
 import { assistantFileComments, type AssistantFileComment } from "@/utils/assistantFileComments";
+
+// Invoke the slot inside its own render effect so a streamed token only
+// invalidates the row reading it. Keep the original DOM and template refs.
+const MessageRow = defineComponent({
+  name: "MessageRow",
+  props: { message: { type: Object as PropType<ChatRecord>, required: true } },
+  slots: Object as SlotsType<{
+    default: {
+      comments: AssistantFileComment[];
+      rowRefs: ReturnType<typeof normalizeRefs>;
+    };
+  }>,
+  setup(row, { slots }) {
+    const comments = computed(() =>
+      isUserMessage(row.message)
+        ? []
+        : assistantFileComments(messageParts(row.message)),
+    );
+    const rowRefs = computed(() => normalizeRefs(messageContent(row.message).refs));
+    // The slot has exactly one root, the original .message-row element.
+    return () => slots.default({ comments: comments.value, rowRefs: rowRefs.value })[0];
+  },
+});
 
 const props = withDefaults(
   defineProps<{
@@ -1288,14 +1322,19 @@ watch(
 );
 
 /**
- * 判断本 bot message 上挂的 InteractiveChoiceBox 是否已进入"已忽略"
- * 状态 — 即后续出现了 user message,用户已对这条 ask_user_choice
- * 不再作答。
+ * Check persisted choice state before falling back to history order.
  *
- * 优先读 store 里持久化的忽略集合(refresh-safe);回落为基于 messages
- * 数组顺序的推导,作为消息流变化时的即时判定。
+ * Args:
+ *   message: Bot record containing the choice.
+ *   messageIndex: Position in the displayed history.
+ *
+ * Returns:
+ *   True if the store marked a choice ignored or a human replied later.
  */
-function isInteractiveChoiceIgnored(message: ChatRecord): boolean {
+function isInteractiveChoiceIgnored(
+  message: ChatRecord,
+  messageIndex: number,
+): boolean {
   if (!props.currentUmo && !props.remoteHistory) return false;
   // 1) Persisted wins: if any interactive_choice request_id on this
   //    bot message was already marked "passed over by a user message"
@@ -1315,17 +1354,16 @@ function isInteractiveChoiceIgnored(message: ChatRecord): boolean {
   }
   // 2) Fallback: any user message later in the messages array means
   //    this box is past tense — derived purely from in-memory state.
-  const idx = props.messages.findIndex((m) => m === message);
-  if (idx < 0) return false;
-  for (let i = idx + 1; i < props.messages.length; i += 1) {
-    if (
-      isUserMessage(props.messages[i]) &&
-      !messageContent(props.messages[i]).agent_source
-    )
-      return true;
-  }
-  return false;
+  return messageIndex < lastHumanIndex.value;
 }
+
+const lastHumanIndex = computed(() => {
+  for (let i = props.messages.length - 1; i >= 0; i -= 1) {
+    const row = props.messages[i];
+    if (isUserMessage(row) && !messageContent(row).agent_source) return i;
+  }
+  return -1;
+});
 
 /**
  * Walk `messages` backwards and mark every interactive_choice
@@ -1375,16 +1413,6 @@ function messageParts(message: ChatRecord): MessagePart[] {
   if (typeof parts === "string") return [{ type: "plain", text: parts }];
   return [];
 }
-
-const commentsByMessage = computed(() => {
-  const comments = new Map<ChatRecord, AssistantFileComment[]>();
-  for (const message of props.messages) {
-    if (isUserMessage(message)) continue;
-    const items = assistantFileComments(messageParts(message));
-    if (items.length) comments.set(message, items);
-  }
-  return comments;
-});
 
 function isAttachmentPart(part: MessagePart) {
   return ["image", "record", "audio", "video", "file"].includes(part.type);
@@ -1537,13 +1565,13 @@ function canEditMessage(message: ChatRecord, messageIndex: number) {
     props.enableEdit &&
     isUserMessage(message) &&
     !messageContent(message).agent_source &&
-    messageIndex === latestEditableUserIndex() &&
+    messageIndex === lastSavedUserIndex.value &&
     message.id != null &&
     !String(message.id).startsWith("local-")
   );
 }
 
-function latestEditableUserIndex() {
+const lastSavedUserIndex = computed(() => {
   for (let index = props.messages.length - 1; index >= 0; index -= 1) {
     const message = props.messages[index];
     if (
@@ -1555,17 +1583,24 @@ function latestEditableUserIndex() {
     }
   }
   return -1;
-}
+});
+
+const lastUserIsAgent = computed(() => {
+  for (let i = props.messages.length - 1; i >= 0; i -= 1) {
+    const row = props.messages[i];
+    if (isUserMessage(row)) return Boolean(messageContent(row).agent_source);
+  }
+  return false;
+});
 
 function canRegenerateMessage(message: ChatRecord, messageIndex: number) {
   return (
     props.enableRegenerate &&
-    !isUserMessage(message) &&
-    !props.messages.slice(0, messageIndex).reverse().find(isUserMessage)
-      ?.content.agent_source &&
     messageIndex === props.messages.length - 1 &&
+    !isUserMessage(message) &&
     !isMessageStreaming(message, messageIndex) &&
-    Boolean(message.llm_checkpoint_id)
+    Boolean(message.llm_checkpoint_id) &&
+    !lastUserIsAgent.value
   );
 }
 
@@ -1649,25 +1684,12 @@ function showMessageMeta(message: ChatRecord, messageIndex: number) {
   );
 }
 
-function hasNonReasoningContent(message: ChatRecord) {
-  return renderBlocks(message).some((block) => block.kind === "content");
-}
-
 function renderBlocks(message: ChatRecord): MessageDisplayBlock[] {
   if (isUserMessage(message)) {
     const parts = bubbleParts(message);
     return parts.length ? [{ kind: "content", parts }] : [];
   }
   return buildMessageBlocks(messageContent(message));
-}
-
-function hasFollowingContentBlock(
-  blocks: RenderedBlock[],
-  visibleIndex: number,
-) {
-  return blocks
-    .slice(visibleIndex + 1)
-    .some((entry) => entry.block.kind === "content");
 }
 
 // --- Agent work collapse -------------------------------------------------
@@ -1685,10 +1707,14 @@ function agentWorkKey(message: ChatRecord, messageIndex: number) {
 /**
  * Check whether this message still has a choice the user can answer.
  *
- * @param message - The bot record being rendered.
- * @returns True when collapsing would hide an unanswered choice.
+ * Args:
+ *   message: Bot record being rendered.
+ *   messageIndex: Position in the displayed history.
+ *
+ * Returns:
+ *   True when collapsing would hide an unanswered choice.
  */
-function hasPendingChoice(message: ChatRecord) {
+function hasPendingChoice(message: ChatRecord, messageIndex: number) {
   // Terminal boxes need no live render; the box itself decides with the same
   // three flags (see `InteractiveChoiceBox`'s state machine).
   if (
@@ -1701,7 +1727,9 @@ function hasPendingChoice(message: ChatRecord) {
         !part.cancelled,
     )
   ) return true;
-  if (!props.currentUmo || isInteractiveChoiceIgnored(message)) return false;
+  if (!props.currentUmo || isInteractiveChoiceIgnored(message, messageIndex)) {
+    return false;
+  }
   for (const part of messageParts(message)) {
     if (!isInteractiveChoicePayload(part)) continue;
     const requestId =
@@ -1769,7 +1797,7 @@ const agentWorkLayout = computed(() => {
         (index) =>
           messageContent(rows[index]).isLoading ||
           isMessageStreaming(rows[index], index) ||
-          hasPendingChoice(rows[index]),
+          hasPendingChoice(rows[index], index),
       )
     ) {
       continue;
@@ -1810,24 +1838,27 @@ const foldedRowIndexes = computed(() => {
 interface RenderedBlock {
   block: MessageDisplayBlock;
   index: number;
+  hasFollowingContent: boolean;
 }
 
 function visibleBlocks(
   message: ChatRecord,
   messageIndex: number,
 ): RenderedBlock[] {
-  const blocks = renderBlocks(message).map((block, index) => ({
-    block,
-    index,
-  }));
   const split = agentWorkLayout.value.splits.get(messageIndex);
-  if (!split || agentWorkExpanded(message, messageIndex)) return blocks;
-  // The collapsed region is the reply block alone, wherever it sits: work
-  // behind it folds back, so it is not a suffix of the full list.
-  return split.finalBlocks.map((block) => ({
-    block,
-    index: split.finalBlockIndex,
-  }));
+  const collapsed = split && !agentWorkExpanded(message, messageIndex);
+  const blocks = collapsed ? split.finalBlocks : renderBlocks(message);
+  const entries: RenderedBlock[] = [];
+  let hasFollowingContent = false;
+  for (let i = blocks.length - 1; i >= 0; i -= 1) {
+    entries[i] = {
+      block: blocks[i],
+      index: collapsed ? split.finalBlockIndex : i,
+      hasFollowingContent,
+    };
+    if (blocks[i].kind === "content") hasFollowingContent = true;
+  }
+  return entries;
 }
 
 function toggleAgentWork(message: ChatRecord, messageIndex: number) {
@@ -2014,11 +2045,20 @@ function plainTextFromMessage(message: ChatRecord) {
     .join("\n");
 }
 
+// Lazily index histories with a quote missing its selected text.
+// Preserve the first match even when numeric and string IDs overlap.
+const replyTargets = computed(() => {
+  const targets = new Map<string, ChatRecord>();
+  for (const row of props.messages) {
+    const id = String(row.id);
+    if (!targets.has(id)) targets.set(id, row);
+  }
+  return targets;
+});
+
 function replyPreview(messageId?: string | number, fallback?: string) {
   if (fallback) return truncate(fallback, 80);
-  const found = props.messages.find(
-    (message) => String(message.id) === String(messageId),
-  );
+  const found = replyTargets.value.get(String(messageId));
   const text = found ? plainTextFromMessage(found) : "";
   return text ? truncate(text, 80) : tm("reply.replyTo");
 }
@@ -2062,22 +2102,16 @@ function parseJsonSafe(value: unknown) {
   }
 }
 
-function messageRefs(message: ChatRecord) {
-  return resolvedMessageRefs(message).used;
-}
-
-function resolvedMessageRefs(message: ChatRecord) {
-  return normalizeRefs(messageContent(message).refs);
-}
+const emptyRefs = { used: [] as Array<Record<string, unknown>> };
 
 function normalizeRefs(refs: unknown) {
-  if (!refs) return { used: [] as Array<Record<string, unknown>> };
+  if (!refs) return emptyRefs;
   const used = Array.isArray((refs as any)?.used)
     ? (refs as any).used
     : Array.isArray(refs)
     ? refs
     : [];
-  return { used: normalizeRefItems(used) };
+  return used.length ? { used: normalizeRefItems(used) } : emptyRefs;
 }
 
 function normalizeRefItems(items: unknown[]) {
@@ -2159,6 +2193,7 @@ function closeImage() {
 }
 
 const detailedTimestamps = ref(false);
+let shortTimeFormatter: Intl.DateTimeFormat | undefined;
 
 function toggleDetailedTimestamps(event: MouseEvent) {
   if (event.button !== 1 || !(event.target instanceof Element)) return;
@@ -2183,7 +2218,18 @@ function formatTime(value: string) {
       date.getSeconds(),
     )}`;
   }
-  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  // Share setup across rows, then pick up system locale and time zone changes
+  // on the next render batch.
+  if (!shortTimeFormatter) {
+    shortTimeFormatter = new Intl.DateTimeFormat([], {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    nextTick(() => {
+      shortTimeFormatter = undefined;
+    });
+  }
+  return shortTimeFormatter.format(date);
 }
 
 function inputTokens(stats: any) {

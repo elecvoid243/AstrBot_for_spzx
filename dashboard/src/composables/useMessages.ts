@@ -384,6 +384,7 @@ interface ActiveConnection {
   userRecord?: ChatRecord;
   completed?: boolean;
   errorShown?: boolean;
+  acknowledge?: (accepted: boolean) => void;
   botVisible?: boolean;
   visibleRecords?: ChatRecord[];
   followUpCaptured?: boolean;
@@ -1889,7 +1890,7 @@ export function useMessages(options: UseMessagesOptions) {
       ...extraPayload,
     };
 
-    fetchWithAuth(chatApi.sendMessageUrl(), {
+    return fetchWithAuth(chatApi.sendMessageUrl(), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -1909,6 +1910,7 @@ export function useMessages(options: UseMessagesOptions) {
         if (data.input_message_id != null && userRecord) {
           userRecord.id = data.input_message_id;
         }
+        return true;
       })
       .catch((error) => {
         if (
@@ -1926,6 +1928,7 @@ export function useMessages(options: UseMessagesOptions) {
         options.onStreamEnd?.(sessionId);
         void options.onSessionsChanged?.();
         console.error("Unified chat send failed:", error);
+        return false;
       });
   }
 
@@ -1949,7 +1952,7 @@ export function useMessages(options: UseMessagesOptions) {
       !skipUserHistory &&
       !llmCheckpointId
     ) {
-      startUnifiedSend({
+      return startUnifiedSend({
         configId,
         sessionId,
         messageId,
@@ -1961,10 +1964,9 @@ export function useMessages(options: UseMessagesOptions) {
         botRecord,
         userRecord,
       });
-      return;
     }
     if (transport === "websocket") {
-      startWebSocketStream(
+      return startWebSocketStream(
         sessionId,
         messageId,
         parts,
@@ -1976,9 +1978,8 @@ export function useMessages(options: UseMessagesOptions) {
         thinkingEffort,
         configId,
       );
-      return;
     }
-    startSseStream(
+    return startSseStream(
       sessionId,
       messageId,
       parts,
@@ -2284,6 +2285,7 @@ export function useMessages(options: UseMessagesOptions) {
       delete runningBySession[sessionId];
     });
     Object.values(activeConnections).forEach((connection) => {
+      connection.acknowledge?.(false);
       connection.abort?.abort();
     });
     Object.values(chatWebSockets).forEach(closeTrackedWebSocket);
@@ -2376,6 +2378,9 @@ export function useMessages(options: UseMessagesOptions) {
     };
     activeConnections[messageId] = connection;
 
+    // Resolve on transport acceptance, without waiting for the reply stream.
+    let settle!: (accepted: boolean) => void;
+    const accepted = new Promise<boolean>(resolve => { settle = resolve; });
     fetchWithAuth(chatApi.sendStreamUrl(), {
       method: "POST",
       headers: {
@@ -2439,6 +2444,7 @@ export function useMessages(options: UseMessagesOptions) {
               `Chat stream rejected (${contentType})`,
           );
         }
+        settle(true);
         await readSseStream(response.body, (payload) => {
           assertCurrentAccount(accountRevision);
           processStreamPayload(botRecord, payload, userRecord, connection);
@@ -2446,6 +2452,7 @@ export function useMessages(options: UseMessagesOptions) {
         });
       })
       .catch((error) => {
+        settle(false);
         if (
           abort.signal.aborted ||
           accountRevision !== accountSessionRevision.value
@@ -2535,6 +2542,7 @@ export function useMessages(options: UseMessagesOptions) {
         }
         options.onStreamEnd?.(sessionId);
       });
+    return accepted;
   }
 
   function startResumeStream(
@@ -2671,6 +2679,10 @@ export function useMessages(options: UseMessagesOptions) {
     };
     activeConnections[messageId] = connection;
 
+    // A socket write alone does not indicate that the server accepted the message.
+    const accepted = new Promise<boolean>(resolve => {
+      connection.acknowledge = resolve;
+    });
     sendWebSocketPayload(sessionId, messageId, {
       ct: "chat",
       t: "send",
@@ -2688,6 +2700,7 @@ export function useMessages(options: UseMessagesOptions) {
             flags: buildChatRequestFlags(enableStreaming),
           }),
     });
+    return accepted;
   }
 
   function getWebSocketConnections(sessionId: string, ws?: WebSocket) {
@@ -2718,6 +2731,7 @@ export function useMessages(options: UseMessagesOptions) {
     };
     ws.onerror = () => {
       for (const connection of getWebSocketConnections(sessionId, ws)) {
+        connection.acknowledge?.(false);
         if (!connection.botRecord) continue;
         connection.errorShown = true;
         ensureBotRecordVisible(connection);
@@ -2732,6 +2746,7 @@ export function useMessages(options: UseMessagesOptions) {
 
       const connections = getWebSocketConnections(sessionId, ws);
       for (const connection of connections) {
+        connection.acknowledge?.(false);
         if (
           !connection.completed &&
           !connection.errorShown &&
@@ -2806,6 +2821,9 @@ export function useMessages(options: UseMessagesOptions) {
       if (connection?.transport !== "websocket" || !connection.botRecord) {
         return;
       }
+      const kind = payload.type || payload.t;
+      connection.acknowledge?.(kind !== "error");
+      connection.acknowledge = undefined;
       processStreamPayload(
         connection.botRecord,
         payload,
@@ -2813,7 +2831,7 @@ export function useMessages(options: UseMessagesOptions) {
         connection,
       );
       options.onStreamUpdate?.(sessionId);
-      if (payload.type === "end" || payload.t === "end") {
+      if (kind === "end" || kind === "error") {
         void finishWebSocketStream(sessionId, connection.messageId);
       }
     } catch (error) {
@@ -2829,6 +2847,7 @@ export function useMessages(options: UseMessagesOptions) {
     ) {
       return;
     }
+    connection.acknowledge?.(false);
     connection.completed = true;
     delete activeConnections[messageId];
     await options.onSessionsChanged?.();

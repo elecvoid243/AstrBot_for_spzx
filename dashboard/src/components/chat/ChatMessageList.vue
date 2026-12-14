@@ -180,7 +180,7 @@
                 ),
               }"
             >
-              <template
+              <div class="sent-item"
                 v-for="(part, attachmentIndex) in userAttachmentParts(msg)"
                 :key="`attachment-${attachmentIndex}-${part.type}`"
               >
@@ -201,7 +201,17 @@
                   @preview="openImage($event)"
                   @download="downloadPart(part)"
                 />
-              </template>
+                <details v-if="commentsFor(msg, part).length" class="image-comments">
+                  <summary>
+                    <v-icon size="15" color="primary">mdi-comment-text-outline</v-icon>
+                    {{ tm('annotation.count', { count: commentsFor(msg, part).length }) }}
+                    <v-icon size="15">mdi-chevron-down</v-icon>
+                  </summary>
+                  <div v-for="(text, i) in commentsFor(msg, part)" :key="i">
+                    <b>{{ i + 1 }}</b><span>{{ text }}</span>
+                  </div>
+                </details>
+              </div>
             </div>
 
             <div
@@ -802,6 +812,7 @@ import IPythonToolBlock from "@/components/chat/message_list_comps/IPythonToolBl
 import RefsSidebar from "@/components/chat/message_list_comps/RefsSidebar.vue";
 import ActionRef from "@/components/chat/message_list_comps/ActionRef.vue";
 import MarkdownMessagePart from "@/components/chat/message_list_comps/MarkdownMessagePart.vue";
+import { parseImageComments } from "@/utils/imageAnnotations";
 import UserPlainMessagePart from "@/components/chat/message_list_comps/UserPlainMessagePart.vue";
 import RemoteMessageResource from "./RemoteMessageResource.vue";
 import type { RemoteResourceScope } from "@/api/remoteConnections";
@@ -1432,15 +1443,30 @@ function hasImageOnlyAttachments(message: ChatRecord) {
   );
 }
 
+function commentsFor(message: ChatRecord, part: MessagePart) {
+  if (part.type !== "image") return [];
+  const parts = messageParts(message);
+  const images = parts.filter(p => p.type === "image");
+  const index = images.indexOf(part) + 1;
+  const plain = parts.find(p => p.type === "plain");
+  const { groups } = parseImageComments(plain?.text || "");
+  if (groups.some(group => group.image > images.length)) return [];
+  return groups.find(group => group.image === index)?.comments || [];
+}
+
 function bubbleParts(message: ChatRecord) {
-  if (props.remoteHistory) {
-    return isUserMessage(message) && props.remoteScope
-      ? messageParts(message).filter((part) => !isAttachmentPart(part) || !part.attachment_id)
-      : messageParts(message);
-  }
+  const parts = messageParts(message);
   if (!isUserMessage(message))
-    return displayMessageParts(messageContent(message));
-  return messageParts(message).filter((part) => !isAttachmentPart(part));
+    return props.remoteHistory ? parts : displayMessageParts(messageContent(message));
+  if (props.remoteHistory && !props.remoteScope) return parts;
+  const images = parts.filter(part => part.type === "image");
+  return parts.flatMap(part => {
+    if (isAttachmentPart(part) && (!props.remoteHistory || part.attachment_id)) return [];
+    if (part.type !== "plain" || !images.length) return [part];
+    const { body, groups } = parseImageComments(part.text || "");
+    if (!groups.length || groups.some(group => group.image > images.length)) return [part];
+    return body ? [{ ...part, text: body }] : [];
+  });
 }
 
 function shouldShowMessageBubble(message: ChatRecord) {
@@ -2523,6 +2549,54 @@ function formatDuration(seconds: number) {
   justify-content: flex-end;
 }
 
+.sent-item { display: contents; }
+
+.sent-item:has(.image-comments),
+.sent-attachments:has(.image-comments) {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  overflow: visible;
+  gap: 6px;
+}
+
+.image-comments {
+  width: min(300px, 65vw);
+  border: 1px solid rgba(var(--v-theme-on-surface), .15);
+  border-radius: 12px;
+  font-size: 13px;
+  text-align: left;
+  background: rgb(var(--v-theme-surface));
+}
+.image-comments summary,
+.image-comments div {
+  display: flex;
+  gap: 8px;
+  padding: 8px 12px;
+}
+.image-comments summary {
+  align-items: center;
+  cursor: pointer;
+  font-weight: 500;
+  list-style: none;
+}
+.image-comments summary::-webkit-details-marker { display: none; }
+.image-comments summary .v-icon:last-child { margin-left: auto; }
+.image-comments[open] summary .v-icon:last-child { transform: rotate(180deg); }
+.image-comments div {
+  border-top: 1px solid rgba(var(--v-theme-on-surface), .1);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.image-comments b {
+  background: #2563eb;
+  color: white;
+  padding: 0 5px;
+  min-width: 19px;
+  height: 19px;
+  border-radius: 12px;
+  text-align: center;
+}
 .sent-attachments.images-only {
   max-width: min(420px, 100%);
 }

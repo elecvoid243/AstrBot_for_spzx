@@ -213,8 +213,13 @@
             <template v-else>
               <span class="pending-follow-up-row__index">{{ index + 1 }}</span>
               <span class="pending-follow-up-row__text">
-                {{ [item.text, ...item.parts.map((part) => part.filename)].filter(Boolean).join(' · ') }}
+                {{ [parseImageComments(item.text).body, ...item.parts.filter(part => part.type !== 'image').map(part => part.filename)].filter(Boolean).join(' · ') }}
               </span>
+              <button
+                v-for="part in item.parts.filter(p => p.type === 'image' && p.attachment_id)"
+                :key="part.attachment_id" type="button" class="pending-row-icon"
+                :title="part.filename" @click="previewQueuedImage(part.attachment_id!)"
+              ><v-icon size="17">mdi-image-outline</v-icon></button>
               <span class="pending-follow-up-row__actions">
                 <button
                   type="button"
@@ -327,13 +332,14 @@
             class="attachment-card image-preview"
           >
             <img
-              :src="img"
+              :src="editableImages?.[index]?.edits?.thumbnail || img"
               class="preview-image"
               alt="attachment preview"
-              @click="imagePreview = { visible: true, url: img }"
+              @click="!disabled && (imagePreview = { index, url: img })"
             />
+            <span v-if="commentCounts[index]" class="image-count">{{ commentCounts[index] }}</span>
             <v-btn
-              @click="$emit('removeImage', index)"
+              :disabled="disabled" @click="$emit('removeImage', index)"
               class="remove-attachment-btn"
               icon="mdi-close"
               size="x-small"
@@ -815,19 +821,15 @@
       />
     </template>
 
-    <v-overlay
-      v-model="imagePreview.visible"
-      class="image-preview-overlay"
-      scrim="rgba(0, 0, 0, 0.86)"
-      @click="imagePreview = { visible: false, url: '' }"
-    >
-      <img
-        :src="imagePreview.url"
-        class="preview-image-large"
-        alt="preview"
-        @click.stop
-      />
-    </v-overlay>
+    <ImageAnnotationEditor
+      v-if="imagePreview"
+      :key="imagePreview.url"
+      :src="imagePreview.url"
+      :readonly="!editableImages || imagePreview.index < 0"
+      :edits="editableImages?.[imagePreview.index]?.edits"
+      @change="emit('imageEdits', imagePreview.index, $event)"
+      @close="closePreview"
+    />
   </div>
 </template>
 
@@ -901,6 +903,10 @@ import { useSkillGuide } from "@/composables/useSkillGuide";
 import type { ContextCompressionEntry } from "@/composables/contextCompressionNotice";
 import ChatContextUsage from "./ChatContextUsage.vue";
 
+import ImageAnnotationEditor from "./ImageAnnotationEditor.vue";
+import { parseImageComments, type ImageEdits } from "@/utils/imageAnnotations";
+import { fileApi } from "@/api/v1";
+import { fetchWithAuth } from "@/api/http";
 import CommentsPreviewDialog from "./CommentsPreviewDialog.vue";
 import { useSpcodeProjectStatus } from "@/composables/useSpcodeProjectStatus";
 import { useSpcodeCodegraphStatus } from "@/composables/useSpcodeCodegraphStatus";
@@ -921,16 +927,8 @@ import { useFileAccessMode } from "@/composables/useFileAccessMode";
 import type { FileAccessMode } from "@/composables/useFileAccessMode";
 import { attachmentPresentation } from "./attachmentPresentation";
 import type { Session } from "@/composables/useSessions";
-import type { FailedUploadView, ActiveUploadView } from "@/composables/useMediaHandling";
+import type { FailedUploadView, ActiveUploadView, StagedFileInfo } from "@/composables/useMediaHandling";
 import type { SuggestionCommand } from "./CommandSuggestion.vue";
-
-interface StagedFileInfo {
-  attachment_id: string;
-  filename: string;
-  original_name: string;
-  url: string;
-  type: string;
-}
 
 interface ReplyInfo {
   messageId: string | number;
@@ -949,6 +947,7 @@ interface Props {
   sendDisabled?: boolean;
   prompt: string;
   stagedImagesUrl: string[];
+  editableImages?: StagedFileInfo[];
   stagedAudioUrl: string;
   stagedFiles?: StagedFileInfo[];
   failedUploads?: FailedUploadView[];
@@ -1032,6 +1031,7 @@ const emit = defineEmits<{
   stop: [];
   toggleStreaming: [];
   removeImage: [index: number];
+  imageEdits: [index: number, edits: ImageEdits];
   removeAudio: [];
   removeFile: [index: number];
   retryFailedUpload: [index: number];
@@ -1078,7 +1078,7 @@ const editingFollowUpText = ref("");
 
 function startFollowUpEdit(item: PendingFollowUp) {
   editingFollowUpId.value = item.id;
-  editingFollowUpText.value = item.text;
+  editingFollowUpText.value = parseImageComments(item.text).body;
 }
 
 function saveFollowUpEdit(id: string) {
@@ -1343,21 +1343,33 @@ async function onRequestClearAll(): Promise<void> {
   }
 }
 
-const imagePreview = ref({ visible: false, url: "" });
-
-// Attachment removal revokes its blob URL; do not leave a stale preview open.
-watch(
-  [() => props.sessionId, () => props.stagedImagesUrl],
-  ([sessionId, images], [previousSessionId]) => {
-    if (
-      imagePreview.value.visible &&
-      (sessionId !== previousSessionId || !images.includes(imagePreview.value.url))
-    ) {
-      imagePreview.value = { visible: false, url: "" };
-    }
-  },
-  { deep: true },
-);
+const imagePreview = ref<{ index: number; url: string }>();
+const commentCounts = computed(() => props.editableImages?.map(file =>
+  file.edits?.marks.filter(mark => mark.kind === "comment").length || 0
+) || []);
+function closePreview() {
+  if (imagePreview.value?.index === -1) URL.revokeObjectURL(imagePreview.value.url);
+  imagePreview.value = undefined;
+}
+onBeforeUnmount(closePreview);
+watch(() => props.sessionId, closePreview);
+watch(() => props.stagedImagesUrl, images => {
+  const current = imagePreview.value;
+  if (current && current.index >= 0 && images[current.index] !== current.url) closePreview();
+});
+async function previewQueuedImage(id: string) {
+  const session = props.sessionId;
+  try {
+    const response = await fetchWithAuth(fileApi.contentUrl(id));
+    if (!response.ok) throw new Error("Image unavailable");
+    const blob = await response.blob();
+    if (props.sessionId !== session || !inputField.value) return;
+    closePreview();
+    imagePreview.value = { index: -1, url: URL.createObjectURL(blob) };
+  } catch (error) {
+    console.error("Unable to preview queued image:", error);
+  }
+}
 
 // 命令提示相关状态
 const allCommands = ref<CommandItem[]>([]);
@@ -3107,17 +3119,16 @@ defineExpose({
   cursor: zoom-in;
 }
 
-.image-preview-overlay {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.preview-image-large {
-  max-width: min(92vw, 1200px);
-  max-height: 90vh;
-  object-fit: contain;
-  cursor: zoom-out;
+.image-count {
+  position: absolute;
+  bottom: 3px;
+  left: 3px;
+  background: #2563eb;
+  color: white;
+  border-radius: 10px;
+  padding: 0 6px;
+  line-height: 19px;
+  pointer-events: none;
 }
 
 .attachment-icon {

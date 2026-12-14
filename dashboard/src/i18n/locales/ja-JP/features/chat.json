@@ -1,4 +1,28 @@
 {
+  "annotation": {
+    "annotate": "注釈",
+    "comment": "コメントを追加",
+    "reset": "元に戻す",
+    "close": "閉じる",
+    "select": "選択",
+    "pen": "ペン",
+    "text": "文字",
+    "rectangle": "矩形",
+    "ellipse": "楕円",
+    "arrow": "矢印",
+    "line": "直線",
+    "eraser": "消しゴム",
+    "color": "色",
+    "weight": "太さ",
+    "undo": "元に戻す",
+    "redo": "やり直す",
+    "delete": "削除",
+    "done": "完了",
+    "add": "追加",
+    "count": "画像コメント · {count} 件",
+    "error": "画像を開けません",
+    "sendError": "送信に失敗しました。下書きは保持されています。"
+  },
   "board": {
     "dismissFailed": "通知を閉じられませんでした。もう一度お試しください。",
     "reorderList": "リストの並べ替え（左右キー）",

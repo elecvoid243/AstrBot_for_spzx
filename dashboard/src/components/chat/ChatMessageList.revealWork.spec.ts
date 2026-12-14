@@ -24,6 +24,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mount } from "@vue/test-utils";
 import { defineComponent, h } from "vue";
 import axios from "axios";
+import { formatImageComments } from "@/utils/imageAnnotations";
 import ChatMessageList from "@/components/chat/ChatMessageList.vue";
 import type { ChatContent, ChatRecord } from "@/composables/useMessages";
 import { OPEN_FILE_REFERENCE } from "@/composables/fileReference";
@@ -441,4 +442,35 @@ describe("ChatMessageList sent media", () => {
       wrapper.unmount();
     }
   });
+});
+
+it("shows read-only comments only under images one and three after history reload", async () => {
+  const text = formatImageComments([
+    { image: 1, comments: ["First note"] },
+    { image: 3, comments: ["Last note"] },
+  ]);
+  const messages = [ {
+    id: "images",
+    content: {
+      type: "user",
+      message: [
+        TEXT("My message\n\n" + text),
+        ...[1, 2, 3].map(i => ({type: "image", attachment_id: String(i), embedded_url: "/image" + i})),
+      ],
+    },
+  } ];
+  const wrapper = mountList({ messages });
+  try {
+    await wrapper.setProps({ messages: JSON.parse(JSON.stringify(messages)) });
+    const items = wrapper.findAll(".sent-item");
+    expect(items).toHaveLength(3);
+    expect(items[0].get("details").text()).toContain("First note");
+    expect(items[1].find("details").exists()).toBe(false);
+    expect(items[2].get("details b").text()).toBe("1");
+    expect(items[2].get("details").text()).toContain("Last note");
+    expect(wrapper.get(".message-bubble").text()).toContain("My message");
+    expect(wrapper.get(".message-bubble").text()).not.toContain("First note");
+  } finally {
+    wrapper.unmount();
+  }
 });

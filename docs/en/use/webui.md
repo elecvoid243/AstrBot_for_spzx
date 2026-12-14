@@ -451,6 +451,18 @@ To replace the TOTP secret, you can do so in the TOTP management window, where y
 
 ## ChatUI
 
+### Annotate and comment on images before sending
+
+Click a thumbnail in the main chat composer and choose **Annotate**. Draw with the pen, insert text, or add a rectangle, ellipse, arrow or line. Use **Select** to move a mark, drag its lower-right handle to resize it, change its color or width, or delete it. Click **Done** to return to the preview.
+
+Choose **Add comment**, click a point or drag a rectangle, write a note and click **Add**. Click a marker to edit or delete its comment. Numbering restarts on each image. The thumbnail badge shows the comment count.
+
+![A highlighted button, a region comment and a point comment in the image preview](./images/image-annotations.png)
+
+Scroll to zoom around the pointer. Hold Space or the middle mouse button and drag to pan. Double-click to toggle between actual size and fit. On a touchscreen, pinch or drag with two fingers. Use Ctrl/Cmd+Z to undo and Ctrl/Cmd+Shift+Z to redo. **Restore original** clears edits on this image only.
+
+Close the preview to keep editing later, even after switching conversations. Refreshing the page discards unsent images. Sending or queuing freezes the marked images and groups the notes by image. Only the composited version of each edited image is sent. Click the image icon in the queue for a read-only preview. Retries use the same version. Expand **Image comments** under a sent image to read its notes.
+
 AstrBot includes a built-in ChatUI for talking to configured models directly in your browser.
 
 Assistant replies in the main chat no longer have a left-hand avatar, leaving more width for the text. Once a reply finishes, intermediate work folds into a subtle completed-work capsule with a thin checkmark and emphasized duration. Click it to expand or collapse the work as before.

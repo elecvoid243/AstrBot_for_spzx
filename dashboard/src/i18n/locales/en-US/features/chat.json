@@ -1,4 +1,28 @@
 {
+  "annotation": {
+    "annotate": "Annotate",
+    "comment": "Add comment",
+    "reset": "Restore original",
+    "close": "Close",
+    "select": "Select",
+    "pen": "Pen",
+    "text": "Text",
+    "rectangle": "Rectangle",
+    "ellipse": "Ellipse",
+    "arrow": "Arrow",
+    "line": "Line",
+    "eraser": "Eraser",
+    "color": "Color",
+    "weight": "Width",
+    "undo": "Undo",
+    "redo": "Redo",
+    "delete": "Delete",
+    "done": "Done",
+    "add": "Add",
+    "count": "Image comments · {count}",
+    "error": "Unable to open image",
+    "sendError": "Send failed. Your draft is saved for retry."
+  },
   "board": {
     "dismissFailed": "Couldn’t dismiss this reminder. Please retry.",
     "reorderList": "Reorder list (left and right arrow keys)",

@@ -1,4 +1,28 @@
 {
+  "annotation": {
+    "annotate": "标注",
+    "comment": "添加评论",
+    "reset": "恢复原图",
+    "close": "关闭",
+    "select": "选择",
+    "pen": "画笔",
+    "text": "文字",
+    "rectangle": "矩形",
+    "ellipse": "椭圆",
+    "arrow": "箭头",
+    "line": "直线",
+    "eraser": "橡皮擦",
+    "color": "颜色",
+    "weight": "粗细",
+    "undo": "撤销",
+    "redo": "重做",
+    "delete": "删除",
+    "done": "完成",
+    "add": "添加",
+    "count": "图片评论 · {count} 条",
+    "error": "无法打开图片",
+    "sendError": "发送失败，已保留草稿，请重试。"
+  },
   "board": {
     "dismissFailed": "暂时无法关闭提醒，请重试。",
     "reorderList": "调整列表顺序（左右方向键）",

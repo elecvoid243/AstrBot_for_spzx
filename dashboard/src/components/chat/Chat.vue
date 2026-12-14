@@ -1309,6 +1309,8 @@
               ref="inputRef"
               v-model:prompt="draft"
               :staged-images-url="stagedImagesUrl"
+              :editable-images="stagedImages"
+              @image-edits="(index, edits) => stagedImages[index].edits = edits"
               :staged-audio-url="stagedAudioUrl"
               :staged-files="stagedNonImageFiles"
               :failed-uploads="failedUploadViews"
@@ -1750,6 +1752,7 @@ import {
   type ThinkingEffort,
   type TransportMode,
 } from "@/composables/useMessages";
+import { formatImageComments, parseImageComments } from "@/utils/imageAnnotations";
 import { useMediaHandling } from "@/composables/useMediaHandling";
 import { useRecording } from "@/composables/useRecording";
 import { useProjects } from "@/composables/useProjects";
@@ -2234,7 +2237,10 @@ const {
   stagedNonImageFiles,
   failedUploadViews,
   activeUploadViews,
-  processAndUploadImage,
+  stagedImages,
+  finalizeImages,
+  adoptNewChat,
+  uploadStagedFile,
   processAndUploadFile,
   handlePaste,
   removeImage,
@@ -2243,9 +2249,8 @@ const {
   retryFailedUpload,
   discardFailedUpload,
   cancelActiveUpload,
-  clearStaged,
   cleanupMediaCache,
-} = useMediaHandling();
+} = useMediaHandling(currSessionId);
 
 const { isDragging, dragEvents } = useDragUpload((files) => {
   if (isProviderWorkspace.value || subagentPageOpen.value) return;
@@ -4020,6 +4025,7 @@ async function startNewChat() {
     activeMessages.value.length === 0;
   if (!isCurrentSessionEmpty) {
     await newSession();
+    if (!oldSessionId) adoptNewChat(currSessionId.value);
     await getSessions();
     // The text currently in the composer becomes the new session's draft
     // (today's behavior: it stays visible), and the no-session slot is
@@ -4872,9 +4878,11 @@ async function createProjectSession(projectId = selectedProjectId.value) {
   // ever showing it. Same reset as `startNewChat` / `selectProject`.
   showChatWorkspace();
   try {
+    const fromLanding = !currSessionId.value;
     const sessionId = await newSession();
     // The composer text visible in the project compose view becomes the
     // new session's draft (behavior parity with the "new chat" button).
+    if (fromLanding) adoptNewChat(sessionId);
     chatDrafts.setDraft(sessionId, draft.value);
     chatDrafts.clearDraft(NEW_CHAT_DRAFT_KEY);
     // Refresh the flat session list first, otherwise the new session briefly
@@ -5107,7 +5115,7 @@ const skillGuide = useSkillGuide();
 
 async function sendCurrentMessage(skillNames: string[] = []) {
   if (isRunConversation.value) return;
-  if (isOrdinaryUser.value && (sending.value || !!chatError.value)) return;
+  if (sending.value || (isOrdinaryUser.value && !!chatError.value)) return;
   // D13 guard: allow sending when draft is empty if there are staged
   // files OR file-review comments OR queued skill nudges (2026-10-01:
   // ChatInput already consumed the queue before this runs, so blocking
@@ -5124,8 +5132,11 @@ async function sendCurrentMessage(skillNames: string[] = []) {
 
   sending.value = true;
   try {
+    const sourceId = currSessionId.value;
+    const files = stagedFiles.value.slice();
     const configId = await inputRef.value?.prepareConfig?.();
-    let sessionId = currSessionId.value;
+    if (sourceId !== currSessionId.value) return;
+    let sessionId = sourceId;
     const targetProjectId = selectedProjectId.value;
     const targetProject = selectedProject.value;
     if (!sessionId) {
@@ -5133,6 +5144,7 @@ async function sendCurrentMessage(skillNames: string[] = []) {
       const pendingEffort = sessionThinkingEffort.value;
       const pendingPreset = sessionEffortPreset.value;
       sessionId = await newSession();
+      adoptNewChat(sessionId);
       await prepareModelSelection();
       if (pendingModel?.providerId)
         await setSessionModelSelection(pendingModel.providerId, pendingModel.modelName);
@@ -5178,6 +5190,10 @@ async function sendCurrentMessage(skillNames: string[] = []) {
       }
     }
 
+    if (sessionId !== currSessionId.value) return;
+    const { finalized, imageText } = await finalizeImages(files);
+    assertCurrentAccount(chatAccountRevision);
+    if (sessionId !== currSessionId.value || files.some(file => !stagedFiles.value.includes(file))) return;
     const userText = draft.value.trim();
     const commentText = fileComments.formatForLLM();
     // 2026-08-09 drag-reference: references block goes last (after the
@@ -5206,66 +5222,70 @@ async function sendCurrentMessage(skillNames: string[] = []) {
     // Concatenate user text + comment block + references block + skills
     // block with blank lines. The bot's first message will show the block
     // headers even when userText is empty.
-    const text = [userText, commentText, referenceText, skillText]
+    const text = [userText, commentText, referenceText, skillText, imageText]
       .filter(Boolean)
       .join("\n\n");
 
     // ZCode-style follow-up queue (2026-09-01): while an agent run is
-    // active, hold text-only messages in the pending list above the
+    // active, hold messages in the pending list above the
     // input instead of dispatching them. The card's "send" / "force
     // interrupt" buttons dispatch them later, as does stream end; see
     // flushPendingFollowUps below. Snapshot attachments and quotes now;
     // later dispatch may happen with a different session or draft open.
-    const outgoingParts = buildOutgoingParts(text);
+    const outgoingParts = buildOutgoingParts(text, finalized);
+    const ownerFiles = stagedFiles.value;
     if (isSessionRunning(sessionId)) {
       pendingFollowUps.enqueue(
         sessionId,
         text,
-        outgoingParts
-          .filter((part) => part.type !== "plain")
-          .map(({ embedded_url, ...part }) => part),
+        outgoingParts.filter((part) => part.type !== "plain"),
       );
-      draft.value = "";
-      replyTarget.value = null;
-      clearStaged();
-      // References were baked into the queued text — consume them like
-      // a normal send would. Comments persist by design (standing
-      // block), so they are left alone.
-      fileReferences.clearAll();
-      return;
+    } else {
+      const messageId = crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`;
+      const selection = getSelectedProviderSelection();
+      const { userRecord, botRecord } = createLocalExchange({
+        sessionId,
+        messageId,
+        parts: outgoingParts,
+      });
+      scrollToBottom();
+      const accepted = await sendMessageStream({
+        sessionId,
+        messageId,
+        configId,
+        parts: outgoingParts,
+        transport: transportMode.value,
+        enableStreaming: enableStreaming.value,
+        selectedProvider: selection?.providerId || "",
+        selectedModel: selection?.modelName || "",
+        thinkingEffort: getCurrentThinkingEffort(),
+        userRecord,
+        botRecord,
+      });
+      if (accepted === false) {
+        if (sessionId === currSessionId.value && files.some(file => file.edits?.marks.length)) {
+          toast.error(chatError.value || tm("annotation.sendError"));
+          chatError.value = "";
+        }
+        return;
+      }
+      if (!isOrdinaryUser.value) updateTitleFromText(sessionId, userText || (imageText ? "" : text));
     }
-
-    const messageId = crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`;
-    const selection = getSelectedProviderSelection();
-    const { userRecord, botRecord } = createLocalExchange({
-      sessionId,
-      messageId,
-      parts: outgoingParts,
-    });
-    if (!isOrdinaryUser.value) updateTitleFromText(sessionId, text);
-
-    draft.value = "";
-    replyTarget.value = null;
-    clearStaged({ revokeUrls: false });
-    // Spec D3: references are per-message attachments — clear on send,
-    // unlike comments which persist until the user deletes them.
-    fileReferences.clearAll();
-    scrollToBottom();
-
-    sendMessageStream({
-      sessionId,
-      messageId,
-      configId,
-      parts: outgoingParts,
-      transport: transportMode.value,
-      enableStreaming: enableStreaming.value,
-      selectedProvider: selection?.providerId || "",
-      selectedModel: selection?.modelName || "",
-      thinkingEffort: getCurrentThinkingEffort(),
-      userRecord,
-      botRecord,
-    });
+    for (const file of files) {
+      const index = ownerFiles.indexOf(file);
+      if (index < 0) continue;
+      ownerFiles.splice(index, 1);
+      if (file.url.startsWith("blob:")) URL.revokeObjectURL(file.url);
+    }
+    if (sessionId === currSessionId.value) {
+      if (draft.value.trim() === userText) draft.value = "";
+      replyTarget.value = null;
+      fileReferences.clearAll();
+    } else if (chatDrafts.draftFor(sessionId).trim() === userText) {
+      chatDrafts.clearDraft(sessionId);
+    }
   } catch (error) {
+    toast.error(tm("annotation.sendError"));
     console.error("Failed to send message:", error);
   } finally {
     sending.value = false;
@@ -5397,7 +5417,7 @@ async function sendCommentText(text: string): Promise<void> {
   }
 }
 
-function buildOutgoingParts(text: string): MessagePart[] {
+function buildOutgoingParts(text: string, files: typeof stagedFiles.value): MessagePart[] {
   const parts: MessagePart[] = [];
   if (replyTarget.value?.id != null) {
     parts.push({
@@ -5409,12 +5429,11 @@ function buildOutgoingParts(text: string): MessagePart[] {
   if (text) {
     parts.push({ type: "plain", text });
   }
-  stagedFiles.value.forEach((file) => {
+  files.forEach((file) => {
     parts.push({
       type: file.type,
       attachment_id: file.attachment_id,
       filename: file.filename,
-      embedded_url: file.url,
     });
   });
   return parts;
@@ -6163,7 +6182,7 @@ function onBranchToggle(collapsed: boolean) {
 }
 
 function openMessageEdit(message: ChatRecord) {
-  messageEditDraft.value = plainTextFromMessage(message);
+  messageEditDraft.value = parseImageComments(plainTextFromMessage(message)).body;
   editingMessage.value = message;
   nextTick(() => scrollToMessage(message.id));
 }
@@ -6182,7 +6201,8 @@ async function saveMessageEdit() {
     const result = await editMessage(
       currSessionId.value,
       target,
-      messageEditDraft.value,
+      [messageEditDraft.value, formatImageComments(parseImageComments(plainTextFromMessage(target)).groups)]
+        .filter(Boolean).join("\n\n"),
     );
     cancelMessageEdit();
 
@@ -6827,13 +6847,9 @@ function removeThreadFromMessages(threadId: string) {
 }
 
 async function handleFilesSelected(files: FileList | File[]) {
-  const selectedFiles = Array.from(files || []);
-  for (const file of selectedFiles) {
-    if (file.type.startsWith("image/")) {
-      await processAndUploadImage(file);
-    } else {
-      await processAndUploadFile(file);
-    }
+  const target = stagedFiles.value;
+  for (const file of Array.from(files || [])) {
+    await uploadStagedFile(file, target);
   }
 }
 
@@ -7697,7 +7713,7 @@ async function sendQueuedFollowUp(
     parts: outgoingParts,
   });
   if (!isOrdinaryUser.value) updateTitleFromText(sessionId, text);
-  sendMessageStream({
+  const accepted = await sendMessageStream({
     sessionId,
     messageId,
     configId,
@@ -7710,6 +7726,7 @@ async function sendQueuedFollowUp(
     userRecord,
     botRecord,
   });
+  if (accepted === false) throw new Error("Queued message rejected");
 }
 
 /** "Send" card action: hand the queued follow-ups to the running turn

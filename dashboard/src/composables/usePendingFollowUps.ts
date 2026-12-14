@@ -1,3 +1,4 @@
+import { parseImageComments, formatImageComments } from "@/utils/imageAnnotations";
 // Author: elecvoid243, 2026-09-01
 // ZCode-style follow-up message queue for the chat input.
 //
@@ -59,7 +60,8 @@ export function usePendingFollowUps() {
     const item = itemsFor(sessionId).find((entry) => entry.id === id);
     const trimmed = text.trim();
     if (!item || (!trimmed && !item.parts.length)) return;
-    item.text = trimmed;
+    const { groups } = parseImageComments(item.text);
+    item.text = [trimmed, formatImageComments(groups)].filter(Boolean).join("\n\n");
   }
 
   function remove(sessionId: string, id: string): void {

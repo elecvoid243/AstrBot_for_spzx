@@ -1,4 +1,4 @@
-/* Auto-generated MDI subset – 412 icons */
+/* Auto-generated MDI subset – 418 icons */
 /* Do not edit manually. Run: pnpm run subset-icons */
 
 @font-face {
@@ -492,6 +492,10 @@
   content: "\F0CFD";
 }
 
+.mdi-cursor-default-outline::before {
+  content: "\F01BF";
+}
+
 .mdi-cursor-text::before {
   content: "\F05E7";
 }
@@ -574,6 +578,14 @@
 
 .mdi-drag-vertical::before {
   content: "\F01DD";
+}
+
+.mdi-draw::before {
+  content: "\F0F49";
+}
+
+.mdi-ellipse-outline::before {
+  content: "\F0EA1";
 }
 
 .mdi-emoticon::before {
@@ -830,6 +842,10 @@
 
 .mdi-format-paint::before {
   content: "\F027C";
+}
+
+.mdi-format-text::before {
+  content: "\F0284";
 }
 
 .mdi-forum-outline::before {
@@ -1310,6 +1326,14 @@
 
 .mdi-radiobox-marked::before {
   content: "\F043E";
+}
+
+.mdi-rectangle-outline::before {
+  content: "\F0E5F";
+}
+
+.mdi-redo::before {
+  content: "\F044E";
 }
 
 .mdi-refresh::before {

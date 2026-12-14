@@ -297,3 +297,15 @@ describe("queued follow-ups and live mode use the target's prepared configuratio
     },
   );
 });
+
+it("restores finalized image attachments and comments after asynchronous rejection", async () => {
+  const s = setup();
+  const part = {type:"image",attachment_id:"composite-id"};
+  const item = s.pendingFollowUps.enqueue("background", "numbered comments", [part]);
+  s.sendMessageStream.mockResolvedValueOnce(false);
+  await s.flushPendingFollowUps("background");
+  expect(s.pendingFollowUps.itemsFor("background")).toEqual([item]);
+  await s.flushPendingFollowUps("background");
+  expect(s.sendMessageStream.mock.calls[1][0].parts).toEqual([{type:"plain",text:item.text},part]);
+  expect(s.pendingFollowUps.itemsFor("background")).toHaveLength(0);
+});

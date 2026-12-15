@@ -159,6 +159,7 @@ class InternalAgentSubStage(Stage):
                 "orchestrate_tasks",
                 "ask_user_choice",
                 "wait_for_chat_message",
+                "wait_for_chat_sessions",
             ],
         )
         notice_cfg: dict = misc_config.get("repeated_tool_call_notice", {})
@@ -354,6 +355,14 @@ class InternalAgentSubStage(Stage):
                     # Return it to the ordered inbox so a batch starts one turn.
                     await inbox.defer_session_input(event)
                     return
+            elif (
+                inbox is not None
+                and source is not None
+                and source.delivery_mode == "queue"
+            ):
+                # The runner seen at admission may have exited before dispatch.
+                await inbox.defer_session_input(event)
+                return
 
             try:
                 typing_requested = True

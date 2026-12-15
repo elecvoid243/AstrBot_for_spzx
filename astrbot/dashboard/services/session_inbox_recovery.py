@@ -39,6 +39,11 @@ async def recover_session_inboxes(chat: ChatService) -> None:
                 .where(col(inbox.status).in_(unsent))
                 .values(status="cancelled")
             )
+            await connection.execute(
+                update(inbox)
+                .where(col(inbox.completion_status) == "pending")
+                .values(completion_status="cancelled")
+            )
             return
 
         # Include earlier deliveries for budget and participant recovery, but
@@ -67,11 +72,10 @@ async def recover_session_inboxes(chat: ChatService) -> None:
             chain.sessions.update((row.source_id, row.session_id))
             chain.count = max(chain.count, row.chain_count)
             chain.max_sends = min(chain.max_sends or limit, row.chain_limit)
-            if row.source.get("remote"):
+            if row.source.get("remote") and row.source.get("kind") != "completion":
+                # Notifications are inert. Their direct grants are rechecked on consumption.
                 # A dead control channel must never become a local authority.
                 chain.stopped.add("remote-control:disconnected")
-        if not chains:
-            return
         # The authority can grant remote sends after its last local admission.
         # A lost acknowledgement cannot refund one of those reservations.
         reservations = (
@@ -105,6 +109,7 @@ async def recover_session_inboxes(chat: ChatService) -> None:
             chat.session_message_chains.add(chain)
             sessions[row.session_id] = None
 
+    await chat.retry_session_completions()
     for session_id in sessions:
         try:
             await chat.resume_session_inbox(session_id)

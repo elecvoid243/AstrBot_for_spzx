@@ -2,11 +2,12 @@
 
 import asyncio
 import hashlib
+import hmac
 import json
 import secrets
 import time
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import quote, urlencode
 from uuid import UUID, uuid4
 
@@ -14,7 +15,7 @@ import anyio
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
-from sqlmodel import col, select
+from sqlmodel import col, func, select
 
 from astrbot.builtin_stars.session_messages.tools import (
     MAX_ACTIVE_RUN_IDS,
@@ -23,9 +24,13 @@ from astrbot.builtin_stars.session_messages.tools import (
 )
 from astrbot.core.db.po import (
     ChatSessionCreation,
+    ChatSessionInboxMessage,
+    ChatSessionRemoteRequest,
     DashboardAccount,
+    PlatformMessageHistory,
     PlatformSession,
     RemoteChatAttachment,
+    RemoteChatConnection,
     RemoteChatCredential,
     RemoteChatExposure,
 )
@@ -53,6 +58,44 @@ from .auth import AuthContext, require_dashboard_user
 from .multipart import single_upload
 
 router = APIRouter(tags=["Remote Chat"])
+MAX_ADMISSION_RECEIPTS = 1024
+
+
+def _admission_receipt(
+    receipts: dict[tuple[str, str, str], dict],
+    identity: tuple[str, str, str],
+    digest: str,
+) -> dict | None:
+    """Reuse a remote request or make room for its immediate admission.
+
+    Args:
+        receipts: Shared local cache for ordinary and Agent requests.
+        identity: Authenticated scope and request ID.
+        digest: Fingerprint of the original delivery arguments.
+
+    Returns:
+        The existing receipt, or None if the caller can insert without awaiting.
+
+    Raises:
+        ApiError: Arguments conflict or all cached writes remain unresolved.
+    """
+    receipt = receipts.get(identity)
+    if receipt is not None and receipt["digest"] != digest:
+        raise ApiError("Request identity already used", status_code=409)
+    if receipt is None and len(receipts) >= MAX_ADMISSION_RECEIPTS:
+        # Either origin can make space. Never discard an unresolved write.
+        completed = next(
+            (
+                key
+                for key, value in receipts.items()
+                if value["status"] in ("accepted", "rejected")
+            ),
+            None,
+        )
+        if completed is None:
+            raise ApiError("Admission is busy", status_code=400)
+        del receipts[completed]
+    return receipt
 
 
 class RemoteTextRequest(BaseModel):
@@ -116,7 +159,15 @@ async def require_remote_account(request: Request):
     scheme, _, raw_key = request.headers.get("Authorization", "").partition(" ")
     if scheme.lower() != "remotesession" or not raw_key.strip():
         raise ApiError("Dedicated remote credential required", status_code=401)
-    account = await request.app.state.services.remote_chat.authenticate(raw_key.strip())
+    service = request.app.state.services.remote_chat
+    account, credential = await service.authenticate_credential(raw_key.strip())
+    if (
+        account.account_id,
+        credential.credential_id,
+    ) in service.return_retry_at and not request.url.path.endswith("/poll"):
+        from astrbot.dashboard.services.remote_completion import schedule_return_retries
+
+        schedule_return_retries(service, account.account_id, credential.credential_id)
     principal = DashboardPrincipal(
         account.account_id, account.resource_owner, account.role, account.username
     )
@@ -141,7 +192,10 @@ class AgentChannelRequest(BaseModel):
 
 
 class AgentChannelMessage(RemoteTextRequest):
+    notify_on_completion: bool = False
+    return_proofs: dict[str, str] = Field(default_factory=dict, max_length=256)
     session_id: str = Field(min_length=1, max_length=255)
+    delivery_mode: Literal["auto", "queue"] = "auto"
 
 
 class AgentControlDecision(BaseModel):
@@ -153,6 +207,74 @@ class AgentControlDecision(BaseModel):
 class AgentControlPoll(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     results: list[AgentControlDecision] = Field(default_factory=list, max_length=128)
+
+
+class AgentReturnRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    token: str = Field(pattern=r"^[a-f0-9]{64}$")
+    notify: bool
+
+
+@router.post("/remote-chat/agent/requests/{request_id}/return")
+async def authenticate_agent_return(
+    request_id: UUID,
+    payload: AgentReturnRequest,
+    request: Request,
+    account: DashboardAccount = Depends(require_remote_account),
+):
+    """Confirm an original request over its separately authorized return binding.
+
+    Args:
+        request_id: Server-generated outgoing request identity.
+        payload: Request-bound proof and whether a terminal outcome is ready.
+        request: Authenticated direct connection.
+        account: Account exposing the original requester's conversation.
+
+    Returns:
+        Only the verified endpoints of the original request.
+
+    Raises:
+        ApiError: Either binding, proof, account or exposure is unavailable.
+    """
+    service = request.app.state.services.remote_chat
+    service.chat.require_session_message_limit()
+    raw_key = request.headers["Authorization"].partition(" ")[2].strip()
+    _, credential = await service.authenticate_credential(raw_key)
+    expected = hmac.digest(
+        service.config["dashboard"]["jwt_secret"].encode(),
+        f"return:{credential.credential_id}:{request_id}".encode(),
+        "sha256",
+    ).hex()
+    if not hmac.compare_digest(expected, payload.token):
+        raise ApiError("Invalid return binding", status_code=403)
+    async with service.db.get_db() as connection:
+        original = await connection.scalar(
+            select(ChatSessionRemoteRequest)
+            .join(
+                RemoteChatConnection,
+                col(ChatSessionRemoteRequest.connection_id)
+                == col(RemoteChatConnection.connection_id),
+            )
+            .where(
+                ChatSessionRemoteRequest.account_id == account.account_id,
+                ChatSessionRemoteRequest.request_id == str(request_id),
+                RemoteChatConnection.account_id == account.account_id,
+                RemoteChatConnection.revision
+                == ChatSessionRemoteRequest.connection_revision,
+            )
+        )
+    if not original:
+        raise ApiError("Remote request is unavailable", status_code=404)
+    await service.check_grant(account, raw_key, original.source_id)
+    if payload.notify:
+        from astrbot.dashboard.services.remote_completion import (
+            receive_remote_completion,
+        )
+
+        return ok(
+            await receive_remote_completion(service, account, credential, original)
+        )
+    return ok({"source_id": original.source_id, "session_id": original.session_id})
 
 
 @router.post("/remote-chat/agent/channels")
@@ -224,7 +346,15 @@ async def open_agent_channel(
             "instance_name": credential.name,
         },
     }
-    return ok({"channel_id": channel_id, "limit": limit})
+    return ok(
+        {
+            "channel_id": channel_id,
+            "limit": limit,
+            "supports_queue": True,
+            "supports_returns": True,
+            "supports_request_receipts": True,
+        }
+    )
 
 
 @router.post("/remote-chat/agent/channels/{channel_id}/poll")
@@ -320,18 +450,33 @@ async def send_remote_agent_message(
         )
     await service.require_session(account, payload.session_id)
     service.chat.require_session_message_limit()
-    identity = (account.account_id, payload.session_id, str(payload.request_id))
+    identity = (
+        account.account_id,
+        "agent:" + channel["credential_id"],
+        str(payload.request_id),
+    )
     request_id = f"remote:{channel['credential_id']}:{payload.request_id}"
     digest = hashlib.sha256(
-        json.dumps([channel_id, payload.session_id, payload.text]).encode()
+        json.dumps(
+            [
+                channel["source"]["session_id"],
+                payload.session_id,
+                payload.text,
+                payload.delivery_mode,
+                *([True] if payload.notify_on_completion else []),
+            ]
+        ).encode()
     ).hexdigest()
-    receipt = service.receipts.get(identity)
-    if receipt is not None and receipt["digest"] != digest:
-        raise ApiError("Request identity already used", status_code=409)
+    receipt: dict[str, Any] | None = _admission_receipt(
+        service.receipts, identity, digest
+    )
     if receipt is None:
-        if len(service.receipts) >= 1024:
-            raise ApiError("Admission is busy", status_code=400)
-        receipt = {"status": "processing", "digest": digest, "run_id": str(uuid4())}
+        receipt = {
+            "status": "processing",
+            "digest": digest,
+            "run_id": str(uuid4()),
+            "session_id": payload.session_id,
+        }
         service.receipts[identity] = receipt
         stop_revision = service.chat.session_message_stop_revisions.get(
             payload.session_id, 0
@@ -379,6 +524,20 @@ async def send_remote_agent_message(
                     receipt.update(existing.receipt())
                     receipt["status"] = "accepted"
                     return
+                reverse = None
+                if payload.return_proofs:
+                    reverse = await service.reverse_target(
+                        account,
+                        str(payload.request_id),
+                        f"{channel_id}:{channel['key_digest']}:{payload.request_id}",
+                        payload.return_proofs,
+                        channel["source"]["session_id"],
+                        payload.session_id,
+                    )
+                if payload.notify_on_completion and not reverse:
+                    raise ChatServiceError(
+                        "notify_on_completion requires a unique authorized reverse binding"
+                    )
                 stream = await service.chat.build_chat_stream(
                     account.resource_owner,
                     {"session_id": payload.session_id, "message": payload.text},
@@ -391,6 +550,12 @@ async def send_remote_agent_message(
                         channel["chain"],
                         target_stop_revision=stop_revision,
                         remote_source=channel["source"],
+                        trusted_target_id=reverse[0] if reverse else None,
+                        return_token=reverse[1]
+                        if reverse and payload.notify_on_completion
+                        else None,
+                        notify_on_completion=payload.notify_on_completion,
+                        delivery_mode=payload.delivery_mode,
                         request_id=request_id,
                         payload_digest=digest,
                     ),
@@ -558,6 +723,8 @@ async def read_remote_agent_history(
     before_id: int | None = Query(default=None, ge=1),
     limit: int = Query(default=20, ge=1, le=50),
     message_id: str | None = Query(default=None, min_length=1, max_length=255),
+    request_id: UUID | None = Query(default=None),
+    snapshot: bool = Query(default=False),
     account: DashboardAccount = Depends(require_remote_account),
 ):
     """Read exposed display history for a directly authorized Agent caller.
@@ -568,6 +735,8 @@ async def read_remote_agent_history(
         before_id: Exclusive saved-message cursor, or None for the newest page.
         limit: Maximum saved records; the calling tool applies display budgets.
         message_id: Optional delivery ID or original collector ID to track.
+        request_id: Original remote request ID when its response was lost.
+        snapshot: Return authorized processing state without reading message bodies.
         account: Current account bound to the dedicated credential.
 
     Returns:
@@ -580,29 +749,108 @@ async def read_remote_agent_history(
     service = request.app.state.services.remote_chat
     service.chat.require_session_message_limit()
     await service.require_session(account, session_id)
-    metadata = await service.chat.get_session(
-        account.resource_owner, session_id, limit if before_id is None else 1
-    )
-    page = (
-        metadata
-        if before_id is None
-        else await service.chat.get_history_before(
-            account.resource_owner, session_id, before_id, limit
+    metadata: dict = {}
+    page: dict = {}
+    newest = None
+    if snapshot:
+        async with service.db.get_db() as connection:
+            newest = await connection.scalar(
+                select(func.max(PlatformMessageHistory.id)).where(
+                    PlatformMessageHistory.platform_id == "webchat",
+                    PlatformMessageHistory.user_id == session_id,
+                )
+            )
+    else:
+        metadata = await service.chat.get_session(
+            account.resource_owner, session_id, limit if before_id is None else 1
         )
-    )
+        page = (
+            metadata
+            if before_id is None
+            else await service.chat.get_history_before(
+                account.resource_owner, session_id, before_id, limit
+            )
+        )
     target = await service.chat.require_owned_chat_session(
         account.resource_owner, session_id
     )
     tracking = {}
+    if request_id is not None:
+        if message_id is not None:
+            raise ApiError("Use a single receipt reference", status_code=400)
+        _, credential = await service.authenticate_credential(
+            request.headers["Authorization"].partition(" ")[2].strip()
+        )
+        identity = (
+            account.account_id,
+            "agent:" + credential.credential_id,
+            str(request_id),
+        )
+        admission = service.receipts.get(identity)
+        async with service.db.get_db() as connection:
+            matches = (
+                await connection.execute(
+                    select(
+                        ChatSessionInboxMessage.message_id,
+                        ChatSessionInboxMessage.session_id,
+                    )
+                    .where(
+                        ChatSessionInboxMessage.account_id == account.account_id,
+                        ChatSessionInboxMessage.request_id
+                        == f"remote:{credential.credential_id}:{request_id}",
+                    )
+                    .limit(2)
+                )
+            ).all()
+        # An ambiguous pre-upgrade request is not proof of delivery.
+        if len(matches) == 1 and matches[0].session_id == session_id:
+            message_id = matches[0].message_id
+        if not message_id:
+            state = "unknown"
+            if (
+                not matches
+                and admission
+                and admission.get("session_id") == session_id
+                and admission["status"] in ("processing", "rejected")
+            ):
+                state = admission["status"]
+            tracking["receipt"] = {"status": state}
     if message_id:
         tracking["receipt"] = await service.chat.session_delivery_receipt(
             account.account_id, target, message_id
         )
+    if request_id is not None:
+        tracking["receipt"]["request_id"] = str(request_id)
     await service.authenticate(
         request.headers["Authorization"].partition(" ")[2].strip()
     )
     await service.require_session(account, session_id)
     service.chat.require_session_message_limit()
+    if snapshot:
+        if target.archived:
+            raise ApiError("Session is unavailable", status_code=404)
+        choice = registry.find_pending_by_umo(build_webchat_unified_msg_origin(target))
+        receipt = tracking.get("receipt", {})
+        if (
+            receipt.get("inbox_status") == "unknown"
+            and receipt.get("processing_status") == "unknown"
+            and any(
+                message_id in service.chat.chat_runs[key].dispatching_message_ids
+                for key in service.chat.chat_runs_by_session.get(session_id, ())
+                if key in service.chat.chat_runs
+            )
+        ):
+            receipt["processing_status"] = "queued"
+        return ok(
+            {
+                "supports_session_wait": True,
+                "session_id": session_id,
+                "session_status": service.chat.message_session_status(target),
+                "last_message_id": newest,
+                **({"choice_id": choice.request_id} if choice else {}),
+                **tracking,
+            }
+        )
     project = metadata.get("project") or {}
     active_run_ids = sorted(
         run_id
@@ -1243,22 +1491,10 @@ async def send_remote_text(
     digest = hashlib.sha256(
         json.dumps([payload.text, payload.attachment_ids]).encode()
     ).hexdigest()
-    receipt = service.receipts.get(identity)
-    if receipt is not None and receipt["digest"] != digest:
-        raise ApiError("Request identity already used", status_code=409)
+    receipt: dict[str, Any] | None = _admission_receipt(
+        service.receipts, identity, digest
+    )
     if receipt is None:
-        if len(service.receipts) >= 1024:
-            completed = next(
-                (
-                    key
-                    for key, value in service.receipts.items()
-                    if value["status"] != "processing"
-                ),
-                None,
-            )
-            if completed is None:
-                raise ApiError("Admission is busy", status_code=400)
-            del service.receipts[completed]
         receipt = {
             "status": "processing",
             "digest": digest,

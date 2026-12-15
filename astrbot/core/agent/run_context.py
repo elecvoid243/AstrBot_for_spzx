@@ -22,6 +22,7 @@ class ContextWrapper(Generic[TContext]):
             "wait_for_subagent",
             "orchestrate_tasks",
             "wait_for_chat_message",
+            "wait_for_chat_sessions",
         ]
     )
     """Tool names that are excluded from tool_call_timeout and wait indefinitely instead."""

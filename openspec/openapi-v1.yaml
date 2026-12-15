@@ -446,6 +446,38 @@ paths:
                 file:
                   type: string
                   format: binary
+  /api/v1/remote-chat/agent/requests/{request_id}/return:
+    post:
+      tags:
+      - Remote Chat
+      summary: Authenticate Agent Return
+      description: Verify an authorized reverse binding or signal a terminal outcome. The requester verifies the result over its own outbound binding.
+      operationId: authenticate_agent_return_api_v1_remote_chat_agent_requests__request_id__return_post
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentReturnRequest'
+      responses:
+        '200':
+          description: Verified request endpoints or a notification acknowledgement.
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+      - RemoteSessionAuth: []
   /api/v1/remote-chat/agent/channels:
     post:
       tags:
@@ -665,6 +697,8 @@ paths:
             before_id: Exclusive saved-message cursor, or None for the newest page.
             limit: Maximum saved records; the calling tool applies display budgets.
             message_id: Optional delivery ID or original collector ID to track.
+            request_id: Original remote request ID when its response was lost.
+            snapshot: Return authorized processing state without reading message bodies.
             account: Current account bound to the dedicated credential.
 
         Returns:
@@ -712,6 +746,19 @@ paths:
             maxLength: 255
           - type: 'null'
           title: Message Id
+      - name: request_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Request Id
+      - name: snapshot
+        in: query
+        required: false
+        schema: {type: boolean, default: false}
       responses:
         '200':
           description: Successful Response
@@ -11579,8 +11626,20 @@ components:
       - choice_id
       - revision
       title: ConnectionChoiceRequest
+    AgentReturnRequest:
+      type: object
+      additionalProperties: false
+      required: [token, notify]
+      properties:
+        token: {type: string, pattern: '^[a-f0-9]{64}$'}
+        notify: {type: boolean}
     AgentChannelMessage:
       properties:
+        notify_on_completion: {type: boolean, default: false}
+        return_proofs:
+          type: object
+          maxProperties: 256
+          additionalProperties: {type: string}
         text:
           type: string
           maxLength: 1000000
@@ -11595,6 +11654,13 @@ components:
           maxLength: 255
           minLength: 1
           title: Session Id
+        delivery_mode:
+          type: string
+          enum:
+          - auto
+          - queue
+          title: Delivery Mode
+          default: auto
       additionalProperties: false
       type: object
       required:
@@ -16276,18 +16342,37 @@ components:
       title: PackageAsset
       type: object
 
+    ChatSessionCompletion:
+      type: object
+      description: Outcome of the run that consumed the original message.
+      required: [message_id, processing_run_id, processing_status, result_message_id]
+      properties:
+        message_id: { type: string }
+        processing_run_id: { type: string }
+        processing_status: { type: string, enum: [completed, failed, cancelled] }
+        result_message_id: { type: integer, nullable: true }
+        error: { type: string, maxLength: 256, nullable: true }
     ChatAgentMessageSource:
       type: object
       description: Server-owned Agent source, never accepted from message request bodies.
       required: [account_id, login_name, session_id, display_name]
       properties:
-        kind: { type: string, const: agent, default: agent }
+        kind:
+          default: agent
+          anyOf:
+            - { type: string, const: agent }
+            - { type: string, const: completion }
+        completion:
+          anyOf:
+            - $ref: "#/components/schemas/ChatSessionCompletion"
+            - type: "null"
         message_id: { type: string, nullable: true, description: Delivery ID on the receiving instance. }
         account_id: { type: string }
         login_name: { type: string }
         session_id: { type: string }
         display_name: { type: string }
         remote: { type: boolean, default: false }
+        target_id: { type: string, nullable: true, description: Verified reverse binding and source session on the receiving instance. }
         connection_name: { type: string, nullable: true }
         instance_name: { type: string, nullable: true }
     ChatHistoryContent:

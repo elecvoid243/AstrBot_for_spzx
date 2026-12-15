@@ -82,6 +82,8 @@ async def test_local_and_bound_remote_inputs_share_a_running_recipient(
     credential = target[5]
     m = receiving_chat
     a, b = m.ids
+    source_id = context.context.event.session_id.rsplit("!", 1)[-1]
+    await local[3].update_platform_session(source_id, display_name="B")
     started = asyncio.Event()
     local_sent = asyncio.Event()
     remote_sent = asyncio.Event()
@@ -98,8 +100,13 @@ async def test_local_and_bound_remote_inputs_share_a_running_recipient(
             if ("LOCAL_REPORT" not in text or "REMOTE_REPORT" not in text) and len(
                 results
             ) < 2:
-                return tool_call("wait_for_chat_message", {"timeout_seconds": 3})
-            received.append(text)
+                return tool_call(
+                    "wait_for_chat_message",
+                    {"timeout_seconds": 3, "from_target_ids": ["local:" + b]}
+                    if not results
+                    else {"timeout_seconds": 3},
+                )
+            received.append(results)
         elif not results:
             return tool_call(
                 "send_chat_message", {"session_id": a, "text": "LOCAL_REPORT"}
@@ -128,7 +135,20 @@ async def test_local_and_bound_remote_inputs_share_a_running_recipient(
         receipt = json.loads(result)
         assert receipt["status"] == "accepted", receipt
         await wait_until(lambda: not m.service.chat_runs_by_session)
-        (model_input,) = received
+        (results,) = received
+        assert credential["key"] not in json.dumps(results)
+        # Wait metadata can mention the same ID as the normal input. Check
+        # readiness separately from the once-only provenance and message text.
+        statuses = []
+        model_input = ""
+        for result in results:
+            status, end = json.JSONDecoder().raw_decode(result)
+            statuses.append(status)
+            model_input += result[end:]
+        assert statuses[0]["matched_count"] == 1
+        assert statuses[0]["matches"] == [
+            {"message_id": local_receipts[0]["message_id"], "target_id": "local:" + b}
+        ]
         assert receipt["processing_run_id"] is None
         assert receipt["processing_status"] == "queued"
         query = {
@@ -153,7 +173,6 @@ async def test_local_and_bound_remote_inputs_share_a_running_recipient(
         wrong = await ReadChatSessionTool().call(context, **{**query, "session_id": b})
         assert isinstance(wrong, str)
         assert json.loads(wrong)["receipt"] == {"processing_status": "unavailable"}
-        assert credential["key"] not in model_input
         rows = (
             await m.client.get(f"/api/v1/chat/sessions/{a}", headers=m.headers)
         ).json()["data"]["history"]
@@ -168,6 +187,7 @@ async def test_local_and_bound_remote_inputs_share_a_running_recipient(
         ]
         assert sources[0]["session_id"] == b and not sources[0].get("remote")
         assert sources[1]["remote"] and sources[1]["connection_name"] == "Local binding"
+        assert [source["display_name"] for source in sources] == ["B", "B"]
         for marker in (
             "LOCAL_REPORT",
             "REMOTE_REPORT",
@@ -535,14 +555,32 @@ async def test_unknown_acceptance_is_never_refunded_or_retried(
         "connection_revision": bindings[0]["revision"],
     }
     try:
-        for _ in range(2):
-            result = await SendChatMessageTool().call(
-                context,
-                session_id=recipient.session_id,
-                text="Do not retry",
-                **selector,
-            )
-            assert "remote_acceptance_unknown" in result
+        args = dict(session_id=recipient.session_id, text="Do not retry", **selector)
+        first = await SendChatMessageTool().call(context, **args)
+        assert isinstance(first, str) and first.startswith("{"), first
+        uncertain = json.loads(first)
+        assert uncertain["status"] == "unknown"
+        assert "message_id" not in uncertain
+        raw = await ReadChatSessionTool().call(
+            context,
+            session_id=recipient.session_id,
+            request_id=uncertain["request_id"],
+            **selector,
+        )
+        assert isinstance(raw, str) and raw.startswith("{"), raw
+        verified = json.loads(raw)["receipt"]
+        assert verified["status"] == "accepted"
+        assert verified["request_id"] == uncertain["request_id"]
+        assert verified["request_id"] != verified["message_id"]
+        assert verified["input_message_id"] == json.loads(raw)["last_message_id"]
+        replay = await SendChatMessageTool().call(context, **args)
+        assert isinstance(replay, str) and replay.startswith("{"), replay
+        assert json.loads(replay)["message_id"] == verified["message_id"]
+        conflict = await SendChatMessageTool().call(
+            context, **{**args, "text": "changed"}
+        )
+        assert isinstance(conflict, str) and conflict.startswith("error:")
+        assert target[5]["key"] not in raw + replay
         assert sends == 1
         assert context.context.event.get_extra("_session_message_chain").count == 1
         target[2].astrbot_config["session_messages"]["enable"] = False
@@ -577,6 +615,10 @@ async def test_unknown_acceptance_is_never_refunded_or_retried(
         "rejected",
         "disabled-before-send",
         "channel-failed",
+        "legacy-run-only",
+        "wrong-target",
+        "wrong-message",
+        "invalid-input",
         "accepted",
     ],
 )
@@ -652,12 +694,27 @@ async def test_debug_remote_agent_write_needs_verified_receipt(
                 else "accepted",
                 "run_id": "private-remote-run",
             }
+            if boundary != "legacy-run-only":
+                data.update(
+                    session_id="other"
+                    if boundary == "wrong-target"
+                    else "remote-recipient",
+                    message_id="other"
+                    if boundary == "wrong-message"
+                    else "private-remote-run",
+                    input_message_id=True if boundary == "invalid-input" else 1,
+                    sequence=1,
+                    inbox_status="pending",
+                    processing_run_id=None,
+                    processing_status="queued",
+                    result_message_id=None,
+                )
         else:
             assert path.endswith("/history"), path
             history.append(path)
             if boundary == "history-revoked":
                 return httpx.Response(403)
-            if boundary != "accepted":
+            if boundary == "history":
                 raise httpx.ReadError("private history details", request=request)
             data = []
         return httpx.Response(200, json={"status": "ok", "data": data})

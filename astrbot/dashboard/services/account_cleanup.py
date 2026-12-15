@@ -13,6 +13,7 @@ from astrbot.core.db.po import (
     Attachment,
     ChatSessionCreation,
     ChatSessionInboxMessage,
+    ChatSessionRemoteRequest,
     ChatSessionRemoteReservation,
     ChatUIProject,
     ConversationV2,
@@ -197,6 +198,17 @@ async def delete_account_data(app, account: DashboardAccount) -> None:
         ),
     )
     async with db.get_db() as session:
+        quiet_inputs = (
+            await session.execute(
+                select(ChatSessionInboxMessage.message_id).where(
+                    ChatSessionInboxMessage.account_id == account.account_id,
+                    ChatSessionInboxMessage.status == "pending",
+                )
+            )
+        ).scalars()
+        for message_id in quiet_inputs:
+            chat.pending_session_chains.pop(message_id, None)
+            chat._pending_grant_checks.pop(message_id, None)
         sessions = list(
             (
                 await session.execute(
@@ -557,6 +569,10 @@ async def delete_account_data(app, account: DashboardAccount) -> None:
             (
                 ChatSessionInboxMessage,
                 ChatSessionInboxMessage.account_id == account.account_id,
+            ),
+            (
+                ChatSessionRemoteRequest,
+                ChatSessionRemoteRequest.account_id == account.account_id,
             ),
             (
                 ChatSessionRemoteReservation,

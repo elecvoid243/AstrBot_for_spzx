@@ -1694,6 +1694,7 @@ const liveSelection = ref<{
   thinkingEffort?: string;
 }>();
 import ChatMessageList from "@/components/chat/ChatMessageList.vue";
+import { deliveryUpdates, latestDeliveries, sessionDestinations, type SessionDestination } from "./sessionActivity";
 import SubagentPages from "@/components/chat/SubagentPages.vue";
 import ChatScrollMarkers, {
   type ChatScrollMarker,
@@ -2962,6 +2963,31 @@ const {
   },
 });
 
+provide(latestDeliveries, computed(() => deliveryUpdates(activeMessages.value)));
+provide(sessionDestinations, computed(() => {
+  const destinations = new Map<string, SessionDestination>();
+  for (const session of [...ordinarySessions.value, ...Object.values(projectSessionsById.value).flat()]) {
+    if (session.is_group || session.run_conversation || sessionArchivedFlags[session.session_id]) continue;
+    destinations.set("local:" + session.session_id, {
+      name: session.display_name || session.session_id,
+      open: () => selectSession(session.session_id),
+    });
+  }
+  if (remote.enabled.value) {
+    for (const { connection_id, revision, name } of remote.connections.value) {
+      if (remote.status[connection_id] !== "ready") continue;
+      for (const session of remote.sessions[connection_id] ?? []) {
+        if (session.archived) continue;
+        destinations.set(`remote:${connection_id}:${revision}:${session.session_id}`, {
+          name: session.display_name || session.session_id,
+          connection: name,
+          open: () => selectRemoteSession(connection_id, session.session_id),
+        });
+      }
+    }
+  }
+  return destinations;
+}));
 provide(ASSISTANT_FILE_COMMENTS, computed(() =>
   activeMessages.value.flatMap((message) =>
     isUserMessage(message) || message.content.fileChangeSourceUnavailable

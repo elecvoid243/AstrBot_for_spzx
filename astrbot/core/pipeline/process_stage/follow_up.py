@@ -249,6 +249,7 @@ def try_capture_follow_up(event: AstrMessageEvent) -> FollowUpCapture | None:
             ):
                 runner._uncaptured_user_input = True
                 runner._follow_up_event.set()
+                runner.interrupt_session_waits()
             return None
         if isinstance(component, File):
             path = component.file
@@ -259,6 +260,7 @@ def try_capture_follow_up(event: AstrMessageEvent) -> FollowUpCapture | None:
                 ):
                     runner._uncaptured_user_input = True
                     runner._follow_up_event.set()
+                    runner.interrupt_session_waits()
                 return None
             attachments.append(
                 f"[File Attachment: name {component.name or Path(path).name}, path {path}]"
@@ -274,6 +276,14 @@ def try_capture_follow_up(event: AstrMessageEvent) -> FollowUpCapture | None:
     if account is not None and event.get_extra("_dashboard_account") == account:
         source = event.get_extra("_agent_message_source")
         message_id = event.message_obj.message_id
+        if source is not None:
+            # No task switch between queueing the ticket and tagging its origin.
+            ticket.message_id = message_id
+            ticket.source_target_id = (
+                source.trusted_target_id
+                if source.remote_source
+                else "local:" + source.session_id
+            )
         human = not event.get_extra("internal_turn")
 
         def consume_input() -> None:

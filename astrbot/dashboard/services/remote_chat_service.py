@@ -3,12 +3,13 @@
 import asyncio
 import base64
 import hashlib
+import hmac
 import json
 import secrets
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
@@ -20,10 +21,12 @@ from sqlmodel import col, delete, select
 
 from astrbot import logger
 from astrbot.builtin_stars.session_messages.tools import SessionDeliveryProgress
+from astrbot.core.agent.tool import current_tool_invocation
 from astrbot.core.config.astrbot_config import AstrBotConfig
 from astrbot.core.db import BaseDatabase
 from astrbot.core.db.po import (
     ChatSessionCreation,
+    ChatSessionRemoteRequest,
     ChatSessionRemoteReservation,
     DashboardAccount,
     RemoteChatAttachment,
@@ -45,6 +48,46 @@ from astrbot.dashboard.services.chatui_project_service import (
     ChatUIProjectService,
     ChatUIProjectServiceError,
 )
+
+
+def verified_agent_receipt(raw: dict, session_id: str) -> dict:
+    """Apply the same admission checks on initial delivery and later lookup.
+
+    Args:
+        raw: Peer response for the authenticated request.
+        session_id: Expected remote target.
+
+    Returns:
+        Public receipt fields, or unknown when the response cannot prove admission.
+    """
+    if raw.get("status") in ("rejected", "processing"):
+        return {"status": raw["status"]}
+    if (
+        raw.get("status") not in ("accepted", "accepted_follow_up")
+        or raw.get("session_id") != session_id
+        or not isinstance(raw.get("message_id"), str)
+        or not raw["message_id"].strip()
+        or raw["message_id"] != raw.get("run_id")
+        or type(raw.get("input_message_id")) is not int
+        or raw["input_message_id"] <= 0
+    ):
+        return {"status": "unknown"}
+    try:
+        progress = SessionDeliveryProgress.model_validate(raw, strict=True)
+    except ValidationError:
+        return {"status": "unknown"}
+    verified = {
+        "status": "accepted",
+        "message_id": raw["message_id"],
+        "run_id": raw["run_id"],
+        "input_message_id": raw["input_message_id"],
+        **progress.model_dump(),
+    }
+    if raw.get("delivery_mode") in ("auto", "queue"):
+        verified["delivery_mode"] = raw["delivery_mode"]
+    if raw.get("notify_on_completion") is True:
+        verified["notify_on_completion"] = True
+    return verified
 
 
 class RemoteChatService:
@@ -77,7 +120,68 @@ class RemoteChatService:
         self.agent_channels: dict[str, dict] = {}
         self.agent_chains: WeakValueDictionary = WeakValueDictionary()
         self.control_tasks: set[asyncio.Task] = set()
+        # Only failed completion routes are tracked. Infinity means a bounded
+        # retry sequence is in progress, otherwise the value is its next start.
+        self.return_retry_at: dict[tuple[str, str], float] = {}
         self.outbound_controls: dict[tuple, asyncio.Task] = {}
+
+    async def agent_history(
+        self, event, connection_id: str, revision: str, session_id: str, params: dict
+    ) -> dict:
+        """Read authorized history and verify an optional sender-owned request.
+
+        Args:
+            event: Trusted ordinary Agent execution.
+            connection_id: Direct binding owned by the caller.
+            revision: Exact immutable binding revision.
+            session_id: Remote target.
+            params: Pagination and one optional receipt reference.
+
+        Returns:
+            Peer history with a credential-free receipt for the original request.
+
+        Raises:
+            ChatServiceError: The caller cannot inspect this request or target.
+        """
+        from astrbot.core.cron.webchat_turn import parse_webchat_turn_session
+
+        request_id = params.get("request_id")
+        if request_id:
+            principal = event.get_extra("_dashboard_account")
+            source_id, _ = parse_webchat_turn_session(event.unified_msg_origin)
+            async with self.db.get_db() as connection:
+                owned = await connection.scalar(
+                    select(ChatSessionRemoteRequest.request_id).where(
+                        ChatSessionRemoteRequest.request_id == request_id,
+                        ChatSessionRemoteRequest.account_id == principal.account_id,
+                        ChatSessionRemoteRequest.source_id == source_id,
+                        ChatSessionRemoteRequest.connection_id == connection_id,
+                        ChatSessionRemoteRequest.connection_revision == revision,
+                        ChatSessionRemoteRequest.session_id == session_id,
+                    )
+                )
+            if not owned:
+                raise ChatServiceError("Remote request is unavailable")
+        page = await self.agent_connection(
+            event,
+            connection_id,
+            revision,
+            "sessions/" + quote(session_id, safe="") + "/history",
+            params=params,
+        )
+        if not isinstance(page, dict) or page.get("session_id") != session_id:
+            raise ChatServiceError("Invalid remote history")
+        if request_id:
+            # An older peer can ignore the new query parameter. History alone
+            # never proves receipt, even if it contains identical text.
+            raw = page.get("receipt")
+            verified = {"request_id": request_id, "status": "unknown"}
+            if not isinstance(raw, dict) or raw.get("request_id") != request_id:
+                verified["request_receipts_supported"] = False
+            else:
+                verified.update(verified_agent_receipt(raw, session_id))
+            page["receipt"] = verified
+        return page
 
     async def send_agent_message(
         self,
@@ -87,6 +191,8 @@ class RemoteChatService:
         session_id: str,
         text: str,
         reply_to_message_id: str | None = None,
+        delivery_mode: str = "auto",
+        notify_on_completion: bool = False,
     ) -> dict:
         """Send through a direct binding while retaining origin admission control.
 
@@ -97,6 +203,8 @@ class RemoteChatService:
             session_id: Existing exposed remote ordinary conversation.
             text: Agent text, never a human choice answer.
             reply_to_message_id: Consumed input authorizing this reply or forward.
+            delivery_mode: Automatic delivery or a negotiated silent update.
+            notify_on_completion: Require a verified direct path for one terminal report.
 
         Returns:
             Credential-free acceptance receipt; execution continues independently.
@@ -128,92 +236,215 @@ class RemoteChatService:
         # as an ordinary remote target, so the same ID comparison applies here.
         if session_id == source_id:
             raise ChatServiceError("An Agent cannot send a message to its own session")
-        chain = self.chat.resolve_session_message_chain(
-            event, source_id, session_id, reply_to_message_id, remote=True
-        )
-        if (
-            len(self.agent_chains) >= 1024
-            and (principal.account_id, chain.chain_id) not in self.agent_chains
-        ):
-            raise ChatServiceError(
-                "Automatic message chain coordination capacity reached"
-            )
-        self.agent_chains[principal.account_id, chain.chain_id] = chain
-        identity = (
-            principal.account_id,
-            connection_id,
-            connection_revision,
-            chain.chain_id,
-            source_id,
-        )
-        if identity not in self.outbound_controls:
-            if len(self.outbound_controls) >= 1024:
-                raise ChatServiceError(
-                    "Automatic message chain coordination capacity reached"
-                )
-            self.outbound_controls[identity] = asyncio.create_task(
-                self.open_agent_control(
-                    event,
+        invocation = str(current_tool_invocation.get() or uuid4())
+        key = (principal.account_id, source_id, invocation)
+        digest = hashlib.sha256(
+            json.dumps(
+                [
                     connection_id,
                     connection_revision,
-                    principal,
-                    chain,
-                    source_id,
-                    identity,
-                )
-            )
-            self.outbound_controls[identity].add_done_callback(
-                lambda finished: (
-                    self.outbound_controls.pop(identity, None)
-                    if finished.cancelled() or finished.exception() is not None
-                    else None
-                )
-            )
-        channel_id = await asyncio.shield(self.outbound_controls[identity])
-        result = await self.agent_connection(
-            event,
-            connection_id,
-            connection_revision,
-            "channels/" + channel_id + "/messages",
-            payload={
-                "session_id": session_id,
-                "text": text,
-                "request_id": str(uuid4()),
-            },
-        )
-        if not isinstance(result, dict) or result.get("status") not in {
-            "accepted",
-            "rejected",
-            "unknown",
-            "processing",
-        }:
-            raise RemoteChatAcceptanceUnknown(
-                "Remote acceptance is unknown; do not blindly resend"
-            )
-        receipt = {
-            **{
-                key: result[key]
-                for key in ("status", "message_id", "run_id", "error")
-                if key in result and isinstance(result[key], str)
-            },
+                    session_id,
+                    text,
+                    delivery_mode,
+                    reply_to_message_id,
+                    *([True] if notify_on_completion else []),
+                ]
+            ).encode()
+        ).hexdigest()
+        location = {
             "session_id": session_id,
             "connection_id": connection_id,
             "connection_revision": connection_revision,
         }
-        # Older peers omit the saved input ID; a wrong type is not a baseline.
-        if (
-            type(result.get("input_message_id")) is int
-            and result["input_message_id"] > 0
-        ):
-            receipt["input_message_id"] = result["input_message_id"]
-        if "processing_status" in result:
+        async with self.chat._delivery_locks.setdefault(key, asyncio.Lock()):
+            async with self.db.get_db() as connection:
+                existing = await connection.get(ChatSessionRemoteRequest, key)
+            if existing:
+                if existing.payload_digest != digest:
+                    raise ChatServiceError(
+                        "Request identity already used with different arguments"
+                    )
+                page = await self.agent_history(
+                    event,
+                    connection_id,
+                    connection_revision,
+                    session_id,
+                    {"limit": 1, "request_id": existing.request_id},
+                )
+                return {**location, **page["receipt"]}
+
+            chain = self.chat.resolve_session_message_chain(
+                event,
+                source_id,
+                session_id,
+                reply_to_message_id,
+                remote_target_id=f"remote:{connection_id}:{connection_revision}:{session_id}",
+            )
+            if (
+                len(self.agent_chains) >= 1024
+                and (principal.account_id, chain.chain_id) not in self.agent_chains
+            ):
+                raise ChatServiceError(
+                    "Automatic message chain coordination capacity reached"
+                )
+            self.agent_chains[principal.account_id, chain.chain_id] = chain
+            identity = (
+                principal.account_id,
+                connection_id,
+                connection_revision,
+                chain.chain_id,
+                source_id,
+            )
+            if identity not in self.outbound_controls:
+                if len(self.outbound_controls) >= 1024:
+                    raise ChatServiceError(
+                        "Automatic message chain coordination capacity reached"
+                    )
+                self.outbound_controls[identity] = asyncio.create_task(
+                    self.open_agent_control(
+                        event,
+                        connection_id,
+                        connection_revision,
+                        principal,
+                        chain,
+                        source_id,
+                        identity,
+                    )
+                )
+                self.outbound_controls[identity].add_done_callback(
+                    lambda finished: (
+                        self.outbound_controls.pop(identity, None)
+                        if finished.cancelled() or finished.exception() is not None
+                        else None
+                    )
+                )
+            opened = await asyncio.shield(self.outbound_controls[identity])
+            if delivery_mode == "queue" and opened.get("supports_queue") is not True:
+                raise ChatServiceError(
+                    "This remote connection does not support queue delivery"
+                )
+            channel_id = opened["channel_id"]
+            # Persist the correlation ID before network I/O. If the process
+            # dies after this commit, a retry may only inspect the same request.
+            request = ChatSessionRemoteRequest(
+                account_id=principal.account_id,
+                source_id=source_id,
+                invocation_id=invocation,
+                payload_digest=digest,
+                completion_status="pending" if notify_on_completion else None,
+                **location,
+            )
+            proofs = {}
+            if opened.get("supports_returns") is True:
+                async with self.db.get_db() as connection:
+                    owner = await connection.get(DashboardAccount, principal.account_id)
+                    if not owner or not owner.enabled:
+                        raise ChatServiceError("Source account is unavailable")
+                    outbound = await connection.get(RemoteChatConnection, connection_id)
+                    if (
+                        not outbound
+                        or outbound.account_id != principal.account_id
+                        or outbound.revision != connection_revision
+                    ):
+                        raise ChatServiceError("Connection changed during request")
+                    credentials = (
+                        (
+                            await connection.execute(
+                                select(RemoteChatCredential).where(
+                                    RemoteChatCredential.account_id
+                                    == principal.account_id,
+                                    RemoteChatCredential.account_token_version
+                                    == owner.token_version,
+                                    col(RemoteChatCredential.revoked).is_(False),
+                                )
+                            )
+                        )
+                        .scalars()
+                        .all()
+                    )
+                if credentials:
+                    try:
+                        await self.require_session(owner, source_id)
+                    except ApiError:
+                        credentials = []
+                if credentials:
+                    # Neither a forwarded request nor another credential on the
+                    # same account can reuse this channel-specific proof.
+                    try:
+                        forward_key = self.connection_key(outbound)
+                    except ApiError:
+                        raise ChatServiceError("Connection is unavailable") from None
+                    forward_hash = hashlib.sha256(forward_key.encode()).hexdigest()
+                    challenge = f"{channel_id}:{forward_hash}:{request.request_id}"
+                    for credential in credentials[:256]:
+                        # A challenge changes on every request. The receiver can
+                        # match its own outbound key without learning any verifier.
+                        hint = hmac.digest(
+                            credential.key_hash.encode(),
+                            challenge.encode(),
+                            "sha256",
+                        ).hex()
+                        proofs[hint] = hmac.digest(
+                            self.config["dashboard"]["jwt_secret"].encode(),
+                            f"return:{credential.credential_id}:{request.request_id}".encode(),
+                            "sha256",
+                        ).hex()
+            if notify_on_completion and not proofs:
+                raise ChatServiceError(
+                    "This remote connection does not support notify_on_completion without a verified reverse binding"
+                )
+            async with self.db.get_db() as connection, connection.begin():
+                connection.add(request)
+            if event.get_extra("agent_stop_requested") or chain.is_stopped_for(
+                session_id
+            ):
+                raise ChatServiceError(
+                    "This automatic message chain was stopped by the user"
+                )
+            receipt: dict = {**location, "request_id": request.request_id}
+            if opened.get("supports_request_receipts") is not True:
+                receipt["request_receipts_supported"] = False
             try:
-                progress = SessionDeliveryProgress.model_validate(result, strict=True)
-            except ValidationError:
-                # Preserve a verified admission even if optional progress is unusable.
-                receipt["processing_status"] = "unavailable"
-            else:
-                receipt.update(progress.model_dump())
+                result = await self.agent_connection(
+                    event,
+                    connection_id,
+                    connection_revision,
+                    "channels/" + channel_id + "/messages",
+                    payload={
+                        "session_id": session_id,
+                        "text": text,
+                        "request_id": request.request_id,
+                        **({"return_proofs": proofs} if proofs else {}),
+                        **(
+                            {"notify_on_completion": True}
+                            if notify_on_completion
+                            else {}
+                        ),
+                        **(
+                            {"delivery_mode": "queue"}
+                            if delivery_mode == "queue"
+                            else {}
+                        ),
+                    },
+                )
+            except RemoteChatAcceptanceUnknown:
+                return {**receipt, "status": "unknown"}
+        if (
+            not isinstance(result, dict)
+            or result.get("request_id", request.request_id) != request.request_id
+        ):
+            return {**receipt, "status": "unknown"}
+        receipt.update(verified_agent_receipt(result, session_id))
+        if (
+            notify_on_completion
+            and receipt["status"] == "accepted"
+            and receipt.get("notify_on_completion") is not True
+        ):
+            return {**location, "request_id": request.request_id, "status": "unknown"}
+        if receipt["status"] in ("processing", "rejected"):
+            for field in ("error", "run_id"):
+                if isinstance(result.get(field), str):
+                    receipt[field] = result[field]
         return receipt
 
     async def open_agent_control(
@@ -238,7 +469,7 @@ class RemoteChatService:
             identity: Account, binding, chain and source scoped reuse key.
 
         Returns:
-            Private remote mailbox capability, excluded from tool results.
+            Private mailbox and negotiated capabilities, excluded from tool results.
 
         Raises:
             ChatServiceError: Joining or maintaining the authoritative budget fails.
@@ -363,7 +594,7 @@ class RemoteChatService:
         task = asyncio.create_task(control(), name="remote_chain_control")
         self.control_tasks.add(task)
         task.add_done_callback(self.control_tasks.discard)
-        return channel_id
+        return opened
 
     def require_enabled(self) -> None:
         """Gate new inbound and outbound remote operations using live config.
@@ -1291,6 +1522,101 @@ class RemoteChatService:
                 self.grant_revisions.get(account.account_id, 0) + 1
             )
 
+    def connection_key(self, row: RemoteChatConnection) -> str:
+        """Read a dedicated key only for server-side binding operations.
+
+        Args:
+            row: An authorized direct outbound binding.
+
+        Returns:
+            The secret used for the connection and its per-request proof.
+
+        Raises:
+            ApiError: The stored key cannot be decrypted.
+        """
+        try:
+            cipher = Fernet(
+                base64.urlsafe_b64encode(
+                    hashlib.sha256(
+                        self.config["dashboard"]["jwt_secret"].encode()
+                    ).digest()
+                )
+            )
+            return cipher.decrypt(row.encrypted_key.encode()).decode()
+        except InvalidToken:
+            raise ApiError(
+                "Replace this connection's key",
+                status_code=409,
+                data={"code": "remote_unauthorized"},
+            ) from None
+
+    async def reverse_target(
+        self,
+        account,
+        request_id: str,
+        challenge: str,
+        proofs: dict,
+        source_id: str,
+        session_id: str,
+    ) -> tuple[str, str] | None:
+        """Authenticate a source via a unique direct binding and its live sender.
+
+        Args:
+            account: Credential owner receiving the message.
+            request_id: Correlation ID of the original sender's invocation.
+            challenge: Channel, original credential digest and request identity.
+            proofs: Opaque hints signed by the originating server.
+            source_id: Declared source that must match the original request.
+            session_id: Local recipient of the original request.
+
+        Returns:
+            Trusted discovery ID and private confirmation token, if verified.
+        """
+        async with self.db.get_db() as connection:
+            bindings = (
+                (
+                    await connection.execute(
+                        select(RemoteChatConnection).where(
+                            RemoteChatConnection.account_id == account.account_id
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        matches = []
+        for binding in bindings:
+            try:
+                key = self.connection_key(binding)
+            except ApiError:
+                continue
+            digest = hashlib.sha256(key.encode()).hexdigest()
+            hint = hmac.digest(digest.encode(), challenge.encode(), "sha256").hex()
+            if hint in proofs:
+                matches.append((binding, proofs[hint]))
+        # Never guess between aliases by display name or session ID.
+        if len(matches) != 1:
+            return None
+        binding, token = matches[0]
+        try:
+            result = await self.read_connection(
+                account,
+                binding.connection_id,
+                f"agent/requests/{request_id}/return",
+                method="POST",
+                revision=binding.revision,
+                payload={"token": token, "notify": False},
+            )
+        except ApiError:
+            return None
+        if (
+            not isinstance(result, dict)
+            or result.get("source_id") != source_id
+            or result.get("session_id") != session_id
+        ):
+            return None
+        return f"remote:{binding.connection_id}:{binding.revision}:{source_id}", token
+
     async def read_connection(
         self,
         account: DashboardAccount,
@@ -1339,21 +1665,7 @@ class RemoteChatService:
                 status_code=409,
                 data={"code": "remote_unavailable"},
             )
-        try:
-            cipher = Fernet(
-                base64.urlsafe_b64encode(
-                    hashlib.sha256(
-                        self.config["dashboard"]["jwt_secret"].encode()
-                    ).digest()
-                )
-            )
-            key = cipher.decrypt(row.encrypted_key.encode()).decode()
-        except InvalidToken:
-            raise ApiError(
-                "Replace this connection's key",
-                status_code=409,
-                data={"code": "remote_unauthorized"},
-            ) from None
+        key = self.connection_key(row)
         if stream:
             return self.connection_events(account, row, key, path)
         received_message_response = False

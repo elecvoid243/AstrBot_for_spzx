@@ -820,6 +820,22 @@ class PlatformMessageHistory(TimestampMixin, SQLModel, table=True):
     )
 
 
+class ChatSessionRemoteRequest(SQLModel, table=True):
+    """Sender-side identity for checking an uncertain delivery without resending."""
+
+    __tablename__: str = "chat_session_remote_requests"  # pyright: ignore[reportIncompatibleVariableOverride]
+
+    account_id: str = Field(primary_key=True)
+    source_id: str = Field(primary_key=True)
+    invocation_id: str = Field(primary_key=True)
+    request_id: str = Field(default_factory=lambda: str(uuid.uuid4()), unique=True)
+    connection_id: str
+    connection_revision: str
+    session_id: str
+    payload_digest: str
+    completion_status: str | None = None
+
+
 class ChatSessionRemoteReservation(SQLModel, table=True):
     """Origin decision recorded before a peer may spend a chain reservation."""
 
@@ -851,6 +867,9 @@ class ChatSessionInboxMessage(TimestampMixin, SQLModel, table=True):
     reply_to_message_id: str | None = None
     delivery_mode: str = "auto"
     notify_on_completion: bool = False
+    # Null keeps pre-upgrade inputs outside the notification lifecycle.
+    completion_status: str | None = None
+    remote_return: dict | None = Field(default=None, sa_type=JSON, repr=False)
     creation: dict | None = Field(default=None, sa_type=JSON)
     follow_up: bool
     status: str = "claimed"
@@ -879,6 +898,8 @@ class ChatSessionInboxMessage(TimestampMixin, SQLModel, table=True):
             "input_message_id": self.input_message_id,
             "detail_path": f"/#/chat/{self.session_id}",
             "sequence": self.sequence,
+            "delivery_mode": self.delivery_mode,
+            "notify_on_completion": self.notify_on_completion,
             "inbox_status": self.status,
             "processing_run_id": self.processing_run_id,
             "processing_status": self.processing_status

@@ -2199,6 +2199,9 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
 
         effective_timeout = tool_call_timeout or run_context.tool_call_timeout
         from astrbot.builtin_stars.session_messages.tools import WaitForChatMessageTool
+        from astrbot.builtin_stars.session_messages.wait_sessions import (
+            WaitForChatSessionsTool,
+        )
         from astrbot.core.agent_teams.autonomous_tools import TeamManageTool
 
         waiting_for_members = (
@@ -2228,7 +2231,10 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                     if (
                         tool.name in run_context.tool_call_timeout_exclude
                         or waiting_for_members
-                        or isinstance(tool, WaitForChatMessageTool)
+                        or isinstance(
+                            getattr(tool, "_wrapped", tool),
+                            (WaitForChatMessageTool, WaitForChatSessionsTool),
+                        )
                     ):
                         # Excluded tools wait indefinitely: they manage their own
                         # waiting (e.g. polling a subagent or waiting for user

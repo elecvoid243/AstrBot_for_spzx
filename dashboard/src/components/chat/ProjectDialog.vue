@@ -30,7 +30,7 @@
                     hide-details
                     class="mb-1"
                     persistent-hint
-                    :hint="tm('project.spcode.pathHint')"
+                    :hint="tm('project.workspaceStatus.pathHint')"
                 >
                     <template #append-inner>
                         <v-btn
@@ -125,9 +125,6 @@ export interface Project {
     workspace_type?: WorkspaceType;
     workspace_path?: string | null;
     resolved_workspace_path?: string | null;
-    /** Legacy per-project load flags; no longer read (2026-11-07). */
-    spcode_no_agentsmd?: boolean;
-    spcode_no_codegraph?: boolean;
     created_at: string;
     updated_at: string;
 }

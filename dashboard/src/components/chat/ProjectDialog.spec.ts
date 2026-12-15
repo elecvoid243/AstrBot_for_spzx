@@ -142,7 +142,7 @@ describe("ProjectDialog workspace path", () => {
   });
 
   it("opens an existing custom project without resurrecting legacy flags", async () => {
-    const wrapper = await mountDialog({
+    const legacyProject = {
       project_id: "p-1",
       title: "demo",
       workspace_type: "custom",
@@ -151,7 +151,8 @@ describe("ProjectDialog workspace path", () => {
       spcode_no_codegraph: false,
       created_at: "",
       updated_at: "",
-    });
+    } as const;
+    const wrapper = await mountDialog(legacyProject);
 
     expect(wrapper.findAll('input[type="checkbox"]')).toHaveLength(0);
     const payload = await fillAndSave(wrapper);

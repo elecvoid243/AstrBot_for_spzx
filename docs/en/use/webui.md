@@ -538,7 +538,7 @@ wait_for_chat_sessions(
 )
 ```
 
-The default `any` returns on the first new outcome. Use `all` for all outcomes, including failures and cancellations. Copy each result's `cursor` into that target's `after_cursor` to continue without repeating an outcome. A human choice, lost access or an uncertain result returns `attention`. Check the status and saved history position for each target. Human input and stop requests interrupt the wait. The default timeout is 30 seconds, with a maximum of 3,600. Zero returns a snapshot. A timeout returns current statuses and leaves the recipients running.
+The default `any` returns on the first new outcome. Use `all` for all outcomes, including failures and cancellations. Copy each result's `cursor` into that target's `after_cursor` to continue without repeating an outcome. A human choice, lost access or an uncertain result returns `attention`. A queued delivery held for a human reply keeps `status=queued` and reports `blocked_by=waiting_for_user`. If a target is deleted, its previous cursor lets the same caller continue with `unavailable` and no history for that target. Check the status and saved history position for each target. Human input and stop requests interrupt the wait. The default timeout is 30 seconds, with a maximum of 3,600. Zero returns a snapshot. A timeout returns current statuses and leaves the recipients running.
 
 ### Ask the Agent to create a conversation
 

@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import hmac
 import json
 from dataclasses import dataclass, field
 
@@ -156,11 +157,6 @@ class WaitForChatSessionsTool(FunctionTool[AstrAgentContext]):
                 return "error: Use distinct targets"
             selectors[sid] = target
         try:
-            if timeout == 0:
-                items = await self._snapshot(
-                    service, agent.event, selectors, initial=True
-                )
-                return json.dumps({"status": "snapshot", "targets": items})
             runner = (agent.extra or {}).get("main_agent_runner")
             if (
                 runner is None
@@ -168,6 +164,11 @@ class WaitForChatSessionsTool(FunctionTool[AstrAgentContext]):
                 is not agent
             ):
                 return "error: An ordinary ChatUI main Agent execution is required"
+            if timeout == 0:
+                items = await self._snapshot(
+                    service, agent.event, selectors, initial=True
+                )
+                return json.dumps({"status": "snapshot", "targets": items})
             return await self._wait(service, context, runner, selectors, mode, timeout)
         except (ChatServiceError, ValueError) as exc:
             return f"error: {exc}"
@@ -221,7 +222,7 @@ class WaitForChatSessionsTool(FunctionTool[AstrAgentContext]):
                 if changed.is_set() and loop.time() < deadline:
                     continue
                 fresh = [
-                    item["status"]
+                    item.get("blocked_by", item["status"])
                     for selector, item in zip(selectors.values(), items, strict=True)
                     if item["cursor"] != selector.get("after_cursor")
                 ]
@@ -287,8 +288,32 @@ class WaitForChatSessionsTool(FunctionTool[AstrAgentContext]):
             and session.platform_id == "webchat"
             and not session.is_group
         }
-        if initial and sessions.keys() != selectors.keys():
-            raise ValueError("Target must be another accessible ordinary session")
+        # Bind each cursor to its original caller and selector. A cursor
+        # never grants access to current session data.
+        # A deleted target can then resume as unavailable without disclosing
+        # whether arbitrary foreign or nonexistent sessions exist.
+        secret = service.core_lifecycle.astrbot_config["dashboard"][
+            "jwt_secret"
+        ].encode()
+        scopes = {}
+        for sid, query in selectors.items():
+            scope = [
+                self.name,
+                account.account_id,
+                source,
+                sid,
+                query.get("message_id", query.get("run_id")),
+            ]
+            scopes[sid] = json.dumps(scope).encode()
+            if initial and sid not in sessions:
+                state, _, tag = query.get("after_cursor", "").partition(".")
+                expected = hmac.digest(
+                    secret, scopes[sid] + state.encode(), "sha256"
+                ).hex()
+                if not hmac.compare_digest(tag.encode(), expected.encode()):
+                    raise ValueError(
+                        "Target must be another accessible ordinary session"
+                    )
         sessions = {
             sid: session for sid, session in sessions.items() if not session.archived
         }
@@ -359,7 +384,7 @@ class WaitForChatSessionsTool(FunctionTool[AstrAgentContext]):
                 if reference
                 else item.get("last_message_id"),
             ]
-            if status == "waiting_for_user":
+            if status in ("waiting_for_user", "queued"):
                 from astrbot.core.tools.interactive_choice_registry import registry
                 from astrbot.dashboard.services.chat_service import (
                     build_webchat_unified_msg_origin,
@@ -370,7 +395,13 @@ class WaitForChatSessionsTool(FunctionTool[AstrAgentContext]):
                 )
                 if choice:
                     marker.append(choice.request_id)
-            item["cursor"] = hashlib.sha256(json.dumps(marker).encode()).hexdigest()
+                    if status == "queued":
+                        # This question belongs to the target's current turn. The
+                        # assignment itself still has no confirmed processing run.
+                        item["blocked_by"] = "waiting_for_user"
+            state = hashlib.sha256(json.dumps(marker).encode()).hexdigest()
+            tag = hmac.digest(secret, scopes[sid] + state.encode(), "sha256").hex()
+            item["cursor"] = f"{state}.{tag}"
             item["status"] = status
             items.append(item)
         return items

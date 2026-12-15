@@ -28,7 +28,9 @@ import { useSpcodeOperationProgress } from "@/composables/useSpcodeOperationProg
 import { useSpcodeCodegraphStatus } from "@/composables/useSpcodeCodegraphStatus";
 import { useTcMemoryStatus } from "@/composables/useTcMemoryStatus";
 import { useSpcodeVivadoStatus } from "@/composables/useSpcodeVivadoStatus";
-import { useSpcodeWorktrees } from "@/composables/useSpcodeWorktrees";
+import { useSpcodeWorktrees, type WorktreeAddParams } from "@/composables/useSpcodeWorktrees";
+import { classifyWorktreeReason } from "@/composables/parseSpcodeWorktreeManagement";
+import WorktreeCreateDialog from "./message_list_comps/WorktreeCreateDialog.vue";
 import type { SpcodeGitWorktree } from "@/composables/parseSpcodeWorktrees";
 
 const props = withDefaults(defineProps<{ consumerOnly?: boolean; pluginEnabled?: boolean }>(), { consumerOnly: false, pluginEnabled: true });
@@ -298,6 +300,42 @@ const worktreeList = computed(() => {
   const s = worktrees.state.value;
   return s.kind === "ok" ? s.snapshot.worktrees : [];
 });
+const mainCheckout = computed(() => worktreeList.value.find(wt => wt.isMain));
+const createOpen = ref(false);
+const createError = ref("");
+const morePath = ref("");
+const removing = ref<SpcodeGitWorktree | null>(null);
+const management = "spcodeProjectLoad.diffSidebar.worktreeMgmt";
+watch([() => status.value.umo, () => status.value.directory], () => {
+  createOpen.value = false;
+  morePath.value = "";
+  removing.value = null;
+});
+
+async function manageWorktree(
+  action: "add" | "lock" | "unlock" | "remove",
+  params: WorktreeAddParams,
+): Promise<void> {
+  if (isSelectingWorktree.value || !canListWorktrees.value) return;
+  isSelectingWorktree.value = true;
+  createError.value = "";
+  morePath.value = "";
+  const branch = params.branch ?? pathBasename(params.path);
+  const result = await worktrees[action](params);
+  isSelectingWorktree.value = false;
+  removing.value = null;
+  if (!result.ok) {
+    if (result.reason === "aborted") return;
+    const meta = classifyWorktreeReason(result.reason, action);
+    const message = tm(`spcodeProjectLoad.diffSidebar.${meta.i18nKey}`, { reason: result.reason });
+    if (action === "add") createError.value = message;
+    else showBubble(message);
+    return;
+  }
+  createOpen.value = false;
+  showBubble(tm(`${management}.${action === "add" ? "create" : action}.success`, { branch }));
+}
+
 const activeWorktree = computed(() => {
   const s = worktrees.state.value;
   if (status.value.activeWorktree !== undefined) return status.value.activeWorktree;
@@ -314,6 +352,7 @@ const worktreesFailed = computed(() => worktrees.state.value.kind === "error");
 // 打开下拉时刷新列表(worktree 增删多发生在 GitDiffSidebar/外部,这里不轮询;
 // 项目加载/切换由 useSpcodeWorktrees 内部的 umo/directory watcher 自动刷新)。
 watch(menuOpen, (open) => {
+  if (!open) morePath.value = "";
   if (open && canListWorktrees.value) void worktrees.refresh();
 });
 
@@ -492,6 +531,34 @@ function handleManageProject(): void {
 
 <template>
   <div class="sp-chip-wrap">
+    <WorktreeCreateDialog
+      v-if="canListWorktrees"
+      v-model="createOpen"
+      :main-worktree-path="mainCheckout?.path"
+      :is-submitting="isSelectingWorktree"
+      :error="createError"
+      @submit="manageWorktree('add', $event)"
+    />
+    <v-dialog v-if="removing" :model-value="true" persistent max-width="470">
+      <v-card>
+        <v-card-title class="text-h3 pa-4 pb-0 pl-6">
+          {{ tm(`${management}.remove.confirmTitle`) }}
+        </v-card-title>
+        <v-card-text class="text-break">
+          {{ tm(`${management}.remove.confirmMessageWithPath`, { path: removing.path, branch: worktreeLabel(removing) }) }}
+        </v-card-text>
+        <v-card-actions>
+          <v-spacer />
+          <v-btn variant="text" :disabled="isSelectingWorktree" @click="removing = null">
+            {{ tm(`${management}.remove.cancel`) }}
+          </v-btn>
+          <v-btn class="sp-wt-confirm" variant="tonal" color="error" :loading="isSelectingWorktree"
+            @click="manageWorktree('remove', { path: removing.path, branch: worktreeLabel(removing) })">
+            {{ tm(`${management}.remove.confirm`) }}
+          </v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
     <v-dialog v-if="showMissingGit" v-model="showMissingGit" max-width="480">
       <v-card>
         <v-card-title class="text-h3 pa-4 pb-0 pl-6">
@@ -654,8 +721,14 @@ function handleManageProject(): void {
             </div>
             <template v-if="canListWorktrees">
               <div class="sp-menu-divider"></div>
-              <div class="sp-menu-title">
+              <div class="sp-menu-title d-flex align-center justify-space-between">
                 {{ tm("spcodeProjectLoad.indicator.worktreeMenuTitle") }}
+                <button class="sp-wt-create" type="button"
+                  :disabled="isSelectingWorktree || !mainCheckout"
+                  @click.stop="createError = ''; createOpen = true">
+                  <v-icon size="13">mdi-plus</v-icon>
+                  {{ tm(`${management}.addButton`) }}
+                </button>
               </div>
               <div class="sp-wt-hint">
                 {{ tm("spcodeProjectLoad.indicator.worktreeMenuHint") }}
@@ -686,40 +759,60 @@ function handleManageProject(): void {
                 {{ tm("spcodeProjectLoad.indicator.worktreeLoading") }}
               </div>
               <template v-else-if="worktreeList.length">
-                <button
-                  v-for="wt in worktreeList"
-                  :key="wt.path"
-                  type="button"
-                  class="sp-wt-row"
-                  :class="{
-                    'sp-wt-row--selected': activeWorktree === wt.path,
-                  }"
-                  :title="wt.path"
-                  :disabled="isSelectingWorktree || wt.prunable"
-                  @click="selectWorktree(wt.path)"
-                >
-                  <v-icon size="14" class="sp-wt-row__icon">{{
-                    wt.isMain
-                      ? "mdi-home"
-                      : wt.locked
-                        ? "mdi-lock"
-                        : "mdi-source-branch"
-                  }}</v-icon>
-                  <span class="sp-wt-row__label">{{ worktreeLabel(wt) }}</span>
-                  <span v-if="wt.isMain" class="sp-wt-row__badge">{{
-                    tm("spcodeProjectLoad.indicator.worktreeMainBadge")
-                  }}</span>
-                  <span v-else-if="!wt.branch" class="sp-wt-row__badge">{{
-                    tm("spcodeProjectLoad.indicator.worktreeDetachedBadge")
-                  }}</span>
-                  <v-icon
-                    v-if="activeWorktree === wt.path"
-                    size="14"
-                    class="sp-wt-row__check"
-                  >
-                    mdi-check
-                  </v-icon>
-                </button>
+                <div v-for="wt in worktreeList" :key="wt.path">
+                  <div class="d-flex align-center">
+                    <button
+                      type="button"
+                      class="sp-wt-row"
+                      :class="{
+                        'sp-wt-row--selected': activeWorktree === wt.path,
+                      }"
+                      :title="wt.path"
+                      :disabled="isSelectingWorktree || wt.prunable"
+                      @click="selectWorktree(wt.path)"
+                    >
+                      <v-icon size="14" class="sp-wt-row__icon">{{
+                        wt.isMain
+                          ? "mdi-home"
+                          : wt.locked
+                            ? "mdi-lock"
+                            : "mdi-source-branch"
+                      }}</v-icon>
+                      <span class="sp-wt-row__label">{{ worktreeLabel(wt) }}</span>
+                      <span v-if="wt.isMain" class="sp-wt-row__badge">{{
+                        tm("spcodeProjectLoad.indicator.worktreeMainBadge")
+                      }}</span>
+                      <span v-else-if="!wt.branch" class="sp-wt-row__badge">{{
+                        tm("spcodeProjectLoad.indicator.worktreeDetachedBadge")
+                      }}</span>
+                      <v-icon
+                        v-if="activeWorktree === wt.path"
+                        size="14"
+                        class="sp-wt-row__check"
+                      >
+                        mdi-check
+                      </v-icon>
+                    </button>
+                    <button v-if="!wt.isMain && !wt.prunable" class="sp-wt-more"
+                      type="button" :disabled="isSelectingWorktree"
+                      :aria-label="tm(`${management}.contextMenu.ariaLabel`)"
+                      :aria-expanded="morePath === wt.path"
+                      @click.stop="morePath = morePath === wt.path ? '' : wt.path">
+                      <v-icon size="16">mdi-dots-horizontal</v-icon>
+                    </button>
+                  </div>
+                  <div v-if="morePath === wt.path" class="d-flex justify-end ga-2">
+                    <button type="button" :class="wt.locked ? 'sp-wt-unlock' : 'sp-wt-lock'"
+                      @click.stop="manageWorktree(wt.locked ? 'unlock' : 'lock', { path: wt.path, branch: worktreeLabel(wt) })">
+                      {{ tm(`${management}.contextMenu.${wt.locked ? 'unlock' : 'lock'}`) }}
+                    </button>
+                    <button type="button" class="sp-wt-remove"
+                      :disabled="!!wt.locked || wt.path === activeWorktree"
+                      @click.stop="removing = wt; morePath = ''">
+                      {{ tm(`${management}.contextMenu.remove`) }}
+                    </button>
+                  </div>
+                </div>
               </template>
               <div
                 v-else-if="worktreesFailed"
@@ -1061,6 +1154,18 @@ function handleManageProject(): void {
 }
 
 /* ── Worktree rows ── */
+.sp-wt-create, .sp-wt-more, .sp-wt-lock, .sp-wt-unlock, .sp-wt-remove {
+  flex: none;
+  padding: 5px 7px;
+  border-radius: 7px;
+  color: rgb(var(--v-theme-primary));
+  font-size: 12px;
+}
+.sp-wt-remove { color: rgb(var(--v-theme-error)); }
+.sp-wt-create:hover, .sp-wt-more:hover, .sp-wt-lock:hover,
+.sp-wt-unlock:hover, .sp-wt-remove:hover { background: var(--sp-ghost-hover-bg); }
+.sp-chip-wrap button:disabled { opacity: 0.5; }
+
 .sp-wt-row {
   display: flex;
   align-items: center;

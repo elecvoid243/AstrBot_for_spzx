@@ -83,5 +83,5 @@ export function parseSpcodeGitWorktrees(
 export function defaultWorktreePath(mainRoot: string, branch: string): string {
   if (!mainRoot || !branch.trim()) return "";
   const sep = mainRoot.includes("\\") ? "\\" : "/";
-  return `${mainRoot}.worktrees${sep}${branch.trim().replaceAll("/", "-")}`;
+  return `${mainRoot}.worktrees${sep}${branch.trim().replace(/\//g, "-")}`;
 }

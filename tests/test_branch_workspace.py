@@ -86,6 +86,13 @@ async def test_branch_takes_current_checkout_at_creation(configured_chat, trees)
             f"/api/v1/chat/projects/{project_id}/sessions", headers=headers
         )
     ).json()["data"] == before
+    blocked = await client.post(
+        url,
+        headers=headers,
+        json={"mode": "new", "branch": "nested", "path": str(feature / "nested")},
+    )
+    assert blocked.json()["status"] == "error"
+    assert not (feature / "nested").exists()
     inherited = (await client.post(url, headers=headers)).json()["data"]["session_id"]
     new = await client.post(
         url,
@@ -97,10 +104,21 @@ async def test_branch_takes_current_checkout_at_creation(configured_chat, trees)
     again = await client.post(
         url,
         headers=headers,
-        json={"mode": "new", "branch": preview["branch"], "automatic": True},
+        json={
+            "mode": "new",
+            "branch": preview["branch"],
+            "automatic": True,
+            "include_uncommitted": False,
+        },
     )
     assert again.json()["status"] == "ok", again.text
     assert again.json()["data"]["worktree_path"] != preview["path"]
+    clean = Path(again.json()["data"]["worktree_path"])
+    assert (clean / "app/name.txt").read_text(encoding="utf-8") == "main"
+    assert (Path(preview["path"]) / "app/name.txt").read_text(
+        encoding="utf-8"
+    ) == "feature"
+    assert (feature / "app/name.txt").read_text(encoding="utf-8") == "feature"
     assert (await resolve_run_workspace(umo, db)).cwd == feature / "app"
     reset = await client.post(
         ACTIVATE, headers=headers, json={"umo": umo, "path": None}

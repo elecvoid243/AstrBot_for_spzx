@@ -1,10 +1,11 @@
-"""Prepare a branch preview or a clean checkout from the current Git HEAD."""
+"""Prepare a branch preview or a checkout from the current Git HEAD."""
 
 import subprocess
 import uuid
 from pathlib import Path
 
 from astrbot.core.git_workspace import GitWorkspace, run_git
+from astrbot.core.worktree_copy import copy_worktree_changes
 from astrbot.dashboard.schemas import ChatBranchWorkspace
 
 
@@ -54,6 +55,8 @@ def branch_worktree(cwd: Path, request: ChatBranchWorkspace | None = None) -> di
                 "source": str(cwd),
                 "head": head["head_sha"],
             }
+        if request.include_uncommitted and target.resolve().is_relative_to(source.root):
+            raise ValueError("Choose a destination outside the source checkout")
         try:
             tree = source.add_worktree(branch, target, base=head["head_sha"])
         except ValueError:
@@ -63,6 +66,19 @@ def branch_worktree(cwd: Path, request: ChatBranchWorkspace | None = None) -> di
                 branch = None
                 continue
             raise
+        if request.include_uncommitted:
+            try:
+                copy_worktree_changes(source, tree)
+            except (
+                ValueError,
+                OSError,
+                RuntimeError,
+                subprocess.TimeoutExpired,
+            ) as exc:
+                # Never force-remove a checkout that may already contain user changes.
+                raise ValueError(
+                    f"Failed to copy uncommitted changes. Worktree retained at {tree}"
+                ) from exc
         try:
             repository = GitWorkspace.inspect(cwd)
             repository.working_directory(tree)

@@ -56,7 +56,7 @@ describe("unified chat stream", () => {
     async (visibleReply) => {
       localStorage.setItem("chat.streamMode", "unified");
       let stream!: ReadableStreamDefaultController<Uint8Array>;
-      vi.mocked(fetchWithAuth).mockResolvedValueOnce(
+      vi.mocked(fetchWithAuth).mockImplementation(async () =>
         new Response(
           new ReadableStream({
             start(controller) {
@@ -127,6 +127,7 @@ describe("unified chat stream", () => {
         const second = { session_id: "s1", message_id: "second" };
         pushSse(stream, {
           ...second,
+          seq: 5,
           type: "run_started",
           data: {
             input_message: {
@@ -138,7 +139,23 @@ describe("unified chat stream", () => {
             },
           },
         });
-        pushSse(stream, announcement);
+        await vi.waitFor(() =>
+          expect(messages.activeMessages.value.map(plainText)).toContain(
+            "more from C",
+          ),
+        );
+        const disconnected = stream;
+        disconnected.close();
+        await vi.waitFor(() => expect(stream).not.toBe(disconnected), {
+          timeout: 3000,
+        });
+        const request = vi.mocked(fetchWithAuth).mock.calls.at(-1)?.[1];
+        expect(JSON.parse(String(request?.body))).toEqual({
+          epoch: "e1",
+          cursors: { s1: 5 },
+        });
+        pushSse(stream, { type: "stream_ready", epoch: "e1" });
+        pushSse(stream, { ...announcement, seq: 6 });
         // Confirm the newer input first. The timeline still follows admission.
         pushSse(stream, {
           ...second,
@@ -168,9 +185,14 @@ describe("unified chat stream", () => {
             ? ["progress", "report from C", "more from C", "received"]
             : ["report from C", "more from C", "received"],
         );
-        expect(
-          messages.activeMessages.value.at(-2)?.content.agent_source,
-        ).toEqual(input.content.agent_source);
+        const inputs = messages.activeMessages.value.filter(
+          (record) => record.content.type === "user",
+        );
+        expect(inputs.map((record) => record.id)).toEqual([3, 4]);
+        expect(inputs.map((record) => record.content.agent_source)).toEqual([
+          input.content.agent_source,
+          input.content.agent_source,
+        ]);
       } finally {
         stream.close();
         messages.cleanupConnections();

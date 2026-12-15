@@ -369,7 +369,7 @@ async def test_concurrent_worker_reports_to_waiting_commander(
                     "send_chat_message",
                     {"session_id": workers[0], "text": "over budget"},
                 )
-            final_inputs.append(results)
+            final_inputs.append((text, results))
             return LLMResponse(role="assistant", completion_text="reports received")
         sid = next(sid for sid, label in labels.items() if "TASK_" + label in text)
         if not results:
@@ -411,16 +411,15 @@ async def test_concurrent_worker_reports_to_waiting_commander(
         assert set(accepted) == set(workers[:delegated])
     else:
         assert len(accepted) == 1
-    (results,) = final_inputs
+    ((model_input, results),) = final_inputs
     for index in range(delegated):
         dispatch = json.loads(results[index])
         assert dispatch["status"] == "accepted"
         assert dispatch["session_id"] == workers[index]
     if delegated == 3:
         assert results[-1] == "error: Automatic message chain limit reached (6 sends)"
-    model_input = "\n".join(results)
     assert model_input.count("REPORT_") == len(accepted)
-    reports = model_input.split("[Agent message; server-verified source: ")[1:]
+    reports = "\n".join(results).split("[Agent message; server-verified source: ")[1:]
     assert len(reports) == len(accepted)
     for report in reports:
         source, body = report.split("]\n", 1)
@@ -523,7 +522,7 @@ async def test_failed_delivery_does_not_claim_a_running_recipient(
     owner = m.user["resource_owner"]
     hub = m.service.unified_stream_hub
     live = hub.stream(hub.connect(owner))
-    human = await start_chat(m, b, "human starts B")
+    human_run_id = await start_chat(m, b, "human starts B")
     try:
         await asyncio.wait_for(entered.wait(), 5)
         recipient = m.events[0]
@@ -687,7 +686,7 @@ async def test_failed_delivery_does_not_claim_a_running_recipient(
         assert committed.count == 1
         assert recipient.get_extra("_session_message_chain") is committed
         release.set()
-        frames = await read_run_timeline(live, b, human)
+        frames = await read_run_timeline(live, b, human_run_id)
         history = (
             await m.client.get(f"/api/v1/chat/sessions/{b}", headers=m.headers)
         ).json()["data"]["history"]
@@ -706,7 +705,7 @@ async def test_failed_delivery_does_not_claim_a_running_recipient(
         )
         replay = hub.stream(hub.connect(owner, hub.epoch, {b: cursor}))
         try:
-            replayed = await read_run_timeline(replay, b, human)
+            replayed = await read_run_timeline(replay, b, human_run_id)
         finally:
             await replay.aclose()
         for timeline in (frames, replayed):
@@ -715,7 +714,8 @@ async def test_failed_delivery_does_not_claim_a_running_recipient(
             inputs = [
                 frame["data"]["input_message"]
                 for frame in timeline
-                if frame["type"] == "run_started" and frame["message_id"] != human
+                if frame["type"] == "run_started"
+                and frame["message_id"] != human_run_id
             ]
             assert [item["id"] for item in inputs] == [incoming[0]["id"]]
             assert inputs[0]["content"]["agent_source"]["session_id"] == c

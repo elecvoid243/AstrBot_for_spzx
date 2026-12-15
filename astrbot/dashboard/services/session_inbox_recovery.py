@@ -17,21 +17,30 @@ async def recover_session_inboxes(chat: ChatService) -> None:
     """
     inbox = ChatSessionInboxMessage
     unsent = ("pending", "claimed")
-    try:
-        limit = chat.require_session_message_limit()
-    except ChatServiceError:
-        # Re-enabling access must not revive work revoked during downtime.
-        async with chat.db.get_db() as connection, connection.begin():
+    chains: dict[tuple[str, str], SessionMessageChain] = {}
+    sessions: dict[str, None] = {}
+    async with chat.db.get_db() as connection, connection.begin():
+        # Consumption is certain, but a crash before the terminal write can
+        # leave external effects without a verifiable execution result.
+        await connection.execute(
+            update(inbox)
+            .where(
+                col(inbox.status) == "consumed",
+                col(inbox.processing_status).is_(None),
+            )
+            .values(processing_status="unknown")
+        )
+        try:
+            limit = chat.require_session_message_limit()
+        except ChatServiceError:
+            # Re-enabling access must not revive work revoked during downtime.
             await connection.execute(
                 update(inbox)
                 .where(col(inbox.status).in_(unsent))
                 .values(status="cancelled")
             )
-        return
+            return
 
-    chains: dict[tuple[str, str], SessionMessageChain] = {}
-    sessions: dict[str, None] = {}
-    async with chat.db.get_db() as connection, connection.begin():
         # Include earlier deliveries for budget and participant recovery, but
         # never reconstruct tasks from history or replay provider dispatches.
         active = select(inbox.account_id, inbox.chain_id).where(

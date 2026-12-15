@@ -2,7 +2,8 @@
 
 import asyncio
 import json
-from contextlib import asynccontextmanager
+import sqlite3
+from contextlib import asynccontextmanager, closing
 
 import httpx
 import pytest
@@ -161,7 +162,7 @@ async def test_restart_before_dispatch_keeps_receipt_and_limit(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("phase", ["unknown", "consumed", "stopped"])
+@pytest.mark.parametrize("phase", ["unknown", "consumed", "executing", "stopped"])
 async def test_restart_does_not_replay_uncertain_consumed_or_stopped(
     ordinary_chat, monkeypatch, tmp_path, phase
 ):
@@ -176,8 +177,10 @@ async def test_restart_does_not_replay_uncertain_consumed_or_stopped(
     received = asyncio.Event()
 
     async def respond(kwargs):
+        if phase == "executing" and len(provider.calls) == 1:
+            return tool_call("list_chat_sessions", {})
         received.set()
-        if phase == "unknown":
+        if phase in ("unknown", "executing"):
             await asyncio.Event().wait()
         return LLMResponse(role="assistant", completion_text="finished")
 
@@ -199,19 +202,40 @@ async def test_restart_does_not_replay_uncertain_consumed_or_stopped(
         if phase == "consumed":
             await wait_until(lambda: not m.service.chat_runs_by_session)
         else:
+            if phase == "executing":
+                # Capture the durable state before graceful teardown can write
+                # a terminal verdict that an abrupt process exit would lose.
+                with (
+                    closing(sqlite3.connect(m.db.db_path)) as source,
+                    closing(sqlite3.connect(tmp_path / "interrupted.db")) as snapshot,
+                ):
+                    source.backup(snapshot)
             collector = m.service.chat_runs[receipt["run_id"]].task
             collector.cancel()
             await asyncio.gather(collector, return_exceptions=True)
 
+    if phase == "executing":
+        await m.db.engine.dispose()
+        with (
+            closing(sqlite3.connect(tmp_path / "interrupted.db")) as snapshot,
+            closing(sqlite3.connect(m.db.db_path)) as target,
+        ):
+            snapshot.backup(target)
     async with reopen(ordinary_chat, monkeypatch, tmp_path, provider) as m:
         observed = await delivery(m, a, b, message_id=receipt["message_id"])
         assert observed["message_id"] == receipt["message_id"]
-        expected = "cancelled" if phase == "stopped" else phase
-        assert observed["inbox_status"] == expected
-        assert observed["processing_status"] == (
-            "completed" if phase == "consumed" else expected
-        )
-        assert len(provider.calls) == (0 if phase == "stopped" else 1)
+        if phase == "executing":
+            assert observed["inbox_status"] == "consumed"
+            assert observed["processing_run_id"] == receipt["run_id"]
+            assert observed["processing_status"] == "unknown"
+            assert len(provider.calls) == 2
+        else:
+            expected = "cancelled" if phase == "stopped" else phase
+            assert observed["inbox_status"] == expected
+            assert observed["processing_status"] == (
+                "completed" if phase == "consumed" else expected
+            )
+            assert len(provider.calls) == (0 if phase == "stopped" else 1)
         assert [r["id"] for r in await incoming_messages(m, b)] == [
             receipt["input_message_id"]
         ]

@@ -2023,9 +2023,17 @@ const isProjectLoaded = computed(
 const isGitRepo = computed(
   () => isProjectLoaded.value && gitRepoProbe.state.value.kind === "ok",
 );
+watch(() => gitRepoProbe.state.value.kind, (kind) => {
+  if (kind === "not_a_git_repo" && ["diff", "history"].includes(viewMode.value)) {
+    viewMode.value = "files";
+  }
+});
 const isRepoInitSubmitting = ref(false);
 const repoInitLastError = ref<{ reason: string; stderr?: string } | null>(null);
-const repoPromptDismissed = ref(false);
+const repoPromptDismissed = ref(true);
+watch(projectRoot, (root) => {
+  if (root) repoPromptDismissed.value = true;
+});
 const showRepoInitPrompt = computed(
   () =>
     isProjectLoaded.value &&
@@ -2814,10 +2822,7 @@ watch(
 // via the directory watcher above — do NOT clobber scope.
 async function onWorktreeChange(path: string | null): Promise<void> {
   if (!(await confirmLeaveEditing())) return;
-  // Spec 2026-07-16: switching worktrees is a new "did the user already
-  // dismiss the prompt?" boundary. Reset so a different non-Git
-  // worktree re-presents the init flow.
-  repoPromptDismissed.value = false;
+  repoPromptDismissed.value = true;
   fileBrowserPreviewPath.value = null;
   selectedWorktree.value = path;
   selectedScope.value = DEFAULT_SCOPE;
@@ -4560,12 +4565,10 @@ async function onRepoInitConfirm(): Promise<void> {
   });
   isRepoInitSubmitting.value = false;
   if (result.ok) {
-    // Success path: the composable has already transitioned state to
-    // `ok` and cleared its cache, so the prompt will unmount itself
-    // via the `showRepoInitPrompt` computed. Reset the dismiss flag
-    // so re-probing the same project (rare) re-shows the prompt if
-    // the user manually nukes .git/ again.
-    repoPromptDismissed.value = false;
+    repoPromptDismissed.value = true;
+    if (session.umo.value && spcodeStatus.status.value.gitStatus) {
+      void spcodeStatus.refresh(session.umo.value, true);
+    }
     return;
   }
   repoInitLastError.value = {
@@ -5166,6 +5169,7 @@ watch(
               }}</span>
             </button>
             <button
+              v-if="isGitRepo"
               type="button"
               role="tab"
               :aria-selected="viewMode === 'diff'"
@@ -5182,6 +5186,7 @@ watch(
             </button>
             <!-- Spec 2026-06-24 §2 决策 #10:History 是第 3 个 viewMode。 -->
             <button
+              v-if="isGitRepo"
               type="button"
               role="tab"
               :aria-selected="viewMode === 'history'"

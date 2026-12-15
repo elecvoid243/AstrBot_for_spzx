@@ -1066,6 +1066,14 @@
     "indicator": {
       "runningDirectory": "Current run",
       "nextDirectory": "Next run",
+      "gitStatus": {
+        "repository": "Git repository",
+        "not_repository": "Not a Git repository",
+        "missing": "Git not found",
+        "unavailable": "Could not check Git repository"
+      },
+      "gitMissingHelp": "Git is missing on the host running AstrBot. Worktrees and other Git features are unavailable. Install Git on that host or check its PATH environment variable. Chat and workspace files remain available.",
+      "gitDismiss": "Dismiss",
       "loadedLabel": "Project loaded",
       "unloadAction": "Unload",
       "loadedAtPrefix": "Loaded at",

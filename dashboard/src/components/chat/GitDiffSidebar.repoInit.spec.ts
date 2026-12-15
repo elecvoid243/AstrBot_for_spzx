@@ -102,6 +102,9 @@ async function mountSidebar() {
     global: { stubs: STUBS },
   });
   await flushPromises();
+  expect(w.find('[data-testid="repo-init-confirm"]').exists()).toBe(false);
+  expect(postMock).not.toHaveBeenCalled();
+  await w.get(".git-diff-sidebar-repo-chip-action").trigger("click");
   return w;
 }
 

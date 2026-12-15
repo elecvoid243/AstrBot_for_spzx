@@ -109,6 +109,14 @@
     "indicator": {
       "runningDirectory": "実行中の作業ディレクトリ",
       "nextDirectory": "次回の作業ディレクトリ",
+      "gitStatus": {
+        "repository": "Git リポジトリ",
+        "not_repository": "Git リポジトリではありません",
+        "missing": "Git が見つかりません",
+        "unavailable": "Git リポジトリを確認できません"
+      },
+      "gitMissingHelp": "AstrBot の実行環境に Git がないため、ワークツリーなどの Git 機能を利用できません。その環境に Git をインストールするか、環境変数 PATH を確認してください。チャットとファイルは引き続き利用できます。",
+      "gitDismiss": "閉じる",
       "agentsMdInjected": "AGENTS.md をシステムプロンプトへ注入済み",
       "agentsMdNotInjected": "AGENTS.md は未注入（ファイルなし、または機能無効）"
     },

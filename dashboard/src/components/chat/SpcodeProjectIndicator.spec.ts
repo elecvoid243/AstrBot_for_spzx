@@ -32,6 +32,10 @@ const menuStub = defineComponent({
   template: `<div class="v-menu-stub"><slot name="activator" :props="{ onClick: () => $emit('update:modelValue', true) }" /><slot v-if="modelValue" /></div>`,
 });
 const stubs = {
+  "v-dialog": { props:["modelValue"], template: '<div v-if="modelValue" role="dialog"><slot /></div>' },
+  "v-btn": {template: "<button><slot /></button>"},
+  "v-card-title": {template: "<div><slot /></div>"},
+  "v-card-actions": {template: "<div><slot /></div>"},
   "v-tooltip": tooltipStub,
   "v-menu": menuStub,
   "v-card": { template: "<div><slot /></div>" },
@@ -644,4 +648,29 @@ describe("SpcodeProjectIndicator worktree activation", () => {
     );
     expect(wrapper.find(".sp-bubble").exists()).toBe(true);
   });
+});
+
+it("warns once for missing Git, independently of optional plugin state", async () => {
+  const {status, setLoaded, reset} = useSpcodeProjectStatus();
+  reset();
+  const wrapper = mount(SpcodeProjectIndicator, {props:{pluginEnabled:false}, global:{stubs}});
+  expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+  setLoaded("test:one", "C:/documents");
+  status.value.gitStatus = "not_repository";
+  await wrapper.get(".sp-capsule").trigger("click");
+  expect(wrapper.text()).toContain("非 Git 仓库");
+  expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+  status.value.gitStatus = "missing";
+  await nextTick();
+  const dialog = wrapper.get('[role="dialog"]');
+  expect(dialog.text()).toContain("AstrBot");
+  expect(dialog.text()).toContain("PATH");
+  expect(dialog.text()).toContain("工作树");
+  await dialog.get("button").trigger("click");
+  status.value.gitStatus = "repository";
+  await nextTick();
+  status.value.gitStatus = "missing";
+  await nextTick();
+  expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+  reset();
 });

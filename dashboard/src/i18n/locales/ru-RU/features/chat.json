@@ -1030,6 +1030,14 @@
     "indicator": {
       "runningDirectory": "Текущая задача",
       "nextDirectory": "Следующая задача",
+      "gitStatus": {
+        "repository": "Репозиторий Git",
+        "not_repository": "Не является репозиторием Git",
+        "missing": "Git не найден",
+        "unavailable": "Не удалось проверить репозиторий Git"
+      },
+      "gitMissingHelp": "В среде запуска AstrBot не найден Git. Рабочие деревья и другие функции Git недоступны. Установите Git в этой среде или проверьте переменную PATH. Чат и файлы доступны.",
+      "gitDismiss": "Закрыть",
       "loadedLabel": "Проект загружен",
       "unloadAction": "Выгрузить",
       "loadedAtPrefix": "Загружен",

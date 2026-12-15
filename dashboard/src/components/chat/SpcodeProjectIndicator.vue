@@ -153,6 +153,25 @@ const tooltipText = computed(() => {
 // data sources are the same module-level singleton composables as before
 // (ChatInput's polling/foreground refresh keeps driving them).
 const menuOpen = ref(false);
+const showMissingGit = ref(false);
+const gitNoticeKey = "astrbot.workspace.gitMissingShown";
+watch(
+  () => status.value.loaded ? status.value.gitStatus : null,
+  (state) => {
+    if (state !== "missing") {
+      showMissingGit.value = false;
+      return;
+    }
+    try {
+      if (sessionStorage.getItem(gitNoticeKey)) return;
+      sessionStorage.setItem(gitNoticeKey, "1");
+    } catch {
+      // Keep project controls usable when browser storage is disabled.
+    }
+    showMissingGit.value = true;
+  },
+  { immediate: true },
+);
 
 const codegraph = useSpcodeCodegraphStatus();
 const vivado = useSpcodeVivadoStatus();
@@ -280,7 +299,11 @@ function openCodegraphManager(): void {
 // 下拉;激活的分支直接渲染在胶囊标签上。
 // 数据与操作复用 useSpcodeWorktrees(GET /spcode/git-worktrees +
 // POST /spcode/worktree-activate)。
-const worktrees = useSpcodeWorktrees(() => props.pluginEnabled && status.value.loaded);
+const canListWorktrees = computed(() =>
+  props.pluginEnabled && status.value.loaded &&
+  (!status.value.gitStatus || status.value.gitStatus === "repository"),
+);
+const worktrees = useSpcodeWorktrees(() => canListWorktrees.value);
 const isSelectingWorktree = ref(false);
 
 const worktreeList = computed(() => {
@@ -302,7 +325,7 @@ const worktreesFailed = computed(() => worktrees.state.value.kind === "error");
 // 打开下拉时刷新列表(worktree 增删多发生在 GitDiffSidebar/外部,这里不轮询;
 // 项目加载/切换由 useSpcodeWorktrees 内部的 umo/directory watcher 自动刷新)。
 watch(menuOpen, (open) => {
-  if (open && status.value.loaded) void worktrees.refresh();
+  if (open && canListWorktrees.value) void worktrees.refresh();
 });
 
 function worktreeLabel(wt: SpcodeGitWorktree): string {
@@ -313,6 +336,7 @@ function worktreeLabel(wt: SpcodeGitWorktree): string {
 
 /** Branch/label of the activated worktree, rendered on the capsule. */
 const activeWorktreeLabel = computed(() => {
+  if (!canListWorktrees.value) return "";
   const path = activeWorktree.value;
   if (!path) return "";
   const wt = worktreeList.value.find((w) => w.path === path);
@@ -479,6 +503,19 @@ function handleManageProject(): void {
 
 <template>
   <div class="sp-chip-wrap">
+    <v-dialog v-if="showMissingGit" v-model="showMissingGit" max-width="480">
+      <v-card>
+        <v-card-title class="text-h3 pa-4 pb-0 pl-6">
+          {{ tm("spcodeProjectLoad.indicator.gitStatus.missing") }}
+        </v-card-title>
+        <v-card-text>{{ tm("spcodeProjectLoad.indicator.gitMissingHelp") }}</v-card-text>
+        <v-card-actions>
+          <v-btn variant="text" @click="showMissingGit = false">
+            {{ tm("spcodeProjectLoad.indicator.gitDismiss") }}
+          </v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
     <!--
       ONE capsule with the unified dropdown in every state (the services
       section stays reachable even when no project is loaded — codegraph
@@ -622,7 +659,11 @@ function handleManageProject(): void {
             </button>
 
             <!-- ── LLM 工作树（仅已加载项目时） ── -->
-            <template v-if="status.loaded && props.pluginEnabled">
+            <div v-if="status.loaded && status.gitStatus" class="sp-menu-detail">
+              <v-icon size="12" class="sp-menu-detail__icon">mdi-git</v-icon>
+              <span>{{ tm(`spcodeProjectLoad.indicator.gitStatus.${status.gitStatus}`) }}</span>
+            </div>
+            <template v-if="canListWorktrees">
               <div class="sp-menu-divider"></div>
               <div class="sp-menu-title">
                 {{ tm("spcodeProjectLoad.indicator.worktreeMenuTitle") }}

@@ -182,7 +182,10 @@ async def test_silent_update_wakes_only_agent_waits(creation, monkeypatch, human
                         ],
                     },
                 )
-            return tool_call("wait_for_chat_message", {"timeout_seconds": 30})
+            return tool_call(
+                "wait_for_chat_message",
+                {"timeout_seconds": 30, "from_target_ids": ["local:" + m.ids[0]]},
+            )
         return LLMResponse(role="assistant", completion_text="acknowledged")
 
     provider.respond = respond
@@ -214,11 +217,62 @@ async def test_silent_update_wakes_only_agent_waits(creation, monkeypatch, human
     content = json.dumps(second["contexts"])
     assert content.count("yes from worker") == 1
     assert ("human veto" if human else "agent_message") in content
+    if not human:
+        answer = next(
+            row["content"] for row in second["contexts"] if row["role"] == "tool"
+        )
+        status, _ = json.JSONDecoder().raw_decode(answer)
+        assert status["status"] == "message"
+        assert status["matches"] == [
+            {"message_id": note["message_id"], "target_id": "local:" + m.ids[0]}
+        ]
     raw = await ReadChatSessionTool().call(
         context, session_id=target, message_id=note["message_id"]
     )
     assert isinstance(raw, str)
     assert json.loads(raw)["receipt"]["processing_run_id"] == run_id
+
+
+@pytest.mark.asyncio
+async def test_idle_queue_respects_capacity_and_releases_on_consumption(
+    creation, monkeypatch
+):
+    """Silent progress uses inbox space and refuses overflow without charging it.
+
+    Args:
+        creation: Trusted execution and real ChatUI with a two-send allowance.
+        monkeypatch: Limit the inbox to one pending note.
+    """
+    m, context, _ = creation
+    target = m.ids[1]
+    monkeypatch.setattr(
+        "astrbot.dashboard.services.chat_service.SESSION_INBOX_CAPACITY", 1
+    )
+    m.core.astrbot_config["session_messages"]["max_chain_sends"] = 2
+    tool = SendChatMessageTool()
+    first = await tool.call(
+        context, session_id=target, text="one", delivery_mode="queue"
+    )
+    assert isinstance(first, str) and json.loads(first)["inbox_status"] == "pending"
+    rejected = await tool.call(
+        context, session_id=target, text="overflow", delivery_mode="queue"
+    )
+    assert isinstance(rejected, str) and "inbox is full" in rejected
+    assert not m.providers["gpt-mini"].calls
+    await start_chat(m, target, "check notes")
+    await wait_until(lambda: not m.service.chat_runs_by_session)
+    next_note = await tool.call(
+        context, session_id=target, text="two", delivery_mode="queue"
+    )
+    assert (
+        isinstance(next_note, str)
+        and json.loads(next_note)["inbox_status"] == "pending"
+    )
+    assert [row["id"] for row in await incoming_messages(m, target)] == [
+        json.loads(first)["input_message_id"],
+        json.loads(next_note)["input_message_id"],
+    ]
+    assert len(m.providers["gpt-mini"].calls) == 1
 
 
 @pytest.mark.asyncio

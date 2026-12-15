@@ -82,6 +82,8 @@ async def test_local_and_bound_remote_inputs_share_a_running_recipient(
     credential = target[5]
     m = receiving_chat
     a, b = m.ids
+    source_id = context.context.event.session_id.rsplit("!", 1)[-1]
+    await local[3].update_platform_session(source_id, display_name="B")
     started = asyncio.Event()
     local_sent = asyncio.Event()
     remote_sent = asyncio.Event()
@@ -98,8 +100,13 @@ async def test_local_and_bound_remote_inputs_share_a_running_recipient(
             if ("LOCAL_REPORT" not in text or "REMOTE_REPORT" not in text) and len(
                 results
             ) < 2:
-                return tool_call("wait_for_chat_message", {"timeout_seconds": 3})
-            received.append(text)
+                return tool_call(
+                    "wait_for_chat_message",
+                    {"timeout_seconds": 3, "from_target_ids": ["local:" + b]}
+                    if not results
+                    else {"timeout_seconds": 3},
+                )
+            received.append(results)
         elif not results:
             return tool_call(
                 "send_chat_message", {"session_id": a, "text": "LOCAL_REPORT"}
@@ -128,7 +135,20 @@ async def test_local_and_bound_remote_inputs_share_a_running_recipient(
         receipt = json.loads(result)
         assert receipt["status"] == "accepted", receipt
         await wait_until(lambda: not m.service.chat_runs_by_session)
-        (model_input,) = received
+        (results,) = received
+        assert credential["key"] not in json.dumps(results)
+        # Wait metadata can mention the same ID as the normal input. Check
+        # readiness separately from the once-only provenance and message text.
+        statuses = []
+        model_input = ""
+        for result in results:
+            status, end = json.JSONDecoder().raw_decode(result)
+            statuses.append(status)
+            model_input += result[end:]
+        assert statuses[0]["matched_count"] == 1
+        assert statuses[0]["matches"] == [
+            {"message_id": local_receipts[0]["message_id"], "target_id": "local:" + b}
+        ]
         assert receipt["processing_run_id"] is None
         assert receipt["processing_status"] == "queued"
         query = {
@@ -153,7 +173,6 @@ async def test_local_and_bound_remote_inputs_share_a_running_recipient(
         wrong = await ReadChatSessionTool().call(context, **{**query, "session_id": b})
         assert isinstance(wrong, str)
         assert json.loads(wrong)["receipt"] == {"processing_status": "unavailable"}
-        assert credential["key"] not in model_input
         rows = (
             await m.client.get(f"/api/v1/chat/sessions/{a}", headers=m.headers)
         ).json()["data"]["history"]
@@ -168,6 +187,7 @@ async def test_local_and_bound_remote_inputs_share_a_running_recipient(
         ]
         assert sources[0]["session_id"] == b and not sources[0].get("remote")
         assert sources[1]["remote"] and sources[1]["connection_name"] == "Local binding"
+        assert [source["display_name"] for source in sources] == ["B", "B"]
         for marker in (
             "LOCAL_REPORT",
             "REMOTE_REPORT",

@@ -1703,3 +1703,85 @@ async def test_mutation_reviews_new_instructions_before_changes(
         assert (tmp_path / "recycled").read_text(encoding="utf-8") == "original"
     else:
         assert target.read_text(encoding="utf-8") == "updated"
+
+
+@pytest.mark.asyncio
+async def test_instructions_follow_edits_deletion_and_reintroduction(
+    monkeypatch, tmp_path
+):
+    """Earlier text in tool history cannot hide a later revision or restoration.
+
+    Args:
+        monkeypatch: Redirect local files.
+        tmp_path: Temporary session workspace.
+    """
+    from astrbot.core.agent.message import Message
+
+    root = _setup_local_fs_tools(monkeypatch, tmp_path)
+    (root / "AGENTS.md").write_text("Parent rule.", encoding="utf-8")
+    folder = root / "ui"
+    folder.mkdir()
+    source = folder / "AGENTS.md"
+    (folder / "entry").write_text("body", encoding="utf-8")
+    context = _make_context()
+    tool = fs_tools.FileReadTool()
+    for step, text in enumerate(
+        ("Style and lint.", "Style", "Style and lint.", None, "Style and lint.")
+    ):
+        if text is None:
+            source.unlink()
+        else:
+            source.write_text(text, encoding="utf-8")
+        result = await tool.call(context, path="ui/entry")
+        assert "body" in result
+        assert ("Parent rule." in result) == (step == 0)
+        assert str(source) in result
+        if text is None:
+            assert "no longer applies" in result
+            assert "Style and lint." not in result
+        else:
+            assert text in result
+            if step == 1:
+                assert "Style and lint." not in result
+        context.messages.append(
+            Message(role="tool", content=result, tool_call_id=f"read-{step}")
+        )
+        assert await tool.call(context, path="ui/entry") == "body"
+
+
+@pytest.mark.asyncio
+async def test_instructions_retry_failed_reads_without_stopping_writes(
+    monkeypatch, tmp_path
+):
+    """Reuse only safe cached text and recheck an unreadable file on every call.
+
+    Args:
+        monkeypatch: Redirect local files.
+        tmp_path: Temporary session workspace.
+    """
+    from astrbot.core.agent.message import Message
+
+    root = _setup_local_fs_tools(monkeypatch, tmp_path)
+    rules = root / "AGENTS.md"
+    rules.write_bytes(b"\xff")
+    context = _make_context()
+    context.context.extra = {}
+    writer = fs_tools.FileWriteTool()
+    initial = await writer.call(context, path="entry", content="first")
+    assert "Warning" in initial and "stale" not in initial
+    assert (root / "entry").read_text(encoding="utf-8") == "first"
+    rules.write_text("Cached convention.", encoding="utf-8")
+    result = await fs_tools.FileReadTool().call(context, path="entry")
+    assert "Cached convention." in result
+    rules.write_bytes(b"\xff")
+    blocked = await writer.call(context, path="entry", content="second")
+    assert "not executed" in blocked and "stale" in blocked
+    assert "Cached convention." in blocked
+    context.messages.append(Message(role="tool", content=blocked, tool_call_id="write"))
+    result = await writer.call(context, path="entry", content="second")
+    assert "Warning" in result and "stale" in result
+    assert (root / "entry").read_text(encoding="utf-8") == "second"
+    rules.write_text("Recovered rule.", encoding="utf-8")
+    refreshed = await writer.call(context, path="entry", content="third")
+    assert "Recovered rule." in refreshed and "stale" not in refreshed
+    assert (root / "entry").read_text(encoding="utf-8") == "second"

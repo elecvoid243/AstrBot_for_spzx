@@ -316,3 +316,102 @@ def test_linked_instructions_cannot_expose_outside_files(tmp_path, monkeypatch, 
     req = _build_request()
     assert "unrelated private text" not in req.system_prompt
     assert any(str(root) in part.text for part in req.extra_user_content_parts)
+
+
+def test_root_instruction_cache_retries_and_rejects_redirects(monkeypatch, tmp_path):
+    """Only use the previous root rules after a safe, transient read failure.
+
+    Args:
+        monkeypatch: Redirect session storage.
+        tmp_path: Temporary session and unrelated file.
+    """
+    monkeypatch.setattr(
+        "astrbot.core.workspace.get_astrbot_workspaces_path", lambda: str(tmp_path)
+    )
+    root = tmp_path / "test_platform_FriendMessage_u1"
+    root.mkdir()
+    source = root / "AGENTS.md"
+    source.write_text("Valid root.", encoding="utf-8")
+    assert "Valid root." in _build_request().system_prompt
+    source.write_bytes(b"\xff")
+    stale = _build_request().system_prompt
+    assert "Valid root." in stale and "stale" in stale
+    source.unlink()
+    outside = tmp_path / "unrelated"
+    outside.write_text("Different project.", encoding="utf-8")
+    source.hardlink_to(outside)
+    redirected = _build_request().system_prompt
+    assert "Valid root." not in redirected
+    assert "Different project." not in redirected
+    assert "Warning" in redirected
+    source.unlink()
+    source.write_text("Refreshed.", encoding="utf-8")
+    assert "Refreshed." in _build_request().system_prompt
+    source.unlink()
+    deleted = _build_request().system_prompt
+    assert "no longer applies" in deleted
+    assert "Refreshed." not in deleted
+
+
+@pytest.mark.asyncio
+async def test_instructions_compaction_preserves_root_and_reloads_child(
+    monkeypatch, tmp_path
+):
+    """Retain a real system prompt and reload truncated child guidance on demand.
+
+    Args:
+        monkeypatch: Redirect session storage.
+        tmp_path: Isolated session workspace.
+    """
+    from types import SimpleNamespace
+
+    from astrbot.core.agent.context.truncator import ContextTruncator
+    from astrbot.core.agent.run_context import ContextWrapper
+    from astrbot.core.tools.computer_tools.fs import FileReadTool, FileWriteTool
+
+    monkeypatch.setattr(
+        "astrbot.core.workspace.get_astrbot_workspaces_path", lambda: str(tmp_path)
+    )
+    root = tmp_path / "test_platform_FriendMessage_u1"
+    folder = root / "app"
+    folder.mkdir(parents=True)
+    (root / "AGENTS.md").write_text("Root conventions.", encoding="utf-8")
+    (folder / "AGENTS.md").write_text("Child conventions.", encoding="utf-8")
+    (folder / "a").write_text("before", encoding="utf-8")
+    req = await asyncio.to_thread(_build_request)
+    event = _make_fake_event()
+    event.role = "admin"
+    context = ContextWrapper(
+        context=SimpleNamespace(event=event, context=_make_fake_context(), extra={})
+    )
+    context.messages = [
+        Message(role="system", content=req.system_prompt),
+        Message(role="user", content="read"),
+    ]
+    read = await FileReadTool().call(context, path="app/a")
+    assert "Child conventions." in read and "Root conventions." not in read
+    context.messages.extend(
+        [
+            Message(role="assistant", content="reading"),
+            Message(role="tool", content=read, tool_call_id="read"),
+            Message(role="assistant", content="done"),
+            Message(role="user", content="write"),
+        ]
+    )
+    context.messages = ContextTruncator().truncate_by_turns(
+        context.messages, keep_most_recent_turns=1
+    )
+    assert "Root conventions." in context.messages[0].content
+    assert not any(
+        "Child conventions." in str(item.content) for item in context.messages
+    )
+    context.messages.insert(
+        1,
+        Message(
+            role="user", content="Summary: Child conventions.", _compaction_id="summary"
+        ),
+    )
+    result = await FileWriteTool().call(context, path="app/a", content="after")
+    assert "not executed" in result and "Child conventions." in result
+    assert "Root conventions." not in result
+    assert (folder / "a").read_text(encoding="utf-8") == "before"

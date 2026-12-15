@@ -555,12 +555,12 @@ class FileReadTool(FunctionTool):
                 ),
             )
             if current_workspace_root is not None:
-                instructions = collect_directory_instructions(
+                _, instructions = collect_directory_instructions(
                     context, current_workspace_root, [Path(normalized_path)]
                 )
                 if instructions:
                     if isinstance(result, str):
-                        return f"{instructions}\n\n{result}"
+                        return instructions + result
                     result.content.append(TextContent(type="text", text=instructions))
             return result
         except PermissionError as exc:
@@ -634,14 +634,13 @@ class FileWriteTool(FunctionTool):
             )
             if not normalized_path:
                 raise ValueError("`path` must be a non-empty string.")
-            if current_workspace_root is not None and (
-                notice := collect_directory_instructions(
-                    context,
-                    current_workspace_root,
-                    [Path(normalized_path)],
-                    before_write=True,
-                )
-            ):
+            pause, notice = collect_directory_instructions(
+                context,
+                current_workspace_root,
+                [Path(normalized_path)],
+                before_write=True,
+            )
+            if pause:
                 return notice
             # Backup-before-write for existing local files so overwrite
             # writes get a net-diff baseline and undo, mirroring the edit
@@ -711,7 +710,10 @@ class FileWriteTool(FunctionTool):
                 "local" if local_env else "sandbox",
                 backup_id,
             )
-            return f"File written successfully: {normalized_path} (encoding: {encoding_name})"
+            return (
+                notice
+                + f"File written successfully: {normalized_path} (encoding: {encoding_name})"
+            )
         except PermissionError as exc:
             return f"Error: {exc}"
         except Exception as exc:
@@ -1052,23 +1054,20 @@ class FileEditTool(FunctionTool):
                     "or `backup_id`/`list_history` for rollback. Not both."
                 )
 
-            if (
-                current_workspace_root is not None
-                and (has_backup_id or (has_old and has_new))
-                and (
-                    notice := collect_directory_instructions(
-                        context,
-                        current_workspace_root,
-                        [Path(normalized_path)],
-                        before_write=True,
-                    )
+            notice = ""
+            if has_backup_id or (has_old and has_new):
+                pause, notice = collect_directory_instructions(
+                    context,
+                    current_workspace_root,
+                    [Path(normalized_path)],
+                    before_write=True,
                 )
-            ):
-                return notice
+                if pause:
+                    return notice
 
             # Rollback mode: backup_id provided
             if backup_id is not None and backup_id != "":
-                return await self._do_rollback(
+                return notice + await self._do_rollback(
                     context, normalized_path, backup_id, local_env
                 )
 
@@ -1083,7 +1082,7 @@ class FileEditTool(FunctionTool):
                     "For rollback, provide `backup_id` or set `list_history=true`."
                 )
 
-            return await self._do_edit(
+            return notice + await self._do_edit(
                 context,
                 normalized_path,
                 old,
@@ -2010,9 +2009,10 @@ class FileRemoveTool(FunctionTool):
                 target.is_relative_to(root) for root in allowed_roots
             ):
                 return "Error: Write access is restricted for this link."
-        if notice := collect_directory_instructions(
+        pause, notice = collect_directory_instructions(
             context, current_workspace_root, [target], before_write=True
-        ):
+        )
+        if pause:
             return notice
 
         # 9. Normalize max_items: any non-positive / non-integer value -> 50.
@@ -2043,6 +2043,8 @@ class FileRemoveTool(FunctionTool):
                 recycle_entry=result.pop("_recycle_entry", None),
                 removed_sha256=result.pop("_removed_sha256", None),
             )
+        if notice:
+            result["warning"] = notice.strip()
         return _json_result(result)
 
 

@@ -38,7 +38,7 @@ from astrbot.core.computer.booters.local import resolve_local_shell
 from astrbot.core.conversation_mgr import Conversation
 from astrbot.core.db import BaseDatabase
 from astrbot.core.directory_instructions import (
-    DirectoryInstructions,
+    load_directory_instructions,
     read_workspace_text,
 )
 from astrbot.core.message.components import File, Image, Record, Reply, Video
@@ -511,20 +511,13 @@ def _apply_workspace_instructions(
             "Apply all applicable ancestor instructions together. Only when rules conflict, "
             "the closest applicable directory takes precedence, regardless of delivery order.\n"
         )
-        source = selected.cwd / "AGENTS.md"
-        try:
-            text = read_workspace_text(selected.cwd, source)
-        except FileNotFoundError:
-            pass
-        except (OSError, RuntimeError, UnicodeError) as exc:
-            logger.warning(
-                "Failed to read directory instructions at %s: %s", source, exc
-            )
-        else:
-            if text:
-                block = DirectoryInstructions(source, selected.cwd, text).render()
-                req.system_prompt = f"{req.system_prompt or ''}\n{block}\n"
-                _record_prompt_provenance(req, "environment", block)
+        block, warning = load_directory_instructions(
+            event, selected, selected.cwd, selected.cwd
+        )
+        for part in (block, warning):
+            if part:
+                req.system_prompt += f"\n{part}\n"
+                _record_prompt_provenance(req, "environment", part)
 
     extra_path = selected.project_root / "EXTRA_PROMPT.md"
     try:

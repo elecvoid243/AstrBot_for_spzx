@@ -240,13 +240,12 @@ class ApplyPatchTool(FunctionTool):
                 return f"Error: {exc}"
             if has_history:
                 return await self._list_history(real_path)
-            if workspace_root is not None and (
-                notice := collect_directory_instructions(
-                    context, workspace_root, [Path(real_path)], before_write=True
-                )
-            ):
+            pause, notice = collect_directory_instructions(
+                context, workspace_root, [Path(real_path)], before_write=True
+            )
+            if pause:
                 return notice
-            return await self._rollback_to_backup(
+            return notice + await self._rollback_to_backup(
                 real_path, backup_id, context=context, local_env=local_env
             )
 
@@ -364,6 +363,7 @@ class ApplyPatchTool(FunctionTool):
             return self._confirmation(plan)
         if dry_run:
             return self._preview(plan)
+        notice = ""
         if workspace_root is not None:
             targets = []
             for name, real in resolved.items():
@@ -380,11 +380,12 @@ class ApplyPatchTool(FunctionTool):
                     targets.append(target)
                 else:
                     targets.append(Path(real))
-            if notice := collect_directory_instructions(
+            pause, notice = collect_directory_instructions(
                 context, workspace_root, targets, before_write=True
-            ):
+            )
+            if pause:
                 return notice
-        return await self._commit(
+        return notice + await self._commit(
             plan,
             resolved,
             link_paths,

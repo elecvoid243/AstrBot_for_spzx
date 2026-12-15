@@ -122,6 +122,7 @@ async def test_remote_source_matches_exact_reverse_binding(reciprocal, receiving
     expected = f"remote:{binding['connection_id']}:{binding['revision']}:{sender}"
     ready = asyncio.Event()
     seen = []
+    wait_descriptions = []
 
     async def respond(kwargs):
         results = [
@@ -131,6 +132,11 @@ async def test_remote_source_matches_exact_reverse_binding(reciprocal, receiving
             return tool_call("list_chat_sessions", {})
         if len(results) == 1:
             assert expected in results[0]
+            wait_descriptions.extend(
+                tool.description
+                for tool in kwargs["func_tool"]
+                if tool.name == "wait_for_chat_message"
+            )
             ready.set()
             return tool_call(
                 "wait_for_chat_message",
@@ -161,6 +167,8 @@ async def test_remote_source_matches_exact_reverse_binding(reciprocal, receiving
         {"target_id": expected, "message_id": json.loads(result)["message_id"]}
     ]
     assert raw.count("verified report") == 1
+    (description,) = wait_descriptions
+    assert "remote" in description.lower()
 
 
 @pytest.mark.asyncio

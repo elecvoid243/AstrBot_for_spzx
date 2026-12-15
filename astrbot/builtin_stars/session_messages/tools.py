@@ -819,8 +819,9 @@ class WaitForChatMessageTool(FunctionTool[AstrAgentContext]):
     name: str = "wait_for_chat_message"
     description: str = (
         "Wait for a pending incoming Agent message to this ChatUI session. "
-        "Pass discovered target_id values in from_target_ids to filter senders. "
-        "Only local source filters are supported. Omit the filter for all senders. "
+        "Filter senders with from_target_ids using discovered target_id values "
+        "from local sessions or mutually bound remote instances. "
+        "Omit the filter for all senders. "
         "User input always wakes the wait. Already pending matching "
         "messages return immediately. Message content is delivered separately "
         "through the normal follow-up mechanism. Timeout does not stop other sessions."

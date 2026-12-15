@@ -3,12 +3,15 @@ import { computed, onBeforeUnmount, ref } from "vue";
 import type { ChatBranchOptions, ChatBranchWorkspace } from "@/api/v1";
 import { defaultWorktreePath } from "@/composables/parseSpcodeWorktrees";
 import { useModuleI18n } from "@/i18n/composables";
+import ProjectDirectoryBrowser from "./ProjectDirectoryBrowser.vue";
 
 const { tm } = useModuleI18n("features/chat");
 const preview = ref<ChatBranchOptions>();
 const mode = ref<ChatBranchWorkspace["mode"]>("inherit");
 const branch = ref("");
 const includeUncommitted = ref(true);
+const canBrowse = localStorage.getItem("role") === "admin";
+const browsing = ref(false);
 const manualPath = ref<string>();
 const path = computed({
   get: () =>
@@ -22,6 +25,7 @@ let resolveChoice: ((choice: ChatBranchWorkspace | null) => void) | undefined;
 
 function choose(options: ChatBranchOptions) {
   resolveChoice?.(null);
+  browsing.value = false;
   preview.value = options;
   mode.value = "inherit";
   branch.value = options.branch;
@@ -56,7 +60,7 @@ onBeforeUnmount(() => finish(false));
   <v-dialog
     :model-value="!!preview"
     max-width="560"
-    @update:model-value="(open) => !open && finish(false)"
+    @update:model-value="(open: boolean) => !open && finish(false)"
   >
     <v-card v-if="preview">
       <v-card-title class="text-h3 pa-4 pb-0 pl-6">{{
@@ -95,6 +99,20 @@ onBeforeUnmount(() => finish(false));
             variant="outlined"
             :label="tm('branchWorkspace.path')"
             hide-details
+          />
+          <v-btn
+            v-if="canBrowse"
+            variant="text"
+            data-testid="branch-browse"
+            :disabled="!branch.trim()"
+            @click="browsing = true"
+          >
+            {{ tm("branchWorkspace.browseParent") }}
+          </v-btn>
+          <ProjectDirectoryBrowser
+            v-if="browsing"
+            v-model="browsing"
+            @select="path = defaultWorktreePath(preview?.main_root ?? '', branch, $event)"
           />
           <label class="choice">
             <input type="checkbox" v-model="includeUncommitted" />

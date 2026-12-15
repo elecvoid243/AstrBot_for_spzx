@@ -799,6 +799,7 @@
     "new": "新建独立工作树",
     "name": "Git 分支名",
     "path": "工作树目录",
+    "browseParent": "选择父目录…",
     "includeUncommitted": "包含未提交的修改",
     "copyHint": "复制项目目录内已暂存、未暂存的修改和未跟踪的文件。取消勾选后从当前提交开始。",
     "confirm": "创建分支会话",

@@ -799,6 +799,7 @@
     "new": "Create a separate worktree",
     "name": "Git branch",
     "path": "Worktree directory",
+    "browseParent": "Choose parent directory…",
     "includeUncommitted": "Include uncommitted changes",
     "copyHint": "Copy staged changes, unstaged changes and untracked files within the project. Clear this option to start from the current commit.",
     "confirm": "Create branch",

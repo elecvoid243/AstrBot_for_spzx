@@ -79,9 +79,13 @@ export function parseSpcodeGitWorktrees(
   }
 }
 
-/** Suggest a sibling directory regardless of the active checkout or module. */
-export function defaultWorktreePath(mainRoot: string, branch: string): string {
-  if (!mainRoot || !branch.trim()) return "";
-  const sep = mainRoot.includes("\\") ? "\\" : "/";
-  return `${mainRoot}.worktrees${sep}${branch.trim().replace(/\//g, "-")}`;
+/** Suggest a new subfolder under the selected parent or the main checkout's sibling. */
+export function defaultWorktreePath(
+  mainRoot: string,
+  branch: string,
+  parent = mainRoot ? `${mainRoot}.worktrees` : "",
+): string {
+  if (!parent || !branch.trim()) return "";
+  const sep = parent.includes("\\") ? "\\" : "/";
+  return parent.replace(/[\\/]+$/, "") + sep + branch.trim().replace(/\//g, "-");
 }

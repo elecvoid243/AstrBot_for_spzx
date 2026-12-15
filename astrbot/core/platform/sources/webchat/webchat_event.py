@@ -351,6 +351,9 @@ class WebChatMessageEvent(AstrMessageEvent):
         return plain_text
 
     async def send(self, message: MessageChain | None) -> None:
+        if message is None and self.get_extra("_deferred_session_input"):
+            # The original collector remains attached to the pending delivery.
+            return
         message_id = self.message_obj.message_id
         follow_up_capture = self.get_extra("_follow_up_captured")
         pending = self.get_extra("_pending_session_inputs")

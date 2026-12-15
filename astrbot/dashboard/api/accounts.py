@@ -136,6 +136,13 @@ async def disable_account(
                 session.add(account)
                 await session.commit()
                 request.app.state.services.auth.accounts.invalidate_access(account_id)
+        chat = request.app.state.services.chat
+        for session_id in {
+            run.session_id
+            for run in chat.chat_runs.values()
+            if run.username == account.resource_owner
+        }:
+            await chat.cancel_session_inbox(session_id)
     return ok(AccountInfo.model_validate(account, from_attributes=True).model_dump())
 
 

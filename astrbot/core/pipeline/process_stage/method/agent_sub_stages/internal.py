@@ -264,6 +264,7 @@ class InternalAgentSubStage(Stage):
         try:
             source = event.get_extra("_agent_message_source")
             chain = event.get_extra("_session_message_chain")
+            inbox = None
             if source is not None:
                 event.set_extra(
                     "_pending_session_inputs",
@@ -275,15 +276,20 @@ class InternalAgentSubStage(Stage):
                 from astrbot.core.tools.interactive_choice_registry import registry
 
                 cid = event.session_id.rsplit("!", 1)[-1]
-                if (chain is not None and cid in chain.stopped) or (
-                    source is not None
-                    and registry.find_pending_by_umo(event.unified_msg_origin)
-                    is not None
-                ):
+                if chain is not None and cid in chain.stopped:
                     await self._send_llm_error_message(
                         event,
-                        "Agent message cannot execute: chain stopped or waiting for a user answer.",
+                        "Agent message cannot execute: chain stopped.",
                     )
+                    return
+                if source is not None:
+                    inbox = getattr(
+                        self.ctx.plugin_manager.context, "session_message_service", None
+                    )
+                if inbox is not None and registry.find_pending_by_umo(
+                    event.unified_msg_origin
+                ):
+                    await inbox.defer_session_input(event)
                     return
             streaming_response = self.streaming_response
             if (enable_streaming := event.get_extra("enable_streaming")) is not None:
@@ -342,6 +348,11 @@ class InternalAgentSubStage(Stage):
                         event.unified_msg_origin,
                         follow_up_capture.ticket.seq,
                     )
+                    return
+                if inbox is not None:
+                    # The previous runner ended without taking this ticket.
+                    # Return it to the ordered inbox so a batch starts one turn.
+                    await inbox.defer_session_input(event)
                     return
 
             try:

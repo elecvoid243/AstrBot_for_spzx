@@ -500,10 +500,22 @@ async def set_file_access_mode(
 @router.post("/chat/file-access-mode/roots")
 async def set_file_access_mode_roots(
     payload: FileAccessRootsSetRequest,
+    request: Request,
     auth: AuthContext = Depends(require_chat_scope),
 ):
     """Replace the session's custom workspace-whitelist roots."""
+    previous = await fs_access.get_custom_roots(payload.umo)
     roots = await fs_access.set_custom_roots(payload.umo, payload.roots)
+    if set(previous).difference(roots):
+        default = fs_access.resolve_default(
+            request.app.state.core_lifecycle.astrbot_config_mgr.get_conf(payload.umo)
+        )
+        await fs_access.load_mode_for_umo(payload.umo)
+        if (
+            fs_access.get_mode_for_umo(payload.umo, default=default)
+            is fs_access.FileAccessMode.WORKSPACE
+        ):
+            await shutdown_local_execution_for_owner(payload.umo)
     return ok({"umo": payload.umo, "custom_roots": [str(r) for r in roots]})
 
 

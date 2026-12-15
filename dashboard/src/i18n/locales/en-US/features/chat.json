@@ -793,6 +793,13 @@
     "name": "Project Name",
     "emoji": "Icon (Emoji)",
     "description": "Description (Optional)",
+    "worktreeRecovery": {
+      "title": "Active worktree unavailable",
+      "hint": "You can keep chatting. Select a worktree again or return to the project directory to resume directory operations.",
+      "choose": "Choose worktree",
+      "reset": "Return to project directory",
+      "failed": "Could not switch. Check the repository and directory permissions."
+    },
     "recovery": {
       "title": "Project directory unavailable",
       "hint": "You can keep chatting. Directory operations are paused.",

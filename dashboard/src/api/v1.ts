@@ -933,7 +933,7 @@ export interface ChatWorkspace {
     resolved_workspace_path?: string | null;
     workspace_path?: string | null;
   } | null;
-  unavailable: "project" | null;
+  unavailable: "project" | "worktree" | null;
   loaded: boolean;
   directory: string | null;
   cwd: string | null;

@@ -2,16 +2,18 @@ from __future__ import annotations
 
 import asyncio
 import os
+import subprocess
 from pathlib import Path
 
 from sqlmodel import col, select
 
 from astrbot.core.db import BaseDatabase
 from astrbot.core.db.po import ChatSessionCreation, PlatformSession, WebChatThread
-from astrbot.core.git_workspace import git_status
+from astrbot.core.git_workspace import GitWorkspace, git_status
 from astrbot.core.utils.datetime_utils import to_utc_isoformat
 from astrbot.core.utils.webchat_access import dashboard_account_context
 from astrbot.core.workspace import (
+    ACTIVE_WORKTREE_KEY,
     API_KEY_USERNAME_PREFIX,
     WORKSPACE_TYPE_CUSTOM,
     WORKSPACE_TYPE_PROJECT,
@@ -24,7 +26,7 @@ from astrbot.core.workspace import (
     resolve_run_workspace,
     workspace_path_to_root,
 )
-from astrbot.dashboard.schemas import ChatWorkspaceChange
+from astrbot.dashboard.schemas import ChatWorkspaceChange, ChatWorktreeActivation
 
 _WORKSPACE_FILE_MAX_BYTES = 512 * 1024
 
@@ -98,6 +100,9 @@ class ChatUIProjectService:
                     await self.db.add_session_to_project(
                         session.session_id, target["project_id"]
                     )
+            await self.db.remove_preference(
+                "chat_workspace", session.session_id, ACTIVE_WORKTREE_KEY
+            )
         try:
             selected = await resolve_run_workspace(umo, self.db)
         except WorkspaceUnavailable as exc:
@@ -107,6 +112,7 @@ class ChatUIProjectService:
                 "umo": umo,
                 "project": self._serialize_project(current),
                 "unavailable": "project",
+                "active_worktree": None,
                 "loaded": False,
                 "directory": None,
                 "cwd": None,
@@ -126,7 +132,10 @@ class ChatUIProjectService:
             "project": project,
             "unavailable": None,
             "loaded": project is not None,
-            "directory": str(selected.cwd) if project else None,
+            "directory": str(selected.project_root) if project else None,
+            "active_worktree": str(selected.active_worktree)
+            if selected.active_worktree
+            else None,
             "cwd": str(selected.cwd),
             "running_cwd": active_run_directory(umo),
             "git_status": await asyncio.to_thread(git_status, selected.cwd)
@@ -134,6 +143,68 @@ class ChatUIProjectService:
             else None,
             "agents_md": bool(project and (selected.cwd / "AGENTS.md").is_file()),
         }
+
+    async def chat_worktrees(
+        self, username: str, umo: str, *, change: ChatWorktreeActivation | None = None
+    ) -> dict:
+        """List or select checkouts for the project of one owned main session.
+
+        Args:
+            username: Authenticated Dashboard administrator's resource owner.
+            umo: Exact main session origin.
+            change: Optional activation or explicit return to the project.
+
+        Returns:
+            Git checkout list for reads or confirmed workspace for changes.
+
+        Raises:
+            ChatUIProjectServiceError: The session, repository or selection is invalid.
+        """
+        session, root = await self.require_chat_workspace(username, umo)
+        if not isinstance(session, PlatformSession):
+            raise ChatUIProjectServiceError("Select a worktree in the main session")
+        sid = session.session_id
+        project = await self.db.get_project_by_session(sid, creator=username)
+        if (
+            project is None
+            or resolve_project_workspace_root(project, fallback_umo=umo) != root
+        ):
+            raise ChatUIProjectServiceError("No project loaded")
+        if change is not None and change.path is None:
+            await self.db.remove_preference("chat_workspace", sid, ACTIVE_WORKTREE_KEY)
+            return await self.chat_workspace(username, umo)
+        try:
+            repo = await asyncio.to_thread(GitWorkspace.inspect, root)
+            if change is None:
+                active = await self.db.get_preference(
+                    "chat_workspace", sid, ACTIVE_WORKTREE_KEY
+                )
+                return {
+                    "umo": umo,
+                    "loaded": True,
+                    "directory": str(root),
+                    "worktrees": repo.worktrees,
+                    "active_worktree": active.value["path"]
+                    if active and active.value.get("project_id") == project.project_id
+                    else None,
+                }
+            tree = Path(change.path or "")
+            await asyncio.to_thread(repo.working_directory, tree)
+        except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
+            raise ChatUIProjectServiceError(
+                "Git worktree or corresponding project directory is unavailable"
+            ) from exc
+        await self.db.insert_preference_or_update(
+            "chat_workspace",
+            sid,
+            ACTIVE_WORKTREE_KEY,
+            {
+                "project_id": project.project_id,
+                "path": str(tree),
+                "common_dir": str(repo.common_dir),
+            },
+        )
+        return await self.chat_workspace(username, umo)
 
     async def create_project(self, username: str, data: object) -> dict:
         payload = self._as_payload(data)

@@ -1,16 +1,20 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import re
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from astrbot.core.db import BaseDatabase
+from astrbot.core.git_workspace import GitWorkspace
 from astrbot.core.platform.message_session import MessageSession
 from astrbot.core.utils.astrbot_path import get_astrbot_workspaces_path
 from astrbot.core.utils.webchat_access import dashboard_account_context
 
+ACTIVE_WORKTREE_KEY = "active_worktree"
 PLATFORM_WORKSPACE_KEY = "platform_workspace"
 WORKSPACE_TYPE_SESSION = "session"
 WORKSPACE_TYPE_PROJECT = "project"
@@ -197,6 +201,10 @@ class WorkspaceUnavailable(PermissionError):
     """The selected directory cannot be used by this run."""
 
 
+class WorktreeUnavailable(WorkspaceUnavailable):
+    """The session has an active checkout that cannot be verified."""
+
+
 class PlatformWorkspaceDenied(WorkspaceUnavailable):
     """The sender cannot access a bound group's local runtime."""
 
@@ -210,6 +218,7 @@ class RunWorkspace:
     project_id: str | None = None
     session_id: str | None = None
     platform_bound: bool = False
+    active_worktree: Path | None = None
 
     def validate(self) -> None:
         """Reject a missing directory or a redirected binding.
@@ -246,6 +255,7 @@ async def resolve_run_workspace(
         WorkspaceUnavailable: The bound directory is unavailable.
     """
     parsed = parse_webchat_umo(umo)
+    principal = dashboard_account_context.get()
     project = None
     session_id = None
     if parsed:
@@ -255,7 +265,6 @@ async def resolve_run_workspace(
 
             db = db_helper
 
-        principal = dashboard_account_context.get()
         if principal is not None and creator != principal.resource_owner:
             raise ValueError("Permission denied")
         session = await db.get_platform_session_by_id(session_id)
@@ -299,6 +308,31 @@ async def resolve_run_workspace(
         root, root, project.project_id if project else None, session_id
     )
     selected.validate()
+    if project is not None and session_id and db is not None:
+        active = await db.get_preference(
+            "chat_workspace", session_id, ACTIVE_WORKTREE_KEY
+        )
+        if active and active.value.get("project_id") == project.project_id:
+            try:
+                if principal is not None and principal.role != "admin":
+                    raise ValueError("Permission denied")
+                tree = Path(active.value["path"])
+                repo = await asyncio.to_thread(GitWorkspace.inspect, root)
+                if repo.common_dir != Path(active.value["common_dir"]):
+                    raise ValueError("Repository changed")
+                cwd = await asyncio.to_thread(repo.working_directory, tree)
+            except (
+                KeyError,
+                TypeError,
+                ValueError,
+                OSError,
+                RuntimeError,
+                subprocess.TimeoutExpired,
+            ) as exc:
+                raise WorktreeUnavailable("Active worktree unavailable") from exc
+            selected = RunWorkspace(
+                root, cwd, project.project_id, session_id, active_worktree=tree
+            )
     return selected
 
 

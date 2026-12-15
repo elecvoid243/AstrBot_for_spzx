@@ -10,7 +10,11 @@ from fastapi.responses import FileResponse
 
 from astrbot.dashboard.async_utils import run_maybe_async
 from astrbot.dashboard.responses import error, ok
-from astrbot.dashboard.schemas import ChatProjectRequest, ChatWorkspaceChange
+from astrbot.dashboard.schemas import (
+    ChatProjectRequest,
+    ChatWorkspaceChange,
+    ChatWorktreeActivation,
+)
 from astrbot.dashboard.services.chatui_project_service import (
     ChatUIProjectService,
     ChatUIProjectServiceError,
@@ -135,6 +139,32 @@ async def change_chat_workspace(
         raise HTTPException(403, "Administrator access required")
     return await _run(
         lambda: service.chat_workspace(username, payload.umo, change=payload)
+    )
+
+
+@router.get("/chat/worktrees")
+async def list_chat_worktrees(
+    request: Request,
+    umo: str,
+    username: str = Depends(require_dashboard_user),
+    service: ChatUIProjectService = Depends(get_service),
+):
+    if request.state.dashboard_account.role != "admin":
+        raise HTTPException(403, "Administrator access required")
+    return await _run(lambda: service.chat_worktrees(username, umo))
+
+
+@router.post("/chat/worktrees/activate")
+async def activate_chat_worktree(
+    request: Request,
+    payload: ChatWorktreeActivation,
+    username: str = Depends(require_dashboard_user),
+    service: ChatUIProjectService = Depends(get_service),
+):
+    if request.state.dashboard_account.role != "admin":
+        raise HTTPException(403, "Administrator access required")
+    return await _run(
+        lambda: service.chat_worktrees(username, payload.umo, change=payload)
     )
 
 

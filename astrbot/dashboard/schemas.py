@@ -202,6 +202,14 @@ class UpdateSourcesRequest(OpenModel):
     dashboard_registry_url_template: str | None = None
 
 
+class ChatWorktreeActivation(BaseModel):
+    umo: str
+    path: str | None = Field(
+        ...,
+        description="Registered Git checkout, or null to use the project directory.",
+    )
+
+
 class ChatWorkspaceChange(BaseModel):
     umo: str
     directory: str | None = Field(

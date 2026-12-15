@@ -164,6 +164,24 @@ def _webchat_session_title_match(keyword: str):
     )
 
 
+def _delete_active_worktree(session_id: str):
+    """Build the cleanup performed atomically with session membership changes.
+
+    Args:
+        session_id: Session whose active selection is being discarded.
+
+    Returns:
+        A deletion restricted to the session's worktree selection.
+    """
+    from astrbot.core.workspace import ACTIVE_WORKTREE_KEY
+
+    return delete(Preference).where(
+        col(Preference.scope) == "chat_workspace",
+        col(Preference.scope_id) == session_id,
+        col(Preference.key) == ACTIVE_WORKTREE_KEY,
+    )
+
+
 class SQLiteDatabase(BaseDatabase):
     def __init__(self, db_path: str) -> None:
         self.db_path = db_path
@@ -3561,6 +3579,7 @@ class SQLiteDatabase(BaseDatabase):
         async with self.get_db() as session:
             session: AsyncSession
             async with session.begin():
+                await session.execute(_delete_active_worktree(session_id))
                 # Branch edges are metadata owned by the two sessions; drop
                 # both directions so no orphan row survives the delete.
                 await session.execute(
@@ -3942,6 +3961,18 @@ class SQLiteDatabase(BaseDatabase):
         async with self.get_db() as session:
             session: AsyncSession
             async with session.begin():
+                # Preserve the selection only for a reorder in the same project.
+                same_project = (
+                    select(1)
+                    .where(
+                        col(SessionProjectRelation.session_id) == session_id,
+                        col(SessionProjectRelation.project_id) == project_id,
+                    )
+                    .exists()
+                )
+                await session.execute(
+                    _delete_active_worktree(session_id).where(~same_project)
+                )
                 # Move between projects / reorder within the same project:
                 # drop any existing relation first, then re-insert.
                 await session.execute(
@@ -4005,6 +4036,7 @@ class SQLiteDatabase(BaseDatabase):
         async with self.get_db() as session:
             session: AsyncSession
             async with session.begin():
+                await session.execute(_delete_active_worktree(session_id))
                 await session.execute(
                     delete(SessionProjectRelation).where(
                         col(SessionProjectRelation.session_id) == session_id,

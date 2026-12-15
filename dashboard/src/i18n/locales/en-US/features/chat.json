@@ -793,6 +793,15 @@
     "name": "Project Name",
     "emoji": "Icon (Emoji)",
     "description": "Description (Optional)",
+    "recovery": {
+      "title": "Project directory unavailable",
+      "hint": "You can keep chatting. Directory operations are paused.",
+      "retry": "Retry",
+      "relocate": "Relocate",
+      "scope": "Choose a new directory for all sessions in this project. Existing files stay where they are.",
+      "leave": "Leave project for this session",
+      "failed": "Directory still unavailable"
+    },
     "workspace": {
       "type": "Workspace",
       "session": "Per-session workspace",

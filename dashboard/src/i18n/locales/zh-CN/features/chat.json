@@ -793,6 +793,15 @@
     "name": "项目名称",
     "emoji": "图标 (Emoji)",
     "description": "项目描述（可选）",
+    "recovery": {
+      "title": "项目目录不可用",
+      "hint": "聊天可继续，目录操作已暂停。",
+      "retry": "重试",
+      "relocate": "重新定位",
+      "scope": "为项目中的所有会话选择新目录。原文件不会被移动。",
+      "leave": "仅此会话退出项目",
+      "failed": "目录仍不可用"
+    },
     "workspace": {
       "type": "工作区",
       "session": "按会话分开",

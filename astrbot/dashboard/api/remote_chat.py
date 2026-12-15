@@ -6,7 +6,7 @@ import json
 import secrets
 import time
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import quote, urlencode
 from uuid import UUID, uuid4
 
@@ -384,7 +384,9 @@ async def send_remote_agent_message(
             ]
         ).encode()
     ).hexdigest()
-    receipt = _admission_receipt(service.receipts, identity, digest)
+    receipt: dict[str, Any] | None = _admission_receipt(
+        service.receipts, identity, digest
+    )
     if receipt is None:
         receipt = {
             "status": "processing",
@@ -1384,7 +1386,9 @@ async def send_remote_text(
     digest = hashlib.sha256(
         json.dumps([payload.text, payload.attachment_ids]).encode()
     ).hexdigest()
-    receipt = _admission_receipt(service.receipts, identity, digest)
+    receipt: dict[str, Any] | None = _admission_receipt(
+        service.receipts, identity, digest
+    )
     if receipt is None:
         receipt = {
             "status": "processing",

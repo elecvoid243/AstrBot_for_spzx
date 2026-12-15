@@ -233,6 +233,7 @@ async def test_request_reconciliation_after_both_instances_restart(
                 assert json.loads(conflict)["status"] == "rejected", conflict
                 context.context.event = original_event
                 checked = await tool.call(context, request_id=request_id, **selector)
+                assert isinstance(checked, str), checked
                 assert (
                     json.loads(checked)["receipt"]["message_id"] == saved["message_id"]
                 )

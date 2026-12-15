@@ -219,6 +219,7 @@ class RunWorkspace:
     session_id: str | None = None
     platform_bound: bool = False
     active_worktree: Path | None = None
+    permission_umo: str | None = None
 
     def validate(self) -> None:
         """Reject a missing directory or a redirected binding.
@@ -258,6 +259,7 @@ async def resolve_run_workspace(
     principal = dashboard_account_context.get()
     project = None
     session_id = None
+    permission_umo = None
     if parsed:
         creator, session_id = parsed
         if db is None:
@@ -274,11 +276,12 @@ async def resolve_run_workspace(
                 if thread.creator != creator:
                     raise ValueError("Permission denied")
                 session_id = thread.parent_session_id
-                umo = f"{umo.rsplit('!', 1)[0]}!{session_id}"
                 session = await db.get_platform_session_by_id(session_id)
                 if session is None:
                     raise ValueError("Permission denied")
-                if principal is not None and thread.parent_message_id:
+                kind = "GroupMessage" if session.is_group else "FriendMessage"
+                permission_umo = f"webchat:{kind}:webchat!{creator}!{session_id}"
+                if thread.parent_message_id:
                     message = await db.get_platform_message_history_by_id(
                         thread.parent_message_id
                     )
@@ -299,13 +302,19 @@ async def resolve_run_workspace(
             raise ValueError("Permission denied")
 
     try:
-        root = resolve_project_workspace_root(project, fallback_umo=umo)
+        root = resolve_project_workspace_root(
+            project, fallback_umo=permission_umo or umo
+        )
     except (ValueError, OSError, RuntimeError) as exc:
         raise WorkspaceUnavailable("Workspace unavailable") from exc
     if project is None:
         root.mkdir(parents=True, exist_ok=True)
     selected = RunWorkspace(
-        root, root, project.project_id if project else None, session_id
+        root,
+        root,
+        project.project_id if project else None,
+        session_id,
+        permission_umo=permission_umo,
     )
     selected.validate()
     if project is not None and session_id and db is not None:
@@ -331,7 +340,12 @@ async def resolve_run_workspace(
             ) as exc:
                 raise WorktreeUnavailable("Active worktree unavailable") from exc
             selected = RunWorkspace(
-                root, cwd, project.project_id, session_id, active_worktree=tree
+                root,
+                cwd,
+                project.project_id,
+                session_id,
+                active_worktree=tree,
+                permission_umo=permission_umo,
             )
     return selected
 

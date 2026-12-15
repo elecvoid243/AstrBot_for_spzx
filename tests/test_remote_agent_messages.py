@@ -470,10 +470,17 @@ async def test_both_policies_exposure_choice_and_account_boundaries(remote_tools
             result = await SendChatMessageTool().call(
                 context, session_id=recipient.session_id, text="Must reject", **selector
             )
-            assert (
-                result.startswith("error:")
-                or json.loads(result)["status"] == "rejected"
-            ), (gate, result)
+            assert isinstance(result, str)
+            if gate == "choice":
+                assert json.loads(result)["status"] == "accepted"
+                await target[1].asgi_app.state.services.chat.stop_session(
+                    target[4]["resource_owner"], recipient.session_id
+                )
+            else:
+                assert (
+                    result.startswith("error:")
+                    or json.loads(result)["status"] == "rejected"
+                ), (gate, result)
             assert webchat_queue_mgr.get_or_create_queue(recipient.session_id).empty()
             controls = local[1].asgi_app.state.services.remote_chat.outbound_controls
             assert not any(

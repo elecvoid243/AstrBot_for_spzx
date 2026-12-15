@@ -1098,6 +1098,9 @@ async def test_concurrent_admissions_recheck_limit_and_stop(
         result = await original(owner, sid, data, **kwargs)
         prepared.append(sid)
         await release.wait()
+        if admission_change == "choice" and sid == c:
+            # Exercise the pending winner every time, even on a fast host.
+            await asyncio.shield(tasks[0])
         return result
 
     monkeypatch.setattr(m.service, "validate_chat_selection", pause_selection)
@@ -1137,10 +1140,19 @@ async def test_concurrent_admissions_recheck_limit_and_stop(
         if admission_change == "stop":
             assert "stopped by the user" in str(rejected[0])
         elif admission_change == "choice":
-            assert "waiting for a user" in str(rejected[0]) or "limit reached" in str(
-                rejected[0]
-            )
+            assert "limit reached" in str(rejected[0])
             assert not pending_choice.done()
+            if accepted[0]["session_id"] == b:
+                assert accepted[0]["inbox_status"] == "pending"
+                assert webchat_queue_mgr.get_or_create_queue(b).empty()
+            registry.resolve("admission-choice", {"choice_id": "confirmed"})
+            await wait_until(
+                lambda: (
+                    not webchat_queue_mgr.get_or_create_queue(
+                        accepted[0]["session_id"]
+                    ).empty()
+                )
+            )
         else:
             assert "limit reached" in str(rejected[0])
         assert chain.sessions == {a, accepted[0]["session_id"]}
@@ -1543,12 +1555,22 @@ async def test_rejections_stop_limit_and_human_restart(messaging, monkeypatch):
     umo = build_webchat_unified_msg_origin(target)
     future = asyncio.get_running_loop().create_future()
     registry.add("waiting", umo, future, {"prompt": "Human only"}, 0, 99999999999)
-    assert "waiting for a user" in await tool.call(context, session_id=b, text="yes")
+    waiting = await m.service.send_session_message(
+        m.adapter.create_event(source.message_obj), b, "yes"
+    )
+    assert waiting["inbox_status"] == "pending"
     assert not future.done()
+    await m.service.stop_session(account.resource_owner, b)
     registry.remove("waiting")
+    await wait_until(lambda: not m.service.chat_runs_by_session)
     m.service.chat_runs_by_session[b] = {"preparing"}
-    assert "busy" in await tool.call(context, session_id=b, text="test")
-    m.service.chat_runs_by_session.pop(b)
+    preparing = await m.service.send_session_message(
+        m.adapter.create_event(source.message_obj), b, "test"
+    )
+    assert preparing["inbox_status"] == "pending"
+    await m.service.stop_session(account.resource_owner, b)
+    m.service.chat_runs_by_session[b].discard("preparing")
+    await wait_until(lambda: not m.service.chat_runs_by_session)
 
     async def reply(kwargs):
         return LLMResponse(role="assistant", completion_text="background complete")
@@ -1717,7 +1739,7 @@ async def test_real_tool_loop_hits_finite_chain_limit(messaging, configured_limi
 
 
 @pytest.mark.asyncio
-async def test_real_waiting_choice_rejects_agent_and_preserves_human_answer(messaging):
+async def test_real_waiting_choice_defers_agent_and_preserves_human_answer(messaging):
     """Keep a real blocking choice pending until its human answer arrives.
 
     Args:
@@ -1773,8 +1795,13 @@ async def test_real_waiting_choice_rejects_agent_and_preserves_human_answer(mess
             )
         )
     )
-    with pytest.raises(ChatServiceError, match="waiting for a user"):
-        await m.service.send_session_message(source, b, "yes")
+    context = ContextWrapper(context=AstrAgentContext(context=m.context, event=source))
+    receipt = await SendChatMessageTool().call(context, session_id=b, text="yes")
+    assert isinstance(receipt, str) and not receipt.startswith("error:"), receipt
+    accepted = json.loads(receipt)
+    assert accepted["inbox_status"] == "pending"
+    assert accepted["processing_run_id"] is None
+    assert len(m.providers["gpt-mini"].calls) == 1
     pending = registry.find_pending_by_umo(umo)
     assert pending is not None and not pending.future.done()
     # Defense in depth for an Agent input already accepted before the question.
@@ -1805,6 +1832,17 @@ async def test_real_waiting_choice_rejects_agent_and_preserves_human_answer(mess
     )
     response = await asyncio.wait_for(request, 5)
     assert "human answer received" in response.text
+    await wait_until(lambda: not m.service.chat_runs_by_session)
+    first, second = m.providers["gpt-mini"].calls
+    assert accepted["message_id"] not in json.dumps(first)
+    assert json.dumps(second).count(accepted["message_id"]) == 1
+    assert "human approved" in json.dumps(second)
+    history = (
+        await m.client.get(f"/api/v1/chat/sessions/{b}", headers=m.headers)
+    ).json()["data"]["history"]
+    assert [row["id"] for row in history if row["content"].get("agent_source")] == [
+        accepted["input_message_id"]
+    ]
 
 
 @pytest.mark.asyncio

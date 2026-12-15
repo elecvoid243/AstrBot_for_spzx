@@ -2361,6 +2361,13 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         """
         self._response_receipt_id = None
         restored_request = self._restored_call
+        agent: T.Any = self.run_context.context
+        if (getattr(agent, "extra", None) or {}).get("main_agent_runner") is self:
+            service = getattr(agent.context, "session_message_service", None)
+            if service and service.pending_session_chains and not restored_request:
+                await service.resume_session_inbox(
+                    agent.event.session_id.rsplit("!", 1)[-1], runner=self
+                )
         original_messages = list(self.run_context.messages)
         original_extra_parts = copy.deepcopy(self._assembled_extra_user_content_parts)
         execution = current_team_execution.get()
@@ -2588,7 +2595,6 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 )
                 self._snapshot_invocation_id = invocation_id
                 self._snapshot_stream_chunks = 0
-                agent: T.Any = self.run_context.context
                 inbox_inputs: set[str] = set()
                 inbox = None
                 if (getattr(agent, "extra", None) or {}).get(

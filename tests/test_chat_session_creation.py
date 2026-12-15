@@ -26,6 +26,7 @@ from astrbot.core.provider.entities import LLMResponse
 from astrbot.core.utils.webchat_access import DashboardPrincipal
 from tests.test_chat_session_messages import (
     ControlledProvider,
+    start_chat,
     tool_call,
     wait_until,
 )
@@ -114,6 +115,131 @@ async def creation(messaging):
             current_tool_invocation.reset(token)
 
     return m, context, invoke
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["startup", "last_check", "cleanup"])
+async def test_pending_agent_inputs_share_one_safe_execution(
+    creation, monkeypatch, phase
+):
+    """Two arrivals during a transition are processed in admission order.
+
+    Args:
+        creation: Trusted sender, ChatUI app and real model pipeline.
+        monkeypatch: Hold persona selection or the final conversation save.
+        phase: Before registration, after the last tool, or during final persistence.
+    """
+    m, context, _ = creation
+    target = m.ids[1]
+    entered, release = asyncio.Event(), asyncio.Event()
+    owner, name = {
+        "startup": (m.context.persona_manager, "resolve_selected_persona"),
+        "last_check": (m.providers["gpt-mini"], "respond"),
+        "cleanup": (m.context.conversation_manager, "update_conversation"),
+    }[phase]
+    original = getattr(owner, name)
+
+    async def hold(*args, **kwargs):
+        if phase == "last_check" and len(owner.calls) == 1:
+            return tool_call("list_chat_sessions", {})
+        entered.set()
+        await release.wait()
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(owner, name, hold)
+    receipts = []
+    try:
+        await start_chat(m, target, "human input")
+        await asyncio.wait_for(entered.wait(), 10)
+        for index in range(2):
+            result = await SendChatMessageTool().call(
+                context, session_id=target, text=f"ordered arrival {index}"
+            )
+            assert isinstance(result, str) and not result.startswith("error:"), result
+            receipts.append(json.loads(result))
+        expected = "claimed" if phase == "last_check" else "pending"
+        assert all(item["inbox_status"] == expected for item in receipts)
+        history = (
+            await m.client.get(f"/api/v1/chat/sessions/{target}", headers=m.headers)
+        ).json()["data"]["history"]
+        assert [row["id"] for row in history if row["content"].get("agent_source")] == [
+            item["input_message_id"] for item in receipts
+        ]
+    finally:
+        release.set()
+    await wait_until(lambda: not m.service.chat_runs_by_session)
+    calls = m.providers["gpt-mini"].calls
+    assert len(calls) == {"startup": 1, "last_check": 3, "cleanup": 2}[phase]
+    model_input = json.dumps(calls[-1]["contexts"])
+    assert model_input.index("ordered arrival 0") < model_input.index(
+        "ordered arrival 1"
+    )
+    for index, receipt in enumerate(receipts):
+        assert model_input.count(receipt["message_id"]) == 1
+        assert model_input.count(f"ordered arrival {index}") == 1
+    history = (
+        await m.client.get(f"/api/v1/chat/sessions/{target}", headers=m.headers)
+    ).json()["data"]["history"]
+    assert [row["id"] for row in history if row["content"].get("agent_source")] == [
+        item["input_message_id"] for item in receipts
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["stop", "archive", "delete", "disable"])
+async def test_revoked_pending_delivery_cannot_wake_after_restore(creation, action):
+    """Restoring access cannot turn an earlier pending delivery into new work.
+
+    Args:
+        creation: Trusted Agent and dashboard accounts.
+        action: User stop, session archival or removal, or account deactivation.
+    """
+    from astrbot.core.tools.interactive_choice_registry import registry
+    from astrbot.dashboard.services.chat_service import build_webchat_unified_msg_origin
+
+    m, context, _ = creation
+    target = m.ids[1]
+    umo = build_webchat_unified_msg_origin(
+        await m.db.get_platform_session_by_id(target)
+    )
+    choice = asyncio.get_running_loop().create_future()
+    registry.add("pending-human", umo, choice, {"prompt": "Choose"}, 0, 99999999999)
+    token = current_tool_invocation.set("delayed")
+    args = {"session_id": target, "text": "do not wake"}
+    tool = SendChatMessageTool()
+    path = f"/api/v1/chat/sessions/{target}"
+    try:
+        result = await tool.call(context, **args)
+        assert (
+            isinstance(result, str) and json.loads(result)["inbox_status"] == "pending"
+        )
+        if action == "delete":
+            response = await m.client.delete(path, headers=m.headers)
+        elif action == "disable":
+            admin = {"Authorization": f"Bearer {m.admin['token']}"}
+            account = f"/api/v1/accounts/{m.user['account_id']}"
+            disabled = await m.client.post(account + "/disable", headers=admin)
+            assert disabled.status_code == 200
+            response = await m.client.post(account + "/enable", headers=admin)
+        else:
+            response = await m.client.post(f"{path}/{action}", headers=m.headers)
+            if action == "archive":
+                assert response.status_code == 200
+                response = await m.client.post(path + "/unarchive", headers=m.headers)
+        assert response.status_code == 200, response.text
+        if not choice.done():
+            registry.resolve("pending-human", {"choice_id": "yes"})
+        replay = await tool.call(context, **args)
+        assert isinstance(replay, str)
+        if action == "delete":
+            assert replay.startswith("error:")
+        else:
+            assert json.loads(replay)["inbox_status"] == "cancelled"
+        await wait_until(lambda: not m.service.chat_runs_by_session)
+        assert not m.providers["gpt-mini"].calls
+    finally:
+        registry.remove("pending-human")
+        current_tool_invocation.reset(token)
 
 
 @pytest.mark.asyncio

@@ -2604,8 +2604,10 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                     if event.get_extra("_pending_session_inputs"):
                         inbox = agent.context.session_message_service
                         inbox_inputs = await inbox.prepare_session_inputs(
-                            event, contexts
+                            event, contexts, self
                         )
+                        if self._is_stop_requested():
+                            return
                 if not use_stream:
                     with (
                         self._snapshot_scope(invocation_id),

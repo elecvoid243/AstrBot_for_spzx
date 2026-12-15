@@ -23,9 +23,11 @@ from tests.test_chat_session_messages import (
     ControlledProvider,
     messaging_runtime,
     read_run_timeline,
+    start_chat,
     tool_call,
     wait_until,
 )
+from tests.test_chat_session_messages import messaging as messaging
 from tests.test_multi_user_chat import account_dashboard as account_dashboard
 from tests.test_multi_user_chat import fake_core_lifecycle as fake_core_lifecycle
 from tests.test_multi_user_chat import ordinary_chat as ordinary_chat
@@ -454,3 +456,53 @@ async def test_upgrade_does_not_turn_historical_agent_text_into_work(
             receipt["input_message_id"]
         ]
         assert len(provider.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_source_stop_excludes_claimed_input_before_next_model_call(messaging):
+    """A stopped sender cannot reach the model alongside another sender's input.
+
+    Args:
+        messaging: Ordinary accounts and an isolated WebChat pipeline.
+    """
+    m = messaging
+    a, b = m.ids
+    c = (
+        await m.db.create_platform_session(creator=m.user["resource_owner"])
+    ).session_id
+    m.ids.append(c)
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def respond(kwargs):
+        if len(provider.calls) == 1:
+            started.set()
+            await asyncio.wait_for(release.wait(), 20)
+        if len(provider.calls) <= 2:
+            return tool_call("list_chat_sessions", {})
+        return LLMResponse(role="assistant", completion_text="received")
+
+    provider = ControlledProvider("gpt-mini", respond)
+    m.providers["gpt-mini"] = provider
+    m.core.provider_manager.inst_map.update(m.providers)
+    run_id = await start_chat(m, b, "human starts B")
+    await asyncio.wait_for(started.wait(), 10)
+    try:
+        stopped = await delivery(m, a, b)
+        valid = await delivery(m, c, b, 1)
+        assert stopped["inbox_status"] == valid["inbox_status"] == "claimed"
+        response = await m.client.post(
+            f"/api/v1/chat/sessions/{a}/stop", headers=m.headers
+        )
+        assert response.status_code == 200
+    finally:
+        release.set()
+    await wait_until(lambda: not m.service.chat_runs_by_session)
+    assert "resume item 0" not in json.dumps(provider.calls)
+    assert "resume item 1" in json.dumps(provider.calls)
+    cancelled = await delivery(m, a, b, message_id=stopped["message_id"])
+    assert cancelled["inbox_status"] == "cancelled"
+    assert cancelled["processing_run_id"] is None
+    processed = await delivery(m, c, b, message_id=valid["message_id"])
+    assert processed["inbox_status"] == "consumed"
+    assert processed["processing_run_id"] == run_id

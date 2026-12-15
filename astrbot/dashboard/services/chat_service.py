@@ -4563,12 +4563,13 @@ class ChatService:
                     message_id, {"type": "end", "message_id": message_id}
                 )
 
-    async def prepare_session_inputs(self, event, contexts: list) -> set[str]:
+    async def prepare_session_inputs(self, event, contexts: list, runner) -> set[str]:
         """Record which Agent inputs are about to cross the provider boundary.
 
         Args:
             event: Main execution with server-owned sources attached at capture.
             contexts: Final provider-facing messages, after context compaction.
+            runner: Main execution retaining the input for later requests.
 
         Returns:
             Trusted IDs in this exact request, awaiting a provider response.
@@ -4598,19 +4599,78 @@ class ChatService:
             for message_id, body in pending.items()
             if body and any(body in text for text in texts)
         }
-        if included:
-            await self.record_session_input_state(event, included, "unknown")
-        return included
+        if not included:
+            return included
+        admitted = await self.record_session_input_state(event, included, "unknown")
+        sources = event.get_extra("_session_message_sources", {})
+        # A stop can win during the dispatch transaction itself, before the
+        # provider has seen any text. Only these fresh claims can be cancelled.
+        while admitted:
+            stopped = {
+                key
+                for key in admitted
+                if event.get_extra("agent_stop_requested")
+                or sources[key].chain.is_stopped_for()
+            }
+            if not stopped:
+                break
+            await self.record_session_input_state(event, stopped, "cancelled")
+            admitted -= stopped
+        withdrawn = included - admitted
+        if not withdrawn:
+            return admitted
+
+        # A tool result may hold several independent follow-ups. Remove only
+        # the exact server-prefixed bodies, both now and on later model steps.
+        bodies = [pending.pop(key) for key in withdrawn]
+        boundary = event.get_extra("_session_message_human_boundary")
+        if boundary is not None:
+            event.set_extra(
+                "_session_message_human_boundary",
+                sum(key not in withdrawn for key in list(sources)[:boundary]),
+            )
+        for key in withdrawn:
+            sources.pop(key, None)
+        for row in (*contexts, *runner.run_context.messages):
+            role = row.get("role") if isinstance(row, dict) else row.role
+            if role not in ("user", "tool"):
+                continue
+            content = row.get("content") if isinstance(row, dict) else row.content
+            for part in content if isinstance(content, list) else [row]:
+                field = "content" if part is row else "text"
+                text = (
+                    part.get(field)
+                    if isinstance(part, dict)
+                    else getattr(part, field, None)
+                )
+                if not isinstance(text, str):
+                    continue
+                for body in bodies:
+                    text = text.replace(body, "[Agent message withdrawn]")
+                if isinstance(part, dict):
+                    part[field] = text
+                else:
+                    setattr(part, field, text)
+        if (
+            event.message_obj.message_id in withdrawn
+            and not admitted
+            and not event.get_extra("_session_message_human_task")
+        ):
+            runner.request_stop()
+        return admitted
 
     async def record_session_input_state(
         self, event, included: set[str], status: str
-    ) -> None:
+    ) -> set[str]:
         """Mark dispatch as uncertain or acknowledge a provider-backed delivery.
 
         Args:
             event: Trusted ordinary execution.
             included: IDs from the submitted request or the abandoned input batch.
-            status: Unknown before dispatch or consumed on response.
+            status: Unknown before dispatch, cancelled on stop, consumed on response.
+
+        Returns:
+            Only the delivery IDs that transitioned from the expected state.
         """
         from astrbot.core.cron.webchat_turn import parse_webchat_turn_session
 
@@ -4618,14 +4678,14 @@ class ChatService:
         session_id, _ = parse_webchat_turn_session(event.unified_msg_origin)
         consumed = status == "consumed"
         async with self.db.get_db() as connection, connection.begin():
-            await connection.execute(
+            result = await connection.execute(
                 update(ChatSessionInboxMessage)
                 .where(
                     col(ChatSessionInboxMessage.account_id) == account.account_id,
                     col(ChatSessionInboxMessage.session_id) == session_id,
                     col(ChatSessionInboxMessage.message_id).in_(included),
                     col(ChatSessionInboxMessage.status)
-                    == ("unknown" if consumed else "claimed"),
+                    == ("claimed" if status == "unknown" else "unknown"),
                 )
                 .values(
                     status=status,
@@ -4633,7 +4693,9 @@ class ChatService:
                     if consumed
                     else None,
                 )
+                .returning(col(ChatSessionInboxMessage.message_id))
             )
+            included = set(result.scalars())
         if consumed:
             from astrbot.core.pipeline.process_stage.follow_up import (
                 _ACTIVE_AGENT_RUNNERS,
@@ -4652,6 +4714,7 @@ class ChatService:
             pending = event.get_extra("_pending_session_inputs")
             for message_id in included:
                 pending.pop(message_id)
+        return included
 
     async def finish_session_deliveries(self, run: ChatRunState) -> None:
         """Bind the final saved segment and main runner verdict to consumed inputs.

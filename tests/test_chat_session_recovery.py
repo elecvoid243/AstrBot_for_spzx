@@ -7,14 +7,17 @@ from contextlib import asynccontextmanager
 import httpx
 import pytest
 
-from astrbot.builtin_stars.session_messages.tools import SendChatMessageTool
+from astrbot.builtin_stars.session_messages.tools import (
+    ReadChatSessionTool,
+    SendChatMessageTool,
+)
 from astrbot.core.agent.run_context import ContextWrapper
-from astrbot.core.agent.tool import current_tool_invocation
 from astrbot.core.astr_agent_context import AstrAgentContext
 from astrbot.core.platform.sources.webchat.webchat_queue_mgr import webchat_queue_mgr
 from astrbot.core.provider.entities import LLMResponse
 from astrbot.core.utils.webchat_access import DashboardPrincipal
 from astrbot.dashboard.server import AstrBotDashboard
+from tests.test_chat_session_inbox import incoming_messages, send
 from tests.test_chat_session_messages import (
     ControlledProvider,
     messaging_runtime,
@@ -67,14 +70,15 @@ async def reopen(ordinary_chat, monkeypatch, tmp_path, provider):
                 await m.stream.aclose()
 
 
-async def dispatch(m, a, b, index=0):
-    """Issue or retry a trusted invocation through the ordinary send tool.
+async def delivery(m, a, b, index=0, *, message_id=None):
+    """Send, retry or inspect an ordinary delivery by its original receipt.
 
     Args:
         m: ChatUI runtime.
         a: Source session.
         b: Target session.
         index: Original invocation identity.
+        message_id: Read the original receipt instead of sending.
 
     Returns:
         Server-issued receipt.
@@ -96,15 +100,15 @@ async def dispatch(m, a, b, index=0):
         )
     )
     context = ContextWrapper(context=AstrAgentContext(context=m.context, event=source))
-    token = current_tool_invocation.set(f"restart-{index}")
-    try:
-        result = await SendChatMessageTool().call(
-            context, session_id=b, text=f"resume item {index}"
+    if message_id is not None:
+        result = await ReadChatSessionTool().call(
+            context, session_id=b, message_id=message_id
         )
         assert isinstance(result, str)
-        return json.loads(result)
-    finally:
-        current_tool_invocation.reset(token)
+        return json.loads(result)["receipt"]
+    return json.loads(
+        await send(context, b, f"resume item {index}", f"restart-{index}")
+    )
 
 
 @pytest.mark.asyncio
@@ -125,7 +129,7 @@ async def test_restart_before_dispatch_keeps_receipt_and_limit(
         a, b = m.ids
         m.core.astrbot_config["session_messages"]["max_chain_sends"] = before
         await webchat_queue_mgr.clear_listener()
-        receipt = await dispatch(m, a, b)
+        receipt = await delivery(m, a, b)
         assert receipt["inbox_status"] == "claimed"
         collector = m.service.chat_runs[receipt["run_id"]].task
         collector.cancel()
@@ -148,13 +152,10 @@ async def test_restart_before_dispatch_keeps_receipt_and_limit(
             assert "limit reached (1 sends)" in json.dumps(
                 provider.calls[1]["contexts"]
             )
-            retry = await dispatch(m, a, b)
+            retry = await delivery(m, a, b)
             assert retry["message_id"] == receipt["message_id"]
             assert retry["inbox_status"] == "consumed"
-            history = (
-                await m.client.get(f"/api/v1/chat/sessions/{b}", headers=m.headers)
-            ).json()["data"]["history"]
-            assert [r["id"] for r in history if r["content"].get("agent_source")] == [
+            assert [r["id"] for r in await incoming_messages(m, b)] == [
                 receipt["input_message_id"]
             ]
 
@@ -187,7 +188,7 @@ async def test_restart_does_not_replay_uncertain_consumed_or_stopped(
         a, b = m.ids
         if phase == "stopped":
             await webchat_queue_mgr.clear_listener()
-        receipt = await dispatch(m, a, b)
+        receipt = await delivery(m, a, b)
         if phase == "stopped":
             stopped = await m.client.post(
                 f"/api/v1/chat/sessions/{a}/stop", headers=m.headers
@@ -203,15 +204,15 @@ async def test_restart_does_not_replay_uncertain_consumed_or_stopped(
             await asyncio.gather(collector, return_exceptions=True)
 
     async with reopen(ordinary_chat, monkeypatch, tmp_path, provider) as m:
-        retry = await dispatch(m, a, b)
-        assert retry["message_id"] == receipt["message_id"]
+        observed = await delivery(m, a, b, message_id=receipt["message_id"])
+        assert observed["message_id"] == receipt["message_id"]
         expected = "cancelled" if phase == "stopped" else phase
-        assert retry["inbox_status"] == expected
+        assert observed["inbox_status"] == expected
+        assert observed["processing_status"] == (
+            "completed" if phase == "consumed" else expected
+        )
         assert len(provider.calls) == (0 if phase == "stopped" else 1)
-        history = (
-            await m.client.get(f"/api/v1/chat/sessions/{b}", headers=m.headers)
-        ).json()["data"]["history"]
-        assert [r["id"] for r in history if r["content"].get("agent_source")] == [
+        assert [r["id"] for r in await incoming_messages(m, b)] == [
             receipt["input_message_id"]
         ]
 
@@ -293,7 +294,7 @@ async def test_restart_orders_claimed_and_pending_inputs_in_one_run(
     async with messaging_runtime(ordinary_chat, monkeypatch, tmp_path) as m:
         a, b = m.ids
         await webchat_queue_mgr.clear_listener()
-        receipts = [await dispatch(m, a, b, index) for index in range(3)]
+        receipts = [await delivery(m, a, b, index) for index in range(3)]
         assert [item["inbox_status"] for item in receipts] == [
             "claimed",
             "pending",
@@ -316,9 +317,10 @@ async def test_restart_orders_claimed_and_pending_inputs_in_one_run(
         for index, receipt in enumerate(receipts):
             assert context.count(f"resume item {index}") == 1
             positions.append(context.index(receipt["message_id"]))
-            retry = await dispatch(m, a, b, index)
-            assert retry["inbox_status"] == "consumed"
-            assert retry["processing_run_id"] == receipts[0]["run_id"]
+            observed = await delivery(m, a, b, message_id=receipt["message_id"])
+            assert observed["inbox_status"] == "consumed"
+            assert observed["processing_status"] == "completed"
+            assert observed["processing_run_id"] == receipts[0]["run_id"]
         assert positions == sorted(positions)
         timeline = await read_run_timeline(m.stream, b, receipts[0]["run_id"])
         # WebChat also sends a typing signal with the same run ID. Only the
@@ -330,10 +332,7 @@ async def test_restart_orders_claimed_and_pending_inputs_in_one_run(
             for f in starts
             if f["data"].get("input_message")
         ] == [receipts[0]["input_message_id"]]
-        history = (
-            await m.client.get(f"/api/v1/chat/sessions/{b}", headers=m.headers)
-        ).json()["data"]["history"]
-        assert [r["id"] for r in history if r["content"].get("agent_source")] == [
+        assert [r["id"] for r in await incoming_messages(m, b)] == [
             item["input_message_id"] for item in receipts
         ]
 
@@ -354,7 +353,7 @@ async def test_no_restart_after_access_revocation(
     async with messaging_runtime(ordinary_chat, monkeypatch, tmp_path) as m:
         a, b = m.ids
         await webchat_queue_mgr.clear_listener()
-        receipt = await dispatch(m, a, b)
+        receipt = await delivery(m, a, b)
         collector = m.service.chat_runs[receipt["run_id"]].task
         admin = {"Authorization": f"Bearer {m.admin['token']}"}
         account = f"/api/v1/accounts/{m.user['account_id']}"
@@ -415,7 +414,7 @@ async def test_upgrade_does_not_turn_historical_agent_text_into_work(
         m.providers["gpt-mini"] = provider
         m.core.provider_manager.inst_map.update(m.providers)
         a, b = m.ids
-        receipt = await dispatch(m, a, b)
+        receipt = await delivery(m, a, b)
         await wait_until(lambda: not m.service.chat_runs_by_session)
         assert len(provider.calls) == 1
         # Recreate the pre-inbox schema only in this throwaway SQLite fixture.
@@ -427,10 +426,7 @@ async def test_upgrade_does_not_turn_historical_agent_text_into_work(
 
     async with reopen(ordinary_chat, monkeypatch, tmp_path, provider) as m:
         await wait_until(lambda: not m.service.chat_runs_by_session)
-        history = (
-            await m.client.get(f"/api/v1/chat/sessions/{b}", headers=m.headers)
-        ).json()["data"]["history"]
-        assert [r["id"] for r in history if r["content"].get("agent_source")] == [
+        assert [r["id"] for r in await incoming_messages(m, b)] == [
             receipt["input_message_id"]
         ]
         assert len(provider.calls) == 1

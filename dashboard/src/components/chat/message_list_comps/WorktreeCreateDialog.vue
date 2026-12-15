@@ -1,18 +1,8 @@
-<!-- Author: elecvoid243
-     Date: 2026-06-27
-     Spec: docs/superpowers/specs/2026-06-27-git-worktree-frontend-management-design.md §2.2.A
-     Form for POST /spcode/git-worktree-add. Emits 'submit' on success
-     with validated params; emits 'cancel' on close.
-
-     2026-09-17: the start point and the (force-mode) branch are now
-     v-comboboxes fed by the sidebar's git-branches snapshot, so they can be
-     picked instead of typed. Typing a start point that does not exist reached
-     git as `fatal: invalid reference: <ref>` — the dialog should make that
-     typo hard to commit in the first place. Typing stays possible because
-     SHAs and other refs are valid start points. -->
 <script setup lang="ts">
 import { ref, computed, watch } from "vue";
 import { useModuleI18n } from "@/i18n/composables";
+import ProjectDirectoryBrowser from "../ProjectDirectoryBrowser.vue";
+import { defaultWorktreePath } from "@/composables/parseSpcodeWorktrees";
 import { useSpcodeSession } from "@/composables/useSpcodeSession";
 import type { WorktreeAddParams } from "@/composables/useSpcodeWorktrees";
 
@@ -22,6 +12,8 @@ const session = useSpcodeSession();
 const props = defineProps<{
   modelValue: boolean;
   isSubmitting?: boolean;
+  mainWorktreePath?: string | null;
+  error?: string;
   /** Existing branch names of the current project (combobox items). */
   branches?: string[];
   /** Tag names — also valid start points for `git worktree add`. */
@@ -37,10 +29,11 @@ const emit = defineEmits<{
 }>();
 
 // ── Form state (spec §2.2.A table) ────────────────────────
-type CreateMode = "create" | "force" | "detach";
+type CreateMode = "create" | "existing" | "detach";
 const createMode = ref<CreateMode>("create");
 const branch = ref<string>("");
 const path = ref<string>("");
+const browsing = ref(false);
 const base = ref<string>("");
 
 // Reset form state every time the dialog is opened.
@@ -57,6 +50,7 @@ const base = ref<string>("");
 // reset on every change (that would clear the form mid-edit if the
 // parent toggled modelValue for any other reason).
 function resetForm(): void {
+  browsing.value = false;
   createMode.value = "create";
   branch.value = "";
   path.value = "";
@@ -83,19 +77,8 @@ const startPointItems = computed(() => {
   return [...seen];
 });
 
-/** In force mode the branch must already exist, so only branches are listed. */
+/** In existing branch mode the branch must already exist, so only branches are listed. */
 const branchItems = computed(() => props.branches ?? []);
-
-const projectRoot = computed(
-  () => session.directory.value ?? "",
-);
-
-// Branch sanitization for default path suggestion.
-function defaultPath(branchName: string, root: string): string {
-  if (!root || !branchName) return "";
-  const sep = root.includes("\\") ? "\\" : "/";
-  return `${root}${sep}.worktrees${sep}${branchName.replace(/\//g, "-")}`;
-}
 
 // Track whether the user has manually edited the path field, so the
 // branch→path auto-suggestion stops overwriting their choice once
@@ -112,9 +95,9 @@ function onPathUserInput(next: string): void {
   path.value = next;
   userEditedPath.value = true;
 }
-watch(branch, (b) => {
-  if (!userEditedPath.value && b) {
-    path.value = defaultPath(b, projectRoot.value);
+watch([branch, () => props.mainWorktreePath], ([name, main]) => {
+  if (!userEditedPath.value) {
+    path.value = defaultWorktreePath(main ?? "", name ?? "");
   }
 });
 
@@ -154,10 +137,9 @@ function onSubmit(): void {
     params.branch = branch.value.trim();
   }
   if (createMode.value === "create") {
-    params.create = true;
     if (base.value.trim()) params.base = base.value.trim();
-  } else if (createMode.value === "force") {
-    params.force = true;
+  } else if (createMode.value === "existing") {
+    params.existing = true;
   } else if (createMode.value === "detach") {
     params.detach = true;
   }
@@ -173,7 +155,7 @@ function onSubmit(): void {
     max-width="520"
   >
     <v-card>
-      <v-card-title class="text-h6">
+      <v-card-title class="text-h3 pa-4 pb-0 pl-6">
         {{ tm("spcodeProjectLoad.diffSidebar.worktreeMgmt.create.title") }}
       </v-card-title>
       <v-card-text>
@@ -185,28 +167,18 @@ function onSubmit(): void {
               :label="tm('spcodeProjectLoad.diffSidebar.worktreeMgmt.create.modeCreate')"
             />
             <v-radio
-              value="force"
-              :label="tm('spcodeProjectLoad.diffSidebar.worktreeMgmt.create.modeForce')"
+              value="existing"
+              :label="tm('spcodeProjectLoad.diffSidebar.worktreeMgmt.create.modeExisting')"
             />
             <v-radio
               value="detach"
               :label="tm('spcodeProjectLoad.diffSidebar.worktreeMgmt.create.modeDetach')"
             />
           </v-radio-group>
-          <v-chip
-            v-if="createMode === 'force'"
-            size="x-small"
-            color="warning"
-            variant="tonal"
-            class="ml-2"
-          >
-            <v-icon start size="12">mdi-alert</v-icon>
-            {{ tm("spcodeProjectLoad.diffSidebar.worktreeMgmt.create.modeForceWarning") }}
-          </v-chip>
         </div>
 
         <!-- Branch. In create mode this is the NEW branch name, so it stays a
-             free-text field. In force mode the branch must already exist, so
+             free-text field. In existing branch mode the branch must already exist, so
              it becomes a combobox over the existing branches (picking beats
              typing here). Disabled in detach mode — no branch is involved.
              autocomplete="off" + a stable name disables Chrome/Edge's
@@ -215,7 +187,7 @@ function onSubmit(): void {
              above. Vuetify forwards the `autocomplete` prop to the inner
              <input>. -->
         <v-combobox
-          v-if="createMode === 'force'"
+          v-if="createMode === 'existing'"
           v-model="branch"
           :items="branchItems"
           :label="tm('spcodeProjectLoad.diffSidebar.worktreeMgmt.create.branch')"
@@ -261,6 +233,10 @@ function onSubmit(): void {
           @update:model-value="onPathUserInput"
         />
 
+        <v-btn class="wtc-browse" variant="text" :disabled="isSubmitting" @click="browsing = true">
+          {{ tm("spcodeProjectLoad.dialog.browse") }}
+        </v-btn>
+        <ProjectDirectoryBrowser v-if="browsing" v-model="browsing" @select="onPathUserInput" />
         <!-- Base (only in create mode): the start point of the new branch.
              A combobox over the project's branches + tags, defaulting to the
              current branch. Free text stays allowed (SHAs / any ref), so an
@@ -278,6 +254,7 @@ function onSubmit(): void {
           autocomplete="off"
           name="wtc-base"
         />
+        <v-alert v-if="error" type="error" variant="tonal">{{ error }}</v-alert>
       </v-card-text>
       <v-card-actions>
         <v-spacer />
@@ -285,7 +262,7 @@ function onSubmit(): void {
           {{ tm("spcodeProjectLoad.diffSidebar.worktreeMgmt.create.cancel") }}
         </v-btn>
         <v-btn
-          variant="flat"
+          variant="tonal"
           color="primary"
           :loading="isSubmitting"
           :disabled="!canSubmit"

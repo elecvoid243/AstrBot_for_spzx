@@ -1339,6 +1339,9 @@ export const chatApi = {
   sendThreadMessageUrl(threadId: string) {
     return `/api/v1/chat/threads/${encodeURIComponent(threadId)}/messages`;
   },
+  manageWorktree(body: openApiV1.ManageChatWorktreeData["body"]) {
+    return typed<ChatWorktrees>(openApiV1.manageChatWorktree({ body }));
+  },
   getWorktrees(umo: string) {
     return typed<ChatWorktrees>(openApiV1.getChatWorktrees({ query: { umo } }));
   },

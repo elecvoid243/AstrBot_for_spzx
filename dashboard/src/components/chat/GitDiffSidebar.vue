@@ -6535,6 +6535,7 @@ watch(
         <!-- Worktree CREATE dialog (spec 2026-06-27 §2.2.A) -->
         <WorktreeCreateDialog
           v-model="createDialogOpen"
+          :main-worktree-path="mainWorktreePath"
           :is-submitting="isCreating"
           :branches="branchNameList"
           :tags="tagNameList"

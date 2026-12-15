@@ -78,3 +78,10 @@ export function parseSpcodeGitWorktrees(
       : [],
   }
 }
+
+/** Suggest a sibling directory regardless of the active checkout or module. */
+export function defaultWorktreePath(mainRoot: string, branch: string): string {
+  if (!mainRoot || !branch.trim()) return "";
+  const sep = mainRoot.includes("\\") ? "\\" : "/";
+  return `${mainRoot}.worktrees${sep}${branch.trim().replaceAll("/", "-")}`;
+}

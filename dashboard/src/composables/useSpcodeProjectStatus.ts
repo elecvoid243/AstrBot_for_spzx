@@ -79,6 +79,8 @@ export function useSpcodeProjectStatus() {
       loaded: data.loaded,
       directory: data.directory,
       cwd: data.cwd,
+      project: data.project,
+      unavailable: data.unavailable,
       runningCwd: data.running_cwd,
       gitStatus: data.git_status,
       umo: data.umo,

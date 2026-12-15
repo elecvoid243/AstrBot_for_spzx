@@ -33,7 +33,6 @@ from astrbot.core.tools.interactive_choice_registry import (
 from astrbot.core.utils.astrbot_path import (
     get_astrbot_system_tmp_path,
     get_astrbot_temp_path,
-    get_astrbot_workspaces_path,
 )
 from astrbot.core.utils.webchat_access import dashboard_account_context
 from astrbot.dashboard.async_utils import run_maybe_async
@@ -433,12 +432,13 @@ async def _file_access_fixed_roots(request: Request, umo: str) -> list[dict]:
                 from astrbot.core.workspace import resolve_workspace_root_for_umo
 
                 root = await resolve_workspace_root_for_umo(umo, db)
-        except Exception:
+        except (ValueError, OSError, RuntimeError):
+            # A missing project grants no replacement session directory.
             root = None
-    if root is None:
+    else:
         root = workspace_root(umo)
     return [
-        {"path": str(root), "kind": "workspace"},
+        *([{"path": str(root), "kind": "workspace"}] if root else []),
         {"path": get_astrbot_system_tmp_path(), "kind": "temp"},
         {"path": get_astrbot_temp_path(), "kind": "temp"},
     ]
@@ -520,10 +520,7 @@ async def prepare_chat_session_workspace(
         umo = await service.shell_resource_origin(auth.username, session_id)
         root = await resolve_workspace_root_for_umo(umo, service.db)
         if not root.is_dir():
-            workspaces_root = Path(get_astrbot_workspaces_path()).resolve()
-            if root == workspaces_root or not root.is_relative_to(workspaces_root):
-                raise ValueError("Workspace directory is unavailable")
-            await asyncio.to_thread(root.mkdir, parents=True, exist_ok=True)
+            raise ValueError("Workspace directory is unavailable")
         return ok({"path": str(root)})
     except (ChatServiceError, ValueError, OSError) as exc:
         logger.warning("Failed to prepare session workspace: %s", exc)
@@ -1049,7 +1046,6 @@ async def next_step_suggestion(
 
 
 @router.delete("/chat/sessions/{session_id}")
-
 async def delete_chat_session(
     session_id: str,
     request: Request,

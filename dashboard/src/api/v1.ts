@@ -926,10 +926,17 @@ export const remoteChatApi = {
 
 export interface ChatWorkspace {
   umo: string;
-  project: { project_id: string; title: string; emoji?: string } | null;
+  project: {
+    project_id: string;
+    title: string;
+    emoji?: string;
+    resolved_workspace_path?: string | null;
+    workspace_path?: string | null;
+  } | null;
+  unavailable: "project" | null;
   loaded: boolean;
   directory: string | null;
-  cwd: string;
+  cwd: string | null;
   running_cwd: string | null;
   git_status: "repository" | "not_repository" | "missing" | "unavailable" | null;
   agents_md: boolean;

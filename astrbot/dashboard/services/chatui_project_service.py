@@ -15,6 +15,8 @@ from astrbot.core.workspace import (
     API_KEY_USERNAME_PREFIX,
     WORKSPACE_TYPE_CUSTOM,
     WORKSPACE_TYPE_PROJECT,
+    WorkspaceUnavailable,
+    default_workspace_root,
     normalize_project_workspace_type,
     normalize_workspace_path,
     parse_webchat_umo,
@@ -69,6 +71,12 @@ class ChatUIProjectService:
         if change is not None:
             if change.directory is None:
                 if current:
+                    try:
+                        default_workspace_root(umo).mkdir(parents=True, exist_ok=True)
+                    except (OSError, ValueError, RuntimeError) as exc:
+                        raise ChatUIProjectServiceError(
+                            "Session workspace unavailable"
+                        ) from exc
                     await self.db.remove_session_from_project(session.session_id)
             else:
                 path = Path(change.directory.strip())
@@ -92,6 +100,20 @@ class ChatUIProjectService:
                     )
         try:
             selected = await resolve_run_workspace(umo, self.db)
+        except WorkspaceUnavailable as exc:
+            if not current or change:
+                raise ChatUIProjectServiceError(str(exc)) from exc
+            return {
+                "umo": umo,
+                "project": self._serialize_project(current),
+                "unavailable": "project",
+                "loaded": False,
+                "directory": None,
+                "cwd": None,
+                "running_cwd": active_run_directory(umo),
+                "git_status": None,
+                "agents_md": False,
+            }
         except (ValueError, OSError, RuntimeError) as exc:
             raise ChatUIProjectServiceError(str(exc)) from exc
         project = (
@@ -102,6 +124,7 @@ class ChatUIProjectService:
         return {
             "umo": umo,
             "project": project,
+            "unavailable": None,
             "loaded": project is not None,
             "directory": str(selected.cwd) if project else None,
             "cwd": str(selected.cwd),
@@ -636,6 +659,8 @@ class ChatUIProjectService:
             root = resolve_project_workspace_root(
                 project, fallback_umo=expected
             ).resolve()
+            if project is not None and not root.is_dir():
+                raise ChatUIProjectServiceError("Project workspace is unavailable")
             if directory is not None and (
                 not isinstance(directory, str) or Path(directory).resolve() != root
             ):

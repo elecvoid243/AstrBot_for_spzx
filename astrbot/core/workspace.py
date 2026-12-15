@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -218,7 +219,11 @@ class RunWorkspace:
         """
         for root in {self.project_root, self.cwd}:
             try:
-                if root.resolve(strict=True) != root or not root.is_dir():
+                if (
+                    root.resolve(strict=True) != root
+                    or not root.is_dir()
+                    or not os.access(root, os.R_OK | os.X_OK)
+                ):
                     raise NotADirectoryError(str(root))
             except (OSError, RuntimeError) as exc:
                 raise WorkspaceUnavailable("Workspace unavailable") from exc
@@ -284,7 +289,10 @@ async def resolve_run_workspace(
         if project is not None and project.creator != creator:
             raise ValueError("Permission denied")
 
-    root = resolve_project_workspace_root(project, fallback_umo=umo)
+    try:
+        root = resolve_project_workspace_root(project, fallback_umo=umo)
+    except (ValueError, OSError, RuntimeError) as exc:
+        raise WorkspaceUnavailable("Workspace unavailable") from exc
     if project is None:
         root.mkdir(parents=True, exist_ok=True)
     selected = RunWorkspace(

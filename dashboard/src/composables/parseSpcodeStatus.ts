@@ -10,7 +10,9 @@ import type { ChatWorkspace } from "@/api/v1";
 export interface SpcodeProjectStatus {
   gitStatus?: ChatWorkspace["git_status"];
   loaded: boolean;
-  cwd?: string;
+  cwd?: string | null;
+  project?: ChatWorkspace["project"];
+  unavailable?: ChatWorkspace["unavailable"];
   runningCwd?: string | null;
   directory: string | null;
   loadedAt: number | null;

@@ -105,6 +105,7 @@ from astrbot.dashboard.services.chunked_upload_service import (
     ChunkedUploadService,
 )
 from astrbot.dashboard.services.unified_stream import UnifiedStreamHub
+from astrbot.dashboard.services.worktree_cleanup import remove_branch_checkout
 
 if TYPE_CHECKING:
     from astrbot.core.astr_agent_run_util import AgentRunner
@@ -6418,14 +6419,66 @@ class ChatService:
         await self.db.remove_preference(
             "webchat_session", session_id, "last_run_workspace"
         )
+        await self.db.remove_preference(
+            "chat_workspace", session_id, "created_worktree"
+        )
         await self.db.delete_platform_session(session_id)
 
-    async def delete_webchat_session(self, username: str, session_id: str) -> None:
+    async def session_worktree_cleanup(self, username: str, session_id: str) -> dict:
+        """Preview only the checkout created specifically for this session.
+
+        Args:
+            username: Authenticated administrator.
+            session_id: Owned WebChat session.
+
+        Returns:
+            The optional checkout path to display before confirming deletion.
+        """
+        session = await self.require_owned_chat_session(username, session_id)
+        record = await self.db.get_preference(
+            "chat_workspace", session_id, "created_worktree"
+        )
+        return {
+            "worktree_path": record.value.get("path")
+            if record and not session.archived
+            else None
+        }
+
+    async def delete_webchat_session(
+        self, username: str, session_id: str, *, cleanup_worktree: bool = False
+    ) -> None:
         session = await self.db.get_platform_session_by_id(session_id)
         if not session:
             raise ChatServiceError(f"Session {session_id} not found")
         if session.creator != username:
             raise ChatServiceError("Permission denied")
+        if cleanup_worktree:
+            principal = dashboard_account_context.get()
+            if (
+                not principal
+                or principal.role != "admin"
+                or session.platform_id != "webchat"
+                or session.archived
+            ):
+                raise ChatServiceError("Permission denied")
+            record = await self.db.get_preference(
+                "chat_workspace", session_id, "created_worktree"
+            )
+            if not record:
+                raise ChatServiceError("No owned worktree")
+            try:
+                await remove_branch_checkout(self.db, session_id, record.value)
+            except (
+                KeyError,
+                TypeError,
+                OSError,
+                ValueError,
+                RuntimeError,
+                subprocess.TimeoutExpired,
+            ) as exc:
+                raise ChatServiceError(
+                    "Worktree cleanup blocked. You can delete just the session."
+                ) from exc
         await self.delete_session_internal(session, username)
 
     async def delete_webchat_session_from_dashboard_query(

@@ -651,7 +651,7 @@ const emit = defineEmits<{
   editSessionTitle: [sessionId: string, title: string];
   /** 2026-09-17 session export: a project session row asked to export. */
   exportSession: [sessionId: string];
-  deleteSession: [sessionId: string, projectId: string];
+  requestSessionDeletion: [sessionId: string, title: string, projectId: string];
   toggleSessionChecked: [sessionId: string];
   /** 2026-08-13 session archive: a project session row asked to archive. */
   archiveSession: [sessionId: string, projectId: string];
@@ -1035,13 +1035,8 @@ async function handleDeleteProject(project: Project) {
   }
 }
 
-async function handleDeleteSession(projectId: string, session: ProjectSession) {
-  const message = tm("conversation.confirmDelete", {
-    name: sessionTitle(session),
-  });
-  if (await askForConfirmation(message, confirmDialog)) {
-    emit("deleteSession", session.session_id, projectId);
-  }
+function handleDeleteSession(projectId: string, session: ProjectSession) {
+  emit("requestSessionDeletion", session.session_id, sessionTitle(session), projectId);
 }
 
 /** 2026-08-13 session drag: only clear the row highlight once the pointer

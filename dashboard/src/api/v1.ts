@@ -1179,9 +1179,17 @@ export const chatApi = {
       }),
     );
   },
-  deleteSession(sessionId: string) {
+  previewWorktreeCleanup(sessionId: string) {
+    return typed<{ worktree_path: string | null }>(
+      openApiV1.previewSessionWorktreeCleanup({ path: { session_id: sessionId } }),
+    );
+  },
+  deleteSession(sessionId: string, cleanupWorktree = false) {
     return typed<any>(
-      openApiV1.deleteChatSession({ path: { session_id: sessionId } }),
+      openApiV1.deleteChatSession({
+        path: { session_id: sessionId },
+        query: cleanupWorktree ? { cleanup_worktree: true } : undefined,
+      }),
     );
   },
   exportSession(sessionId: string) {

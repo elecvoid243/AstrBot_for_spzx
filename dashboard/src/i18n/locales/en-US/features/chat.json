@@ -786,6 +786,12 @@
     "replyTo": "Reply to",
     "notFound": "Message not found"
   },
+  "sessionDeletion": {
+    "title": "Delete conversation",
+    "cleanup": "Also remove the worktree",
+    "warning": "Cleanup deletes every file in this worktree. Proceed with caution.",
+    "blocked": "The worktree may be in use, locked, changed or contain uncommitted files. Clear the checkbox to delete only the conversation."
+  },
   "branchWorkspace": {
     "title": "Branch conversation",
     "hint": "History ends at the selected reply. Files reflect the checkout when the conversation branches.",

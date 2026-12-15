@@ -117,7 +117,6 @@ import { FolderCog, MessageSquare, Pencil, Plus, Trash2 } from "@lucide/vue";
 import { useModuleI18n } from "@/i18n/composables";
 import type { Project } from "@/components/chat/ProjectList.vue";
 import SpcodeProjectStatusChip from "@/components/chat/SpcodeProjectStatusChip.vue";
-import { askForConfirmation, useConfirmDialog } from "@/utils/confirmDialog";
 
 interface Session {
   session_id: string;
@@ -143,14 +142,12 @@ const emit = defineEmits<{
   sent: [];
   selectSession: [sessionId: string];
   editSessionTitle: [sessionId: string, title: string];
-  deleteSession: [sessionId: string];
+  requestSessionDeletion: [sessionId: string, title: string, projectId?: string];
   /** 2026-09-01 (elecvoid243): project page "create new session" button. */
   createSession: [];
 }>();
 
 const { tm } = useModuleI18n("features/chat");
-
-const confirmDialog = useConfirmDialog();
 
 const workspaceSummary = computed(() => {
   const project = props.project;
@@ -171,13 +168,8 @@ function formatDate(dateString: string): string {
   return new Date(dateString).toLocaleString();
 }
 
-async function handleDeleteSession(session: Session) {
-  const sessionTitle =
-    session.display_name || tm("conversation.newConversation");
-  const message = tm("conversation.confirmDelete", { name: sessionTitle });
-  if (await askForConfirmation(message, confirmDialog)) {
-    emit("deleteSession", session.session_id);
-  }
+function handleDeleteSession(session: Session) {
+  emit("requestSessionDeletion", session.session_id, session.display_name || tm("conversation.newConversation"), props.project?.project_id);
 }
 </script>
 

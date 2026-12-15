@@ -26,7 +26,6 @@ import {
 import { useInteractiveChoiceAttentionStore } from "@/stores/interactiveChoiceAttention";
 import { useRunFinishedAttentionStore } from "@/stores/runFinishedAttention";
 import { useSessionUnreadStore } from "@/stores/sessionUnread";
-import type { ConfirmDialogHandler } from "@/utils/confirmDialog";
 import ProjectList, { type Project } from "./ProjectList.vue";
 import SessionStarColorSwatches from "./SessionStarColorSwatches.vue";
 
@@ -45,7 +44,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function mountList(eager = false, confirm?: ConfirmDialogHandler) {
+function mountList(eager = false) {
   return mount(ProjectList, {
     attachTo: document.body,
     props: {
@@ -56,7 +55,6 @@ function mountList(eager = false, confirm?: ConfirmDialogHandler) {
       loadingProjectIds: [],
     },
     global: {
-      provide: { $confirm: confirm },
       plugins: [
         createPinia(),
         createVuetify({
@@ -338,18 +336,8 @@ describe("ProjectList session menu", () => {
     expect(useRunFinishedAttentionStore().hasFinished("sess-2")).toBe(false);
   });
 
-  it("requires delete confirmation and retains its session while the menu changes", async () => {
-    let resolveConfirmation!: (accepted: boolean) => void;
-    const confirm = vi
-      .fn<Parameters<ConfirmDialogHandler>, ReturnType<ConfirmDialogHandler>>()
-      .mockResolvedValueOnce(false)
-      .mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            resolveConfirmation = resolve;
-          }),
-      );
-    const wrapper = mountList(false, confirm);
+  it("requests confirmation for the original session while the menu changes", async () => {
+    const wrapper = mountList();
     await wrapper.setProps({
       projectSessions: {
         p1: [
@@ -361,16 +349,10 @@ describe("ProjectList session menu", () => {
     const rows = wrapper.findAll(".project-session-row");
     await rows[0].trigger("contextmenu", { clientX: 30, clientY: 40 });
     await clickMenuItem(wrapper, "删除此对话");
-    expect(confirm).toHaveBeenCalledTimes(1);
-    expect(wrapper.emitted("deleteSession")).toBeUndefined();
-
-    await rows[0].trigger("contextmenu", { clientX: 30, clientY: 40 });
-    await clickMenuItem(wrapper, "删除此对话");
     await rows[1].trigger("contextmenu", { clientX: 50, clientY: 60 });
-    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(wrapper.emitted("requestSessionDeletion")).toEqual([
+      ["sess-1", expect.any(String), "p1"],
+    ]);
     expect(wrapper.emitted("deleteSession")).toBeUndefined();
-    resolveConfirmation(true);
-    await flushPromises();
-    expect(wrapper.emitted("deleteSession")).toEqual([["sess-1", "p1"]]);
   });
 });

@@ -2328,6 +2328,15 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/SessionId"
+          },
+          {
+            "name": "cleanup_worktree",
+            "in": "query",
+            "description": "Dashboard administrator opt-in to remove only this session's dedicated, clean worktree.",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
           }
         ],
         "responses": {

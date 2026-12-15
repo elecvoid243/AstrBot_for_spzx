@@ -1058,15 +1058,32 @@ async def next_step_suggestion(
     )
 
 
+@router.get("/chat/sessions/{session_id}/worktree-cleanup")
+async def preview_session_worktree_cleanup(
+    session_id: str,
+    request: Request,
+    username: str = Depends(require_dashboard_user),
+    service: ChatService = Depends(get_service),
+):
+    if request.state.dashboard_account.role != "admin":
+        raise HTTPException(403, "Administrator access required")
+    return await _run(lambda: service.session_worktree_cleanup(username, session_id))
+
+
 @router.delete("/chat/sessions/{session_id}")
 async def delete_chat_session(
     session_id: str,
     request: Request,
     auth: AuthContext = Depends(require_chat_scope),
     service: ChatService = Depends(get_service),
+    cleanup_worktree: bool = False,
 ):
+    if cleanup_worktree and (auth.via != "jwt" or auth.role != "admin"):
+        raise HTTPException(403, "Administrator access required")
     result = await _run(
-        lambda: service.delete_webchat_session(auth.username, session_id)
+        lambda: service.delete_webchat_session(
+            auth.username, session_id, cleanup_worktree=cleanup_worktree
+        )
     )
     # A deleted session can no longer take part in a discussion: dissolve
     # every collab group that references it (active discussions are stopped).

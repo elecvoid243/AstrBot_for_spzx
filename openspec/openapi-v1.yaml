@@ -3339,6 +3339,10 @@ paths:
       x-astrbot-scope: chat
       parameters:
         - $ref: "#/components/parameters/SessionId"
+        - name: cleanup_worktree
+          in: query
+          description: Dashboard administrator opt-in to remove only this session's dedicated, clean worktree.
+          schema: {type: boolean, default: false}
       responses:
         "200":
           $ref: "#/components/responses/Ok"
@@ -4012,6 +4016,19 @@ paths:
       responses:
         "200":
           description: Server-sent chat stream or an error envelope
+
+  /api/v1/chat/sessions/{session_id}/worktree-cleanup:
+    get:
+      tags: [Chat]
+      summary: Preview an owned branch session's optional checkout cleanup
+      operationId: previewSessionWorktreeCleanup
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
 
   /api/v1/chat/sessions/{session_id}/branch-options:
     get:

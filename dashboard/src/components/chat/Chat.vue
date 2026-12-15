@@ -344,7 +344,7 @@
           @select-session="selectProjectSession"
           @edit-session-title="editProjectSessionTitle"
           @export-session="exportSidebarSession"
-          @delete-session="deleteProjectSession"
+          @request-session-deletion="confirmSessionDeletion"
           @toggle-session-checked="toggleSessionChecked(sessionRowKey({ session_id: $event }))"
           @archive-session="archiveProjectSession"
           @toggle-session-star="applySessionMark"
@@ -1070,7 +1070,7 @@
         :umo="currentUmo"
         @select-session="selectProjectSession"
         @edit-session-title="editProjectSessionTitle"
-        @delete-session="deleteProjectSession"
+        @request-session-deletion="confirmSessionDeletion"
         @create-session="createProjectSession"
       />
 
@@ -1422,6 +1422,7 @@
       </button>
     </div>
 
+    <SessionDeletionDialog ref="sessionDeletionDialog" />
     <BranchWorkspaceDialog ref="branchWorkspaceDialog" />
     <ProjectDialog
       v-model="projectDialogOpen"
@@ -1659,6 +1660,7 @@ import {
 } from "@/composables/contextCompressionNotice";
 import StyledMenu from "@/components/shared/StyledMenu.vue";
 import { useNextStepSuggestionStore } from "@/stores/nextStepSuggestion";
+import SessionDeletionDialog from "./SessionDeletionDialog.vue";
 import BranchWorkspaceDialog from "./BranchWorkspaceDialog.vue";
 import ProjectDialog, {
   type ProjectFormData,
@@ -4624,22 +4626,11 @@ async function archiveProjectSession(sessionId: string, projectId: string) {
   toast.success(tm("conversation.archivedToast"));
 }
 
+const sessionDeletionDialog = ref<InstanceType<typeof SessionDeletionDialog>>();
+
 async function deleteSidebarSession(session: Session) {
   if (session.session_type === "workflow_run") return;
-  if (!(await confirmFileNavigation())) return;
-  const title = sessionTitle(session);
-  const message = tm("conversation.confirmDelete", { name: title });
-  if (!(await askForConfirmation(message, confirmDialog))) return;
-
-  const wasCurrent = currSessionId.value === session.session_id;
-  if (!(await deleteSession(session.session_id))) {
-    toast.error(tm("batch.requestFailed"));
-    return;
-  }
-  if (wasCurrent) {
-    selectedProjectId.value = null;
-    await router.push(basePath());
-  }
+  await confirmSessionDeletion(session.session_id, sessionTitle(session));
 }
 
 /**
@@ -4762,16 +4753,30 @@ async function editProjectSessionTitle(sessionId: string, title: string) {
   openSessionTitleDialog(sessionId, title, true);
 }
 
-async function deleteProjectSession(
-  sessionId: string,
-  projectId = selectedProjectId.value,
-) {
+async function confirmSessionDeletion(sessionId: string, title: string, projectId?: string) {
   if (!(await confirmFileNavigation())) return;
-  await deleteSession(sessionId);
-  if (projectId) {
-    await loadProjectSessions(projectId);
-  } else {
-    await loadProjectSessions();
+  try {
+    let path: string | null = null;
+    if (!isOrdinaryUser.value) {
+      const response = await chatApi.previewWorktreeCleanup(sessionId);
+      assertCurrentAccount(chatAccountRevision);
+      path = response.data.data?.worktree_path ?? null;
+    }
+    const cleanup = await sessionDeletionDialog.value?.confirm(title, path);
+    assertCurrentAccount(chatAccountRevision);
+    if (cleanup == null) return;
+    const wasCurrent = currSessionId.value === sessionId;
+    if (!(await deleteSession(sessionId, cleanup))) {
+      toast.error(tm(cleanup ? "sessionDeletion.blocked" : "batch.requestFailed"));
+      return;
+    }
+    if (projectId) await loadProjectSessions(projectId);
+    if (wasCurrent) {
+      selectedProjectId.value = null;
+      await router.push(basePath());
+    }
+  } catch {
+    if (accountSessionRevision.value === chatAccountRevision) toast.error(tm("batch.requestFailed"));
   }
 }
 

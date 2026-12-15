@@ -3939,6 +3939,12 @@ export type DeleteChatSessionData = {
     path: {
         session_id: string;
     };
+    query?: {
+        /**
+         * Dashboard administrator opt-in to remove only this session's dedicated, clean worktree.
+         */
+        cleanup_worktree?: boolean;
+    };
 };
 
 export type DeleteChatSessionResponse = (SuccessEnvelope);
@@ -4315,6 +4321,16 @@ export type RegenerateChatMessageData = {
 export type RegenerateChatMessageResponse = (unknown);
 
 export type RegenerateChatMessageError = unknown;
+
+export type PreviewSessionWorktreeCleanupData = {
+    path: {
+        session_id: string;
+    };
+};
+
+export type PreviewSessionWorktreeCleanupResponse = (SuccessEnvelope);
+
+export type PreviewSessionWorktreeCleanupError = unknown;
 
 export type GetChatBranchOptionsData = {
     path: {

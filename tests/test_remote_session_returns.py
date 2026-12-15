@@ -168,7 +168,8 @@ async def test_remote_source_matches_exact_reverse_binding(reciprocal, receiving
     ]
     assert raw.count("verified report") == 1
     (description,) = wait_descriptions
-    assert "remote" in description.lower()
+    assert "from_target_ids" in description
+    assert "local sessions or mutually bound remote instances" in description.lower()
 
 
 @pytest.mark.asyncio

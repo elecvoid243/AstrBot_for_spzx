@@ -1,7 +1,6 @@
 """Agent admissions share one authority across independent dashboard databases."""
 
 import asyncio
-import inspect
 import json
 import traceback
 from types import SimpleNamespace
@@ -9,6 +8,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+import pytest_asyncio
 
 from astrbot.builtin_stars.session_messages.tools import (
     SendChatMessageTool,
@@ -29,12 +29,10 @@ from astrbot.dashboard.services import remote_chat_service
 from astrbot.dashboard.services.chat_service import RemoteChatAcceptanceUnknown
 from tests.test_chat_session_messages import (
     ControlledProvider,
+    messaging_runtime,
     start_chat,
     tool_call,
     wait_until,
-)
-from tests.test_chat_session_messages import (
-    messaging as chat_fixture,
 )
 from tests.test_remote_chat_connections import (  # noqa: F401
     account_dashboard,
@@ -47,24 +45,40 @@ from tests.test_remote_chat_connections import (
 from tests.test_remote_chat_creation import remote_tools as remote_tools  # noqa: F401
 
 
+@pytest_asyncio.fixture
+async def receiving_chat(remote_tools, monkeypatch, tmp_path):
+    """Run ordinary Agent processing on the directly bound recipient.
+
+    Args:
+        remote_tools: Authenticated direct binding and its two isolated instances.
+        monkeypatch: Isolate model hooks on the receiver.
+        tmp_path: Temporary WebChat attachment storage.
+
+    Yields:
+        The receiving ChatUI runtime with its own conversation storage.
+    """
+    (local, target, _), _, _, _ = remote_tools
+    client, server, core, db, admin, _ = target
+    core.conversation_manager = ConversationManager(db)
+    async with messaging_runtime(
+        (client, server, core, db, admin, [admin, local[5][0]]), monkeypatch, tmp_path
+    ) as receiver:
+        yield receiver
+
+
 @pytest.mark.asyncio
 async def test_local_and_bound_remote_inputs_share_a_running_recipient(
-    remote_tools, monkeypatch, tmp_path
+    remote_tools, receiving_chat
 ):
     """Consume a local and authenticated remote report during one inference.
 
     Args:
         remote_tools: Two independent ChatUI apps and an authorized direct binding.
-        monkeypatch: Isolate model hooks on the receiver.
-        tmp_path: Temporary WebChat attachment storage.
+        receiving_chat: Ordinary model and tools on the recipient instance.
     """
     (local, target, _), context, bindings, _ = remote_tools
-    client, server, core, db, admin, credential = target
-    core.conversation_manager = ConversationManager(db)
-    receiver = inspect.unwrap(chat_fixture)(
-        (client, server, core, db, admin, [admin, local[5][0]]), monkeypatch, tmp_path
-    )
-    m = await anext(receiver)
+    credential = target[5]
+    m = receiving_chat
     a, b = m.ids
     started = asyncio.Event()
     local_sent = asyncio.Event()
@@ -94,7 +108,7 @@ async def test_local_and_bound_remote_inputs_share_a_running_recipient(
         return LLMResponse(role="assistant", completion_text="finished")
 
     m.providers["gpt-mini"] = ControlledProvider("gpt-mini", respond)
-    core.provider_manager.inst_map.update(m.providers)
+    m.core.provider_manager.inst_map.update(m.providers)
     try:
         await start_chat(m, a, "MIXED_RECEIVER")
         await asyncio.wait_for(started.wait(), 10)
@@ -140,7 +154,6 @@ async def test_local_and_bound_remote_inputs_share_a_running_recipient(
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        await receiver.aclose()
 
 
 @pytest.mark.asyncio

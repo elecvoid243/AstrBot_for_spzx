@@ -287,7 +287,7 @@ class RemoteChatService:
                         response.get("requests"), list
                     ):
                         break
-                    if response.get("stopped") or chain.stopped:
+                    if response.get("stopped") or chain.is_stopped_for():
                         break
                     results = []
                     for item in response["requests"]:

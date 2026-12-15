@@ -280,7 +280,7 @@ async def poll_agent_channel(
             request.headers["Authorization"].partition(" ")[2].strip()
         )
         pending = list(control.pending.values())
-    return ok({"requests": pending, "stopped": bool(channel["chain"].stopped)})
+    return ok({"requests": pending, "stopped": channel["chain"].is_stopped_for()})
 
 
 @router.post("/remote-chat/agent/channels/{channel_id}/messages")

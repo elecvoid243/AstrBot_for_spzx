@@ -4208,7 +4208,7 @@ class ChatService:
                 chain = SessionMessageChain(sessions={source_id})
                 event.set_extra("_session_message_chain", chain)
                 self.session_message_chains.add(chain)
-        if event.get_extra("agent_stop_requested") or chain.stopped:
+        if event.get_extra("agent_stop_requested") or chain.is_stopped_for(session_id):
             raise ChatServiceError(
                 "This automatic message chain was stopped by the user"
             )
@@ -4596,8 +4596,7 @@ class ChatService:
                     else limit
                 )
                 if (
-                    agent_source.session_id in chain.stopped
-                    or webchat_conv_id in chain.stopped
+                    chain.is_stopped_for(webchat_conv_id)
                     or self.session_message_stop_revisions.get(webchat_conv_id, 0)
                     != agent_source.target_stop_revision
                 ):
@@ -4713,8 +4712,7 @@ class ChatService:
                     # immediately before enqueue; unknown reservations stay spent.
                     self.require_session_message_limit()
                     if (
-                        webchat_conv_id in chain.stopped
-                        or agent_source.session_id in chain.stopped
+                        chain.is_stopped_for(webchat_conv_id)
                         or self.session_message_stop_revisions.get(webchat_conv_id, 0)
                         != agent_source.target_stop_revision
                     ):

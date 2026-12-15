@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -133,8 +134,8 @@ class MessagingContext(Context):
         return self.providers["gpt-mini"]
 
 
-@pytest_asyncio.fixture
-async def messaging(ordinary_chat, monkeypatch, tmp_path):
+@asynccontextmanager
+async def messaging_runtime(ordinary_chat, monkeypatch, tmp_path):
     """Run real admission, main Agent and response stages on isolated resources.
 
     Args:
@@ -252,6 +253,12 @@ async def messaging(ordinary_chat, monkeypatch, tmp_path):
             webchat_queue_mgr.remove_queues(sid)
 
 
+@pytest_asyncio.fixture
+async def messaging(ordinary_chat, monkeypatch, tmp_path):
+    async with messaging_runtime(ordinary_chat, monkeypatch, tmp_path) as runtime:
+        yield runtime
+
+
 def tool_call(name, args):
     return LLMResponse(
         role="assistant",
@@ -340,7 +347,13 @@ async def test_concurrent_worker_reports_to_waiting_commander(
     ).json()["data"]["session_id"]
     m.ids.append(helper)
     labels = dict(zip(workers, names, strict=True))
-    m.core.astrbot_config["session_messages"]["max_chain_sends"] = 6 if delegated else 2
+    m.core.astrbot_config["session_messages"]["max_chain_sends"] = 6 if delegated else 3
+    extra_target = None
+    if not delegated and len(workers) == 3:
+        extra_target = (
+            await m.client.get("/api/v1/chat/sessions/new", headers=m.headers)
+        ).json()["data"]["session_id"]
+        m.ids.append(extra_target)
     ready = set()
     waiting = asyncio.Event()
     release = asyncio.Event()
@@ -354,12 +367,29 @@ async def test_concurrent_worker_reports_to_waiting_commander(
         return await wait(tool, context, **kwargs)
 
     monkeypatch.setattr(WaitForChatMessageTool, "call", observe_wait)
+    preparing = asyncio.Event()
+    resume = asyncio.Event()
+    if delegated == 1:
+        select_model = m.service.validate_chat_selection
+
+        async def pause_forward(owner, sid, data, **kwargs):
+            selection = await select_model(owner, sid, data, **kwargs)
+            if sid == helper and data.get("message") == "ACK_STOPPED":
+                preparing.set()
+                await asyncio.wait_for(resume.wait(), 10)
+            return selection
+
+        monkeypatch.setattr(m.service, "validate_chat_selection", pause_forward)
 
     async def respond(kwargs):
         contexts = kwargs.get("contexts", [])
         text = json.dumps([kwargs.get("prompt"), contexts], ensure_ascii=False)
         results = [item["content"] for item in contexts if item["role"] == "tool"]
-        if "COMMANDER_START" not in text and ("ACK_" in text or "OTHER_TASK" in text):
+        if "COMMANDER_START" not in text and (
+            "ACK_" in text
+            or "OTHER_TASK" in text
+            or ("C_EXTRA" in text and "TASK_C" not in text)
+        ):
             return LLMResponse(role="assistant", completion_text="acknowledged")
         if "COMMANDER_START" in text:
             if len(results) < delegated:
@@ -403,11 +433,6 @@ async def test_concurrent_worker_reports_to_waiting_commander(
                 ):
                     if marker in text:
                         continue
-                    if marker == "ACK_STOPPED":
-                        stopped = await m.client.post(
-                            f"/api/v1/chat/sessions/{worker}/stop", headers=m.headers
-                        )
-                        assert stopped.status_code == 200
                     return tool_call(
                         "send_chat_message",
                         {
@@ -419,10 +444,13 @@ async def test_concurrent_worker_reports_to_waiting_commander(
                         },
                     )
             if not delegated and len(workers) == 3:
-                for worker, label in zip(
-                    [workers[0], *workers], ("B", "B_again", "C", "D"), strict=True
-                ):
+                for label in ("B1", "B2", "B3", "C1", "C2", "D1", "D2"):
                     if "ACK_" + label not in text:
+                        worker = workers[names.index(label[0])]
+                        # Keep startup and shutdown admission races out of the budget check.
+                        await wait_until(
+                            lambda: worker not in m.service.chat_runs_by_session
+                        )
                         return tool_call(
                             "send_chat_message",
                             {"session_id": worker, "text": "ACK_" + label},
@@ -430,7 +458,15 @@ async def test_concurrent_worker_reports_to_waiting_commander(
             final_inputs.append((text, results))
             return LLMResponse(role="assistant", completion_text="reports received")
         sid = next(sid for sid, label in labels.items() if "TASK_" + label in text)
-        if not results:
+        # C spends one extra send before reporting, so mixing up C and D is visible.
+        extra = extra_target is not None and labels[sid] == "C"
+        if extra and not results:
+            return tool_call(
+                "send_chat_message", {"session_id": extra_target, "text": "C_EXTRA"}
+            )
+        if len(results) == int(extra):
+            if extra:
+                assert json.loads(results[0])["session_id"] == extra_target
             ready.add(sid)
             if len(ready) == len(workers):
                 release.set()
@@ -454,6 +490,16 @@ async def test_concurrent_worker_reports_to_waiting_commander(
         await asyncio.gather(
             *(start_chat(m, sid, "TASK_" + labels[sid]) for sid in workers[delegated:])
         )
+        if delegated == 1:
+            # A is forwarding B's report to a third party. Stop B during preparation.
+            await asyncio.wait_for(preparing.wait(), 10)
+            try:
+                stopped = await m.client.post(
+                    f"/api/v1/chat/sessions/{workers[0]}/stop", headers=m.headers
+                )
+                assert stopped.status_code == 200
+            finally:
+                resume.set()
         frames = await read_run_timeline(live, a, commander)
         await wait_until(lambda: not m.service.chat_runs_by_session)
     finally:
@@ -500,11 +546,11 @@ async def test_concurrent_worker_reports_to_waiting_commander(
     if not delegated:
         assert json.loads(results[0])["session_id"] == helper
         if len(workers) == 3:
-            ambiguous, first, second, third, fourth = results[-5:]
+            ambiguous, b1, b2, b3, c1, c2, d1, d2 = results[-8:]
             assert "reply_to_message_id" in ambiguous
-            assert "limit reached" in second
-            for sid, reply in zip(workers, (first, third, fourth), strict=True):
-                assert json.loads(reply)["session_id"] == sid
+            assert "limit reached" in b3 and "limit reached" in c2
+            for sid, replies in zip(workers, ((b1, b2), (c1,), (d1, d2)), strict=True):
+                assert all(json.loads(reply)["session_id"] == sid for reply in replies)
                 rows = (
                     await m.client.get(
                         f"/api/v1/chat/sessions/{sid}", headers=m.headers
@@ -514,7 +560,10 @@ async def test_concurrent_worker_reports_to_waiting_commander(
                     row["content"]["message"]
                     for row in rows
                     if row["content"].get("agent_source")
-                ] == [[{"type": "plain", "text": "ACK_" + labels[sid]}]]
+                ] == [
+                    [{"type": "plain", "text": f"ACK_{labels[sid]}{i}"}]
+                    for i in range(1, len(replies) + 1)
+                ]
     assert model_input.count("REPORT_") == len(accepted)
     reports = "\n".join(results).split("[Agent message; server-verified source: ")[1:]
     assert len(reports) == len(accepted)

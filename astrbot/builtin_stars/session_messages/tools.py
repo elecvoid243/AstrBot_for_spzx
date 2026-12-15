@@ -191,6 +191,21 @@ class SessionMessageChain:
     control: object | None = None
     decisions: dict = field(default_factory=dict)
 
+    def is_stopped_for(self, target_id: str | None = None) -> bool:
+        """Check whether a stop prevents further propagation to a destination.
+
+        Args:
+            target_id: Destination, or None when polling the shared authority.
+
+        Returns:
+            A participant stop or a lost control channel stops the whole chain.
+            A target stopped before it joined only blocks retries to that target.
+        """
+        return target_id in self.stopped or any(
+            stopped in self.sessions or stopped.startswith("remote-control:")
+            for stopped in self.stopped
+        )
+
     async def reserve(self, limit: int, request_id: str, consume: bool = True) -> dict:
         """Decide once at the origin, or relay over its outbound control channel.
 

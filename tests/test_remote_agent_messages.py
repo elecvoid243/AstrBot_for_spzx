@@ -555,14 +555,32 @@ async def test_unknown_acceptance_is_never_refunded_or_retried(
         "connection_revision": bindings[0]["revision"],
     }
     try:
-        for _ in range(2):
-            result = await SendChatMessageTool().call(
-                context,
-                session_id=recipient.session_id,
-                text="Do not retry",
-                **selector,
-            )
-            assert "remote_acceptance_unknown" in result
+        args = dict(session_id=recipient.session_id, text="Do not retry", **selector)
+        first = await SendChatMessageTool().call(context, **args)
+        assert isinstance(first, str) and first.startswith("{"), first
+        uncertain = json.loads(first)
+        assert uncertain["status"] == "unknown"
+        assert "message_id" not in uncertain
+        raw = await ReadChatSessionTool().call(
+            context,
+            session_id=recipient.session_id,
+            request_id=uncertain["request_id"],
+            **selector,
+        )
+        assert isinstance(raw, str) and raw.startswith("{"), raw
+        verified = json.loads(raw)["receipt"]
+        assert verified["status"] == "accepted"
+        assert verified["request_id"] == uncertain["request_id"]
+        assert verified["request_id"] != verified["message_id"]
+        assert verified["input_message_id"] == json.loads(raw)["last_message_id"]
+        replay = await SendChatMessageTool().call(context, **args)
+        assert isinstance(replay, str) and replay.startswith("{"), replay
+        assert json.loads(replay)["message_id"] == verified["message_id"]
+        conflict = await SendChatMessageTool().call(
+            context, **{**args, "text": "changed"}
+        )
+        assert isinstance(conflict, str) and conflict.startswith("error:")
+        assert target[5]["key"] not in raw + replay
         assert sends == 1
         assert context.context.event.get_extra("_session_message_chain").count == 1
         target[2].astrbot_config["session_messages"]["enable"] = False

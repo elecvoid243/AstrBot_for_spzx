@@ -35,7 +35,10 @@ export type AgentChannelMessage = {
     text: string;
     request_id: string;
     session_id: string;
+    delivery_mode?: 'auto' | 'queue';
 };
+
+export type delivery_mode = 'auto' | 'queue';
 
 export type AgentChannelRequest = {
     chain_id: string;
@@ -2680,6 +2683,7 @@ export type ReadRemoteAgentHistoryApiV1RemoteChatAgentSessionsSessionIdHistoryGe
         before_id?: (number | null);
         limit?: number;
         message_id?: (string | null);
+        request_id?: (string | null);
     };
 };
 

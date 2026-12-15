@@ -239,6 +239,7 @@ export const connectionCreationOptionsApiV1ChatRemoteConnectionsConnectionIdCrea
  * before_id: Exclusive saved-message cursor, or None for the newest page.
  * limit: Maximum saved records; the calling tool applies display budgets.
  * message_id: Optional delivery ID or original collector ID to track.
+ * request_id: Original remote request ID when its response was lost.
  * account: Current account bound to the dedicated credential.
  *
  * Returns:

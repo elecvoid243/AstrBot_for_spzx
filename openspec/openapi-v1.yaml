@@ -665,6 +665,7 @@ paths:
             before_id: Exclusive saved-message cursor, or None for the newest page.
             limit: Maximum saved records; the calling tool applies display budgets.
             message_id: Optional delivery ID or original collector ID to track.
+            request_id: Original remote request ID when its response was lost.
             account: Current account bound to the dedicated credential.
 
         Returns:
@@ -712,6 +713,15 @@ paths:
             maxLength: 255
           - type: 'null'
           title: Message Id
+      - name: request_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Request Id
       responses:
         '200':
           description: Successful Response
@@ -11429,6 +11439,13 @@ components:
           maxLength: 255
           minLength: 1
           title: Session Id
+        delivery_mode:
+          type: string
+          enum:
+          - auto
+          - queue
+          title: Delivery Mode
+          default: auto
       additionalProperties: false
       type: object
       required:

@@ -405,13 +405,26 @@ async def test_queue_contract_rejects_invalid_modes_and_conflicting_retries(crea
 
 
 @pytest.mark.asyncio
-async def test_unnegotiated_remote_queue_never_falls_back_to_auto(remote_tools):
+async def test_unnegotiated_remote_queue_never_falls_back_to_auto(
+    remote_tools, monkeypatch
+):
     """An existing binding without a queue capability receives no write.
 
     Args:
         remote_tools: Two ordinary dashboards connected with a real credential.
+        monkeypatch: Emulate a peer advertising only the legacy channel fields.
     """
-    (_, remote, _), context, bindings, _ = remote_tools
+    (local, remote, _), context, bindings, _ = remote_tools
+    service = local[1].asgi_app.state.services.remote_chat
+    original = service.read_connection
+
+    async def legacy(*args, **kwargs):
+        result = await original(*args, **kwargs)
+        if args[2] == "agent/channels":
+            return {key: result[key] for key in ("channel_id", "limit")}
+        return result
+
+    monkeypatch.setattr(service, "read_connection", legacy)
     _, _, _, db, admin, _ = remote
     target = await db.create_platform_session(creator=admin["resource_owner"])
     raw = await SendChatMessageTool().call(
@@ -422,6 +435,10 @@ async def test_unnegotiated_remote_queue_never_falls_back_to_auto(remote_tools):
         connection_revision=bindings[0]["revision"],
         delivery_mode="queue",
     )
+    tasks = list(service.control_tasks)
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
     assert isinstance(raw, str) and "does not support queue" in raw
     assert await db.get_platform_message_history("webchat", target.session_id) == []
 

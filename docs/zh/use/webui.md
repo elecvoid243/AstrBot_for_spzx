@@ -445,7 +445,16 @@ AstrBot WebUI支持基于 TOTP（Time-based One-Time Password）的双因素认�
 
 发送工具在来信和历史一起保存后返回回执，无需等待目标执行结束。省略 `delivery_mode` 或传入 `"auto"` 时，空闲会话会启动一次执行，忙时在下一次可以安全追加输入时处理。创建会话后的首条消息也沿用此行为。目标正在启动、收尾或等待真人选择时，来信会暂存，会话就绪后按接收顺序读取。收件箱已满或目标正在停止时，工具会说明拒收原因。切换或关闭页面不会停止执行。
 
-只想汇报进度时，可调用 `send_chat_message(session_id, text, delivery_mode="queue")`。本地空闲会话会立即保存消息，回执显示 `inbox_status="pending"` 和 `processing_status="queued"`。消息在重启后仍会静默等待，直到用户发言或有自动投递的消息启动执行，再按顺序一起处理。正在等待来信的 Agent 可以被静默消息唤醒，等待真人选择时仍须由真人回答。静默投递照常占用一次通信额度。远端不支持静默投递时，工具会明确拒绝。
+只想汇报进度时，可调用 `send_chat_message(session_id, text, delivery_mode="queue")`。本地空闲会话会立即保存消息，回执显示 `inbox_status="pending"` 和 `processing_status="queued"`。消息在重启后仍会静默等待，直到用户发言或有自动投递的消息启动执行，再按顺序一起处理。正在等待来信的 Agent 可以被静默消息唤醒，等待真人选择时仍须由真人回答。静默投递照常占用一次通信额度。直接绑定的远端也可使用 `queue`。发送前会确认对端支持静默投递，旧端不支持时会明确拒绝，不会改用 `auto`。
+
+远端发送回执中的 `request_id` 标识本次请求。若接收状态为 `processing` 或 `unknown`，请让原会话的 Agent 用原来的连接、连接版本和目标核实，不要另发一条相同消息。即使两端重启过，仍可用同一请求查询已保存的收件记录。
+
+```python
+read_chat_session(connection_id="<connection_id>", connection_revision="<revision>",
+                  session_id="<session_id>", request_id="<request_id>")
+```
+
+核实请求时只传 `request_id`，省略 `message_id` 和 `run_id`。返回的 `receipt.status` 为 `accepted` 时，可用 `message_id` 跟踪原投递，`run_id` 仍标识输入收集任务。`rejected` 表示拒收。未能核实时保持 `unknown`，旧端不支持按请求查证时也不能根据相似历史认定送达。重启后如果原控制通道已失效，已接收的远端消息仍保留在历史中，尚未执行的投递会标记为 `failed`。
 
 重启后，AstrBot 会重新检查权限，按顺序补投已接收、尚未送给模型的本地来信。补投沿用原回执、历史和剩余额度。已消费、已取消的消息及升级前的旧历史不会触发新执行。若启动时已关闭跨会话能力，AstrBot 会取消尚未送出的来信，重新开启后也不会补投。如果模型可能已收到输入但没有确认，回执会保留 `unknown`。请先核对目标历史和外部操作结果，再决定是否重新发送。
 

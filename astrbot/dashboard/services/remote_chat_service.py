@@ -49,7 +49,7 @@ from astrbot.dashboard.services.chatui_project_service import (
 )
 
 
-def _verified_agent_receipt(raw: dict, session_id: str) -> dict:
+def verified_agent_receipt(raw: dict, session_id: str) -> dict:
     """Apply the same admission checks on initial delivery and later lookup.
 
     Args:
@@ -173,7 +173,7 @@ class RemoteChatService:
             if not isinstance(raw, dict) or raw.get("request_id") != request_id:
                 verified["request_receipts_supported"] = False
             else:
-                verified.update(_verified_agent_receipt(raw, session_id))
+                verified.update(verified_agent_receipt(raw, session_id))
             page["receipt"] = verified
         return page
 
@@ -355,7 +355,7 @@ class RemoteChatService:
             or result.get("request_id", request.request_id) != request.request_id
         ):
             return {**receipt, "status": "unknown"}
-        receipt.update(_verified_agent_receipt(result, session_id))
+        receipt.update(verified_agent_receipt(result, session_id))
         if receipt["status"] in ("processing", "rejected"):
             for field in ("error", "run_id"):
                 if isinstance(result.get(field), str):

@@ -833,6 +833,7 @@ class ChatSessionRemoteRequest(SQLModel, table=True):
     connection_revision: str
     session_id: str
     payload_digest: str
+    completion_status: str | None = None
 
 
 class ChatSessionRemoteReservation(SQLModel, table=True):
@@ -868,6 +869,7 @@ class ChatSessionInboxMessage(TimestampMixin, SQLModel, table=True):
     notify_on_completion: bool = False
     # Null keeps pre-upgrade inputs outside the notification lifecycle.
     completion_status: str | None = None
+    remote_return: dict | None = Field(default=None, sa_type=JSON, repr=False)
     creation: dict | None = Field(default=None, sa_type=JSON)
     follow_up: bool
     status: str = "claimed"

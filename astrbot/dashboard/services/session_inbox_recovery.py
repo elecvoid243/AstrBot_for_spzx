@@ -72,7 +72,8 @@ async def recover_session_inboxes(chat: ChatService) -> None:
             chain.sessions.update((row.source_id, row.session_id))
             chain.count = max(chain.count, row.chain_count)
             chain.max_sends = min(chain.max_sends or limit, row.chain_limit)
-            if row.source.get("remote"):
+            if row.source.get("remote") and row.source.get("kind") != "completion":
+                # Notifications are inert. Their direct grants are rechecked on consumption.
                 # A dead control channel must never become a local authority.
                 chain.stopped.add("remote-control:disconnected")
         # The authority can grant remote sends after its last local admission.

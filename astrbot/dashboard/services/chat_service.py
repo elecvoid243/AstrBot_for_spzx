@@ -36,6 +36,7 @@ from astrbot.core.db.po import (
     RUN_CONVERSATION_PREFIX,
     ChatSessionCreation,
     ChatSessionInboxMessage,
+    ChatSessionRemoteRequest,
     DashboardAccount,
     PlatformMessageHistory,
     PlatformSession,
@@ -104,6 +105,7 @@ from astrbot.dashboard.services.unified_stream import UnifiedStreamHub
 
 if TYPE_CHECKING:
     from astrbot.core.astr_agent_run_util import AgentRunner
+    from astrbot.dashboard.services.remote_chat_service import RemoteChatService
 
 SSE_HEARTBEAT = ": heartbeat\n\n"
 CHAT_RUN_SUBSCRIBER_QUEUE_SIZE = 256
@@ -1661,6 +1663,8 @@ class ChatRunState:
 
 
 class ChatService:
+    remote_chat: RemoteChatService
+
     def __init__(
         self,
         db: BaseDatabase,
@@ -4279,7 +4283,7 @@ class ChatService:
         session_id: str,
         reply_to_message_id: str | None,
         *,
-        remote: bool = False,
+        remote_target_id: str | None = None,
     ) -> SessionMessageChain:
         """Choose a budget from this execution's trusted inputs before checking limits.
 
@@ -4288,7 +4292,7 @@ class ChatService:
             source_id: Current local session.
             session_id: Destination of the reply or forward.
             reply_to_message_id: Optional reference to a consumed delivery.
-            remote: Whether the destination is on a directly bound instance.
+            remote_target_id: The selected direct binding and session for a remote destination.
 
         Returns:
             The inherited authority or this human task's shared root.
@@ -4321,9 +4325,11 @@ class ChatService:
             replies = [
                 item
                 for item in active
-                if not remote
-                and not item.remote_source
-                and item.session_id == session_id
+                if item.session_id == session_id
+                and (
+                    (not remote_target_id and not item.remote_source)
+                    or (remote_target_id and item.trusted_target_id == remote_target_id)
+                )
             ]
             candidates = {
                 (item.chain, item.session_id, bool(item.remote_source))
@@ -4530,7 +4536,27 @@ class ChatService:
                     selection = {}
                     try:
                         self.require_session_message_limit()
-                        if entry.source.get("remote"):
+                        if (
+                            entry.source.get("remote")
+                            and entry.source.get("kind") == "completion"
+                        ):
+                            from astrbot.dashboard.services.remote_completion import (
+                                check_remote_completion,
+                            )
+
+                            route = entry.remote_return or {}
+                            _, binding_id, revision, _ = route["target_id"].split(
+                                ":", 3
+                            )
+                            await check_remote_completion(
+                                self.remote_chat,
+                                owner,
+                                session_id,
+                                route["credential_id"],
+                                binding_id,
+                                revision,
+                            )
+                        elif entry.source.get("remote"):
                             check = self._pending_grant_checks.get(message_id)
                             if check is None:
                                 raise ChatServiceError("Remote grant unavailable")
@@ -4563,7 +4589,7 @@ class ChatService:
                             observed.append(
                                 (
                                     message_id,
-                                    None
+                                    (entry.remote_return or {}).get("target_id")
                                     if entry.source.get("remote")
                                     else "local:" + entry.source_id,
                                 )
@@ -4579,6 +4605,7 @@ class ChatService:
                         else None,
                         delivery_mode=entry.delivery_mode,
                         completion=entry.source.get("completion"),
+                        trusted_target_id=(entry.remote_return or {}).get("target_id"),
                     )
                     async with self.db.get_db() as connection, connection.begin():
                         result: Any = await connection.execute(
@@ -4939,6 +4966,15 @@ class ChatService:
             item: Consumed input with a committed terminal processing outcome.
         """
         if item.source.get("remote"):
+            from astrbot.dashboard.services.remote_completion import (
+                send_remote_completion,
+            )
+
+            # Only a persisted outcome can trigger a return. Never resend the task.
+            remote = self.remote_chat
+            task = asyncio.create_task(send_remote_completion(remote, item))
+            remote.control_tasks.add(task)
+            task.add_done_callback(remote.control_tasks.discard)
             return
         revision = self.session_message_stop_revisions.get(item.source_id, 0)
         async with self.db.get_db() as connection:
@@ -5578,7 +5614,24 @@ class ChatService:
                 )
                 if accessible != len(endpoints):
                     raise ChatServiceError("Source or target session is unavailable")
-                if agent_source.completion is not None:
+                if agent_source.completion is not None and agent_source.remote_source:
+                    # The original outbound request owns exactly one return.
+                    outbound = ChatSessionRemoteRequest
+                    settled_remote: Any = await transaction.execute(
+                        update(outbound)
+                        .where(
+                            col(outbound.account_id) == agent_source.account.account_id,
+                            col(outbound.source_id) == webchat_conv_id,
+                            col(outbound.session_id) == agent_source.session_id,
+                            col(outbound.request_id)
+                            == agent_source.request_id.removeprefix("completion:"),
+                            col(outbound.completion_status) == "pending",
+                        )
+                        .values(completion_status="queued")
+                    )
+                    if not settled_remote.rowcount:
+                        raise ChatServiceError("Return request is no longer pending")
+                elif agent_source.completion is not None:
                     # Settle the original obligation in the same transaction
                     # as the notification's history and inbox record.
                     inbox = ChatSessionInboxMessage
@@ -5765,6 +5818,13 @@ class ChatService:
                             account_id=agent_source.account.account_id,
                             source_id=agent_source.session_id,
                             source=agent_source.public_data(),
+                            remote_return={
+                                "target_id": agent_source.trusted_target_id,
+                                "token": agent_source.return_token,
+                                "credential_id": agent_source.return_credential_id,
+                            }
+                            if agent_source.trusted_target_id
+                            else None,
                             session_id=webchat_conv_id,
                             message_id=message_id,
                             request_id=agent_source.request_id,
@@ -6571,7 +6631,9 @@ class ChatService:
             target = col(ChatSessionInboxMessage.session_id) == session_id
             # A worker stop can still report cancellation. A requester stop
             # permanently withdraws outstanding notification requests.
-            revoked = col(ChatSessionInboxMessage.source_id) == session_id
+            revoked = (col(ChatSessionInboxMessage.source_id) == session_id) & ~col(
+                ChatSessionInboxMessage.request_id
+            ).startswith("remote:")
             await connection.execute(
                 update(ChatSessionInboxMessage)
                 .where(
@@ -6580,8 +6642,21 @@ class ChatService:
                 )
                 .values(completion_status="cancelled")
             )
+            await connection.execute(
+                update(ChatSessionRemoteRequest)
+                .where(
+                    col(ChatSessionRemoteRequest.source_id) == session_id,
+                    col(ChatSessionRemoteRequest.completion_status) == "pending",
+                )
+                .values(completion_status="cancelled")
+            )
             if remove:
                 await connection.execute(delete(ChatSessionInboxMessage).where(target))
+                await connection.execute(
+                    delete(ChatSessionRemoteRequest).where(
+                        col(ChatSessionRemoteRequest.source_id) == session_id
+                    )
+                )
             if affected:
                 # A source stop also covers work at other participants. Restrict
                 # peer-supplied chain IDs to this account's local sessions.

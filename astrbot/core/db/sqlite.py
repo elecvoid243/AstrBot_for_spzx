@@ -250,6 +250,20 @@ class SQLiteDatabase(BaseDatabase):
                 await conn.exec_driver_sql(
                     "ALTER TABLE chat_session_inbox ADD COLUMN completion_status VARCHAR"
                 )
+            if "remote_return" not in inbox_columns:
+                await conn.exec_driver_sql(
+                    "ALTER TABLE chat_session_inbox ADD COLUMN remote_return JSON"
+                )
+            remote_columns = {
+                row[1]
+                for row in await conn.execute(
+                    text("PRAGMA table_info(chat_session_remote_requests)")
+                )
+            }
+            if "completion_status" not in remote_columns:
+                await conn.exec_driver_sql(
+                    "ALTER TABLE chat_session_remote_requests ADD COLUMN completion_status VARCHAR"
+                )
             board_columns = {
                 row[1]
                 for row in await conn.execute(

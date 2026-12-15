@@ -10906,6 +10906,11 @@
             "type": "boolean",
             "default": false
           },
+          "target_id": {
+            "type": "string",
+            "nullable": true,
+            "description": "Verified reverse binding and source session on the receiving instance."
+          },
           "connection_name": {
             "type": "string",
             "nullable": true

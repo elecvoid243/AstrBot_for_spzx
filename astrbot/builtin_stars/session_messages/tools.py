@@ -322,6 +322,8 @@ class AgentMessageSource:
     delivery_mode: str = "auto"
     # Only set after verifying the reverse binding, never from peer labels.
     trusted_target_id: str | None = None
+    return_token: str | None = field(default=None, repr=False)
+    return_credential_id: str | None = field(default=None, repr=False)
     notify_on_completion: bool = False
     completion: dict | None = None
 
@@ -368,6 +370,8 @@ class AgentMessageSource:
             "session_id": self.session_id,
             "display_name": self.display_name,
         }
+        if self.remote_source and self.trusted_target_id:
+            source = {**source, "target_id": self.trusted_target_id}
         if self.completion is not None:
             source = {**source, "kind": "completion", "completion": self.completion}
         return {**source, "message_id": message_id} if message_id else source
@@ -829,7 +833,7 @@ class WaitForChatMessageTool(FunctionTool[AstrAgentContext]):
                     "type": "array",
                     "minItems": 1,
                     "items": {"type": "string", "minLength": 1},
-                    "description": "Wait for any of these discovered local target_id values. Omit for all senders.",
+                    "description": "Wait for any discovered local or mutually bound remote target_id. Omit for all senders.",
                 },
                 "timeout_seconds": {
                     "type": "integer",
@@ -882,7 +886,8 @@ class WaitForChatMessageTool(FunctionTool[AstrAgentContext]):
         ):
             return "error: Invalid or unavailable message source"
         requested = set(targets)
-        if any(item.startswith("remote:") for item in requested):
+        remote = any(item.startswith("remote:") for item in requested)
+        if remote and not getattr(service, "remote_chat", None):
             return "error: Remote source filtering is unsupported"
         deadline = asyncio.get_running_loop().time() + timeout
         runner._chat_message_waiters += 1
@@ -895,7 +900,9 @@ class WaitForChatMessageTool(FunctionTool[AstrAgentContext]):
         runner._chat_message_arrivals[waiter] = arrivals
         wake = runner._follow_up_event
         validation = asyncio.create_task(
-            service.list_message_sessions(agent_context.event)
+            service.remote_chat.agent_sessions(agent_context.event)
+            if remote
+            else service.list_message_sessions(agent_context.event)
         )
         check = validation
         interrupted = None
@@ -929,7 +936,8 @@ class WaitForChatMessageTool(FunctionTool[AstrAgentContext]):
                         if check is validation:
                             rows = validation.result()
                             if requested and not requested.issubset(
-                                "local:" + row["session_id"] for row in rows
+                                row.get("target_id") or "local:" + row["session_id"]
+                                for row in rows
                             ):
                                 return "error: Invalid or unavailable message source"
                         else:
@@ -1086,7 +1094,7 @@ class SendChatMessageTool(FunctionTool[AstrAgentContext]):
                 "notify_on_completion": {
                     "type": "boolean",
                     "default": False,
-                    "description": "Queue one run outcome after consumption, without starting an idle sender. This does not certify task success.",
+                    "description": "Queue one run outcome after consumption without starting an idle sender. Requires a verified reverse binding for remote targets. This does not certify task success.",
                 },
                 "reply_to_message_id": {
                     "type": "string",
@@ -1142,8 +1150,6 @@ class SendChatMessageTool(FunctionTool[AstrAgentContext]):
         verifying_delivery = False
         try:
             if "connection_id" in kwargs:
-                if kwargs.pop("notify_on_completion", False):
-                    return "error: This remote connection does not support notify_on_completion"
                 if any(
                     not isinstance(kwargs.get(key), str) or not kwargs[key].strip()
                     for key in ("connection_id", "session_id", "text")

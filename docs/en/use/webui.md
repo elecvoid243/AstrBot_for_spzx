@@ -479,7 +479,7 @@ The recipient shows a compact source card above the Agent message, with the sour
 
 ![Agent message with a clickable source card](./images/chat-session-messages.jpg)
 
-Use `wait_for_chat_message` to wait for any incoming Agent message. To wait for specific senders, pass one or more `target_id` values from `list_chat_sessions` in `from_target_ids`. Any match returns immediately, including a pending message. Only local source filters are currently supported. Requests with remote IDs return an unsupported error. Other messages remain available. Human input or a stop interrupts the wait. The default `timeout_seconds` is 30 (range 1–3600). A timeout leaves the sender running. The result reports the total `matched_count` and up to 32 `message_id` and `target_id` pairs in `matches`. A remote message without a verified binding can wake only an unfiltered wait and has a null target ID. Message text arrives once through normal input.
+Use `wait_for_chat_message` to wait for any incoming Agent message. To wait for specific senders, pass one or more `target_id` values from `list_chat_sessions` in `from_target_ids`. Any match returns immediately, including a pending message. You can mix local and verified remote sources. Both accounts need direct connections and must expose their respective sessions. If multiple connections use the same return key, the receiver cannot identify one binding and the message cannot match a specific sender. Other messages remain available. Human input or a stop interrupts the wait. The default `timeout_seconds` is 30 (range 1–3600). A timeout leaves the sender running. The result reports the total `matched_count` and up to 32 `message_id` and `target_id` pairs in `matches`. A remote message without a verified binding can wake only an unfiltered wait and has a null target ID. Message text arrives once through normal input.
 
 The send receipt and the recipient's `agent_source.message_id` identify the same delivery. To reply or forward, pass that ID as `reply_to_message_id` to `send_chat_message` or to `create_chat_session` with local first-message `text`. The Agent can omit the ID when the budget is unambiguous. Only messages consumed in the current execution qualify. Quoting an older ID from history cannot restore a budget. A human follow-up can start a new task, while explicit replies to earlier inputs in the same execution keep their original limit. The numeric `input_message_id` identifies the saved history row.
 
@@ -502,7 +502,9 @@ After a restart, AstrBot rechecks access and resumes accepted local messages tha
 
 ### Request a completion notification
 
-For local conversations, use `send_chat_message(session_id, text, notify_on_completion=True)` or `create_chat_session(title, text=text, notify_on_completion=True)`. Notifications are off by default. If a remote connection lacks support, the tool rejects the request before sending.
+For local conversations, use `send_chat_message(session_id, text, notify_on_completion=True)` or `create_chat_session(title, text=text, notify_on_completion=True)`. Notifications are off by default. Remote `send_chat_message` calls also support notifications. Both accounts must enable remote connections and cross-session access, bind directly to each other and expose the relevant conversations. The worker declines the assignment if the peer lacks support, access is denied or the reverse binding is ambiguous.
+
+A remote notification prompts the requester to verify the saved outcome over the original binding. The original request identifies the notification. Losing a notification acknowledgement can cause another notification check without resending the task or duplicating the report. Revoked access prevents verification and gives no evidence of completion.
 
 Once a run consumes the input, AstrBot reports how that run ended. Each requested input gets one notification, even when several inputs share a run. In history, `agent_source.kind` is `completion` for a system notification and `agent` for a voluntary report. The notification's `agent_source.completion` includes the original `message_id`, the actual `processing_run_id`, the outcome (completed, failed or cancelled), and the saved result location when available. Failures include a short explanation. To review the work, pass the worker's session ID and the original message ID to `read_chat_session`. Completion confirms only that the run ended.
 
@@ -542,7 +544,9 @@ Output is bounded, not a guarantee of complete content. Text, visible choice que
 
 ### Wait for local assignments
 
-An Agent can call `wait_for_chat_sessions` for one to eight distinct local conversations. Copy each stable `target_id` from discovery and its `message_id` from the send receipt. With only a target, `scope` is `session` and `idle` means the conversation is free. A delivery reference tracks its processing run even after other turns start. An older receipt's `run_id` can replace `message_id`.
+An Agent can call `wait_for_chat_sessions` for one to eight distinct local or directly bound remote conversations. Copy each stable `target_id` from discovery and its `message_id` from the send receipt. With only a target, `scope` is `session` and `idle` means the conversation is free. A delivery reference tracks its processing run even after other turns start. An older receipt's `run_id` can replace `message_id`.
+
+Mix local and remote targets in the same wait. Keep the full discovered `target_id` and cursor for each conversation, even if their names match. Remote snapshots return state and authorized history positions. For `unavailable`, inspect `reason` for an older peer (`remote_unsupported`), a changed binding (`remote_binding_changed`), revoked credentials (`remote_unauthorized`), disabled access (`remote_disabled`), an inaccessible session or receipt (`remote_unavailable`), connectivity loss (`remote_offline`), a timeout (`remote_timeout`), a refused request (`remote_rejected`) or an invalid response (`remote_protocol_error`).
 
 ```python
 wait_for_chat_sessions(

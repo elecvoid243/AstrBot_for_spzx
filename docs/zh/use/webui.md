@@ -437,7 +437,7 @@ AstrBot WebUI支持基于 TOTP（Time-based One-Time Password）的双因素认�
 
 ![带可点击来源卡片的 Agent 消息](./images/chat-session-messages.jpg)
 
-使用 `wait_for_chat_message` 等待任意 Agent 来信，或在 `from_target_ids` 中传入 `list_chat_sessions` 返回的一个或多个 `target_id`，任一来源匹配即返回。已到达但尚未处理的匹配消息也算在内。目前只支持按本地来源筛选，传入远端标识会返回暂不支持的错误。无关消息会保留，真人输入或停止可随时打断等待。`timeout_seconds` 默认为 30 秒（可设 1 至 3600 秒），超时不会停止对方。结果中的 `matched_count` 是匹配总数，`matches` 最多列出 32 组 `message_id` 和 `target_id`。未能验证绑定的远端来信只能唤醒未筛选的等待，来源标识为 `null`。正文只通过正常输入流程交付一次。
+使用 `wait_for_chat_message` 等待任意 Agent 来信，或在 `from_target_ids` 中传入 `list_chat_sessions` 返回的一个或多个 `target_id`，任一来源匹配即返回。已到达但尚未处理的匹配消息也算在内。可以同时指定本地会话和已验证的远端会话。两端需互相绑定并暴露各自的会话。若接收方为同一密钥配置了多个连接，系统无法唯一确认反向连接，来信不会匹配指定来源。无关消息会保留，真人输入或停止可随时打断等待。`timeout_seconds` 默认为 30 秒（可设 1 至 3600 秒），超时不会停止对方。结果中的 `matched_count` 是匹配总数，`matches` 最多列出 32 组 `message_id` 和 `target_id`。未能验证绑定的远端来信只能唤醒未筛选的等待，来源标识为 `null`。正文只通过正常输入流程交付一次。
 
 发送回执的 `message_id` 与接收方看到的 `agent_source.message_id` 标识同一条来信。回复或转派时，可将它作为 `reply_to_message_id` 传给 `send_chat_message`，或在本地调用 `create_chat_session` 时与首条 `text` 一起传入。预算归属唯一时可省略。只有本轮执行实际读到的来信可以引用，复制历史编号不能恢复额度。真人追加的新任务可开启新预算，同一执行中明确引用旧来信仍按原额度计数。数字形式的 `input_message_id` 用于定位历史输入。
 
@@ -461,7 +461,9 @@ read_chat_session(connection_id="<connection_id>", connection_revision="<revisio
 
 ### 请求一次完成通知
 
-在本地调用 `send_chat_message(session_id, text, notify_on_completion=True)` 或 `create_chat_session(title, text=text, notify_on_completion=True)` 即可请求通知，默认关闭。远端未支持通知时，请求会在发送前被拒绝。
+在本地调用 `send_chat_message(session_id, text, notify_on_completion=True)` 或 `create_chat_session(title, text=text, notify_on_completion=True)` 即可请求通知，默认关闭。远端发送也可通过 `send_chat_message` 请求完成通知。两端需开启跨会话和远端连接功能，并各自配置直接连接，授权对方访问对应的会话。旧端不支持、授权不足或无法唯一确认反向连接时，目标不会执行这次委派。
+
+远端完成通知只触发一次结果核实。发起端通过原连接查询已保存的请求和执行状态，按原请求去重。即使通知回执丢失，重试的也只是通知，不会重复派发任务。失去访问权限后无法继续核实，不能据此推断执行已完成。
 
 目标实际读取消息后，处理该消息的执行结束时会生成一条系统通知。多条委派共用一次执行时，每条请求通知的消息都会单独收到回报。历史中的 `agent_source.kind` 为 `completion`，执行方主动汇报的消息则为 `agent`。通知的 `agent_source.completion` 包含原消息的 `message_id`、实际的 `processing_run_id`、完成、失败或取消状态以及已保存的结果位置。失败时还会附上简短说明。需要核对原文时，可用执行方的会话 ID 和原消息 ID 调用 `read_chat_session`。完成只表示这轮执行结束，仍需验收工作成果。
 
@@ -501,7 +503,9 @@ read_chat_session(session_id="<session_id>", include_tool_results=True,
 
 ### 等待本地会话的委派结果
 
-Agent 可调用 `wait_for_chat_sessions` 观察 1 至 8 个不同的本地会话。从会话列表复制每个目标的稳定 `target_id`，再从发送回执复制 `message_id`。只指定会话时，`scope` 为 `session`，`idle` 仅表示会话空闲。带上投递编号后，即使目标已经换轮，仍可定位原来的处理执行。旧回执可用 `run_id` 替代 `message_id`。
+Agent 可调用 `wait_for_chat_sessions` 观察 1 至 8 个不同的本地或直接绑定的远端会话。从会话列表复制每个目标的稳定 `target_id`，再从发送回执复制 `message_id`。只指定会话时，`scope` 为 `session`，`idle` 仅表示会话空闲。带上投递编号后，即使目标已经换轮，仍可定位原来的处理执行。旧回执可用 `run_id` 替代 `message_id`。
+
+远端与本地目标可以混合等待。即使会话同名，也要保留发现时返回的完整 `target_id` 和各自的游标。远端只查询状态和授权范围内的历史位置。状态为 `unavailable` 时，请根据 `reason` 区分旧端不支持（`remote_unsupported`）、连接已变更（`remote_binding_changed`）、未获授权（`remote_unauthorized`）、功能关闭（`remote_disabled`）、目标或回执不可见（`remote_unavailable`）、离线（`remote_offline`）、超时（`remote_timeout`）、拒绝请求（`remote_rejected`）或响应无效（`remote_protocol_error`）。
 
 ```python
 wait_for_chat_sessions(

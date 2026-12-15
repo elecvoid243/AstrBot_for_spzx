@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import hashlib
+import hmac
 import json
 import secrets
 import time
@@ -84,6 +85,8 @@ def verified_agent_receipt(raw: dict, session_id: str) -> dict:
     }
     if raw.get("delivery_mode") in ("auto", "queue"):
         verified["delivery_mode"] = raw["delivery_mode"]
+    if raw.get("notify_on_completion") is True:
+        verified["notify_on_completion"] = True
     return verified
 
 
@@ -186,6 +189,7 @@ class RemoteChatService:
         text: str,
         reply_to_message_id: str | None = None,
         delivery_mode: str = "auto",
+        notify_on_completion: bool = False,
     ) -> dict:
         """Send through a direct binding while retaining origin admission control.
 
@@ -197,6 +201,7 @@ class RemoteChatService:
             text: Agent text, never a human choice answer.
             reply_to_message_id: Consumed input authorizing this reply or forward.
             delivery_mode: Automatic delivery or a negotiated silent update.
+            notify_on_completion: Require a verified direct path for one terminal report.
 
         Returns:
             Credential-free acceptance receipt; execution continues independently.
@@ -239,6 +244,7 @@ class RemoteChatService:
                     text,
                     delivery_mode,
                     reply_to_message_id,
+                    *([True] if notify_on_completion else []),
                 ]
             ).encode()
         ).hexdigest()
@@ -265,7 +271,11 @@ class RemoteChatService:
                 return {**location, **page["receipt"]}
 
             chain = self.chat.resolve_session_message_chain(
-                event, source_id, session_id, reply_to_message_id, remote=True
+                event,
+                source_id,
+                session_id,
+                reply_to_message_id,
+                remote_target_id=f"remote:{connection_id}:{connection_revision}:{session_id}",
             )
             if (
                 len(self.agent_chains) >= 1024
@@ -318,8 +328,52 @@ class RemoteChatService:
                 source_id=source_id,
                 invocation_id=invocation,
                 payload_digest=digest,
+                completion_status="pending" if notify_on_completion else None,
                 **location,
             )
+            proofs = {}
+            if opened.get("supports_returns") is True:
+                async with self.db.get_db() as connection:
+                    owner = await connection.get(DashboardAccount, principal.account_id)
+                    if not owner or not owner.enabled:
+                        raise ChatServiceError("Source account is unavailable")
+                    credentials = (
+                        (
+                            await connection.execute(
+                                select(RemoteChatCredential).where(
+                                    RemoteChatCredential.account_id
+                                    == principal.account_id,
+                                    RemoteChatCredential.account_token_version
+                                    == owner.token_version,
+                                    col(RemoteChatCredential.revoked).is_(False),
+                                )
+                            )
+                        )
+                        .scalars()
+                        .all()
+                    )
+                if credentials:
+                    try:
+                        await self.require_session(owner, source_id)
+                    except ApiError:
+                        credentials = []
+                for credential in credentials[:256]:
+                    # A challenge changes on every request. The receiver can
+                    # match its own outbound key without learning any verifier.
+                    hint = hmac.digest(
+                        credential.key_hash.encode(),
+                        request.request_id.encode(),
+                        "sha256",
+                    ).hex()
+                    proofs[hint] = hmac.digest(
+                        self.config["dashboard"]["jwt_secret"].encode(),
+                        f"return:{credential.credential_id}:{request.request_id}".encode(),
+                        "sha256",
+                    ).hex()
+            if notify_on_completion and not proofs:
+                raise ChatServiceError(
+                    "This remote connection does not support notify_on_completion without a verified reverse binding"
+                )
             async with self.db.get_db() as connection, connection.begin():
                 connection.add(request)
             if event.get_extra("agent_stop_requested") or chain.is_stopped_for(
@@ -341,6 +395,12 @@ class RemoteChatService:
                         "session_id": session_id,
                         "text": text,
                         "request_id": request.request_id,
+                        **({"return_proofs": proofs} if proofs else {}),
+                        **(
+                            {"notify_on_completion": True}
+                            if notify_on_completion
+                            else {}
+                        ),
                         **(
                             {"delivery_mode": "queue"}
                             if delivery_mode == "queue"
@@ -356,6 +416,12 @@ class RemoteChatService:
         ):
             return {**receipt, "status": "unknown"}
         receipt.update(verified_agent_receipt(result, session_id))
+        if (
+            notify_on_completion
+            and receipt["status"] == "accepted"
+            and receipt.get("notify_on_completion") is not True
+        ):
+            return {**location, "request_id": request.request_id, "status": "unknown"}
         if receipt["status"] in ("processing", "rejected"):
             for field in ("error", "run_id"):
                 if isinstance(result.get(field), str):
@@ -1437,6 +1503,94 @@ class RemoteChatService:
                 self.grant_revisions.get(account.account_id, 0) + 1
             )
 
+    def connection_key(self, row: RemoteChatConnection) -> str:
+        """Read a dedicated key only for server-side binding operations.
+
+        Args:
+            row: An authorized direct outbound binding.
+
+        Returns:
+            The secret used for the connection and its per-request proof.
+
+        Raises:
+            ApiError: The stored key cannot be decrypted.
+        """
+        try:
+            cipher = Fernet(
+                base64.urlsafe_b64encode(
+                    hashlib.sha256(
+                        self.config["dashboard"]["jwt_secret"].encode()
+                    ).digest()
+                )
+            )
+            return cipher.decrypt(row.encrypted_key.encode()).decode()
+        except InvalidToken:
+            raise ApiError(
+                "Replace this connection's key",
+                status_code=409,
+                data={"code": "remote_unauthorized"},
+            ) from None
+
+    async def reverse_target(
+        self, account, request_id: str, proofs: dict, source_id: str, session_id: str
+    ) -> tuple[str, str] | None:
+        """Authenticate a source via a unique direct binding and its live sender.
+
+        Args:
+            account: Credential owner receiving the message.
+            request_id: Correlation ID of the original sender's invocation.
+            proofs: Opaque hints signed by the originating server.
+            source_id: Declared source that must match the original request.
+            session_id: Local recipient of the original request.
+
+        Returns:
+            Trusted discovery ID and private confirmation token, if verified.
+        """
+        async with self.db.get_db() as connection:
+            bindings = (
+                (
+                    await connection.execute(
+                        select(RemoteChatConnection).where(
+                            RemoteChatConnection.account_id == account.account_id
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        matches = []
+        for binding in bindings:
+            try:
+                key = self.connection_key(binding)
+            except ApiError:
+                continue
+            digest = hashlib.sha256(key.encode()).hexdigest()
+            hint = hmac.digest(digest.encode(), request_id.encode(), "sha256").hex()
+            if hint in proofs:
+                matches.append((binding, proofs[hint]))
+        # Never guess between aliases by display name or session ID.
+        if len(matches) != 1:
+            return None
+        binding, token = matches[0]
+        try:
+            result = await self.read_connection(
+                account,
+                binding.connection_id,
+                f"agent/requests/{request_id}/return",
+                method="POST",
+                revision=binding.revision,
+                payload={"token": token, "notify": False},
+            )
+        except ApiError:
+            return None
+        if (
+            not isinstance(result, dict)
+            or result.get("source_id") != source_id
+            or result.get("session_id") != session_id
+        ):
+            return None
+        return f"remote:{binding.connection_id}:{binding.revision}:{source_id}", token
+
     async def read_connection(
         self,
         account: DashboardAccount,
@@ -1485,21 +1639,7 @@ class RemoteChatService:
                 status_code=409,
                 data={"code": "remote_unavailable"},
             )
-        try:
-            cipher = Fernet(
-                base64.urlsafe_b64encode(
-                    hashlib.sha256(
-                        self.config["dashboard"]["jwt_secret"].encode()
-                    ).digest()
-                )
-            )
-            key = cipher.decrypt(row.encrypted_key.encode()).decode()
-        except InvalidToken:
-            raise ApiError(
-                "Replace this connection's key",
-                status_code=409,
-                data={"code": "remote_unauthorized"},
-            ) from None
+        key = self.connection_key(row)
         if stream:
             return self.connection_events(account, row, key, path)
         received_message_response = False

@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import hmac
 import json
 import secrets
 import time
@@ -24,10 +25,12 @@ from astrbot.builtin_stars.session_messages.tools import (
 from astrbot.core.db.po import (
     ChatSessionCreation,
     ChatSessionInboxMessage,
+    ChatSessionRemoteRequest,
     DashboardAccount,
     PlatformMessageHistory,
     PlatformSession,
     RemoteChatAttachment,
+    RemoteChatConnection,
     RemoteChatCredential,
     RemoteChatExposure,
 )
@@ -181,6 +184,8 @@ class AgentChannelRequest(BaseModel):
 
 
 class AgentChannelMessage(RemoteTextRequest):
+    notify_on_completion: bool = False
+    return_proofs: dict[str, str] = Field(default_factory=dict, max_length=256)
     session_id: str = Field(min_length=1, max_length=255)
     delivery_mode: Literal["auto", "queue"] = "auto"
 
@@ -194,6 +199,74 @@ class AgentControlDecision(BaseModel):
 class AgentControlPoll(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     results: list[AgentControlDecision] = Field(default_factory=list, max_length=128)
+
+
+class AgentReturnRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    token: str = Field(pattern=r"^[a-f0-9]{64}$")
+    notify: bool
+
+
+@router.post("/remote-chat/agent/requests/{request_id}/return")
+async def authenticate_agent_return(
+    request_id: UUID,
+    payload: AgentReturnRequest,
+    request: Request,
+    account: DashboardAccount = Depends(require_remote_account),
+):
+    """Confirm an original request over its separately authorized return binding.
+
+    Args:
+        request_id: Server-generated outgoing request identity.
+        payload: Request-bound proof and whether a terminal outcome is ready.
+        request: Authenticated direct connection.
+        account: Account exposing the original requester's conversation.
+
+    Returns:
+        Only the verified endpoints of the original request.
+
+    Raises:
+        ApiError: Either binding, proof, account or exposure is unavailable.
+    """
+    service = request.app.state.services.remote_chat
+    service.chat.require_session_message_limit()
+    raw_key = request.headers["Authorization"].partition(" ")[2].strip()
+    _, credential = await service.authenticate_credential(raw_key)
+    expected = hmac.digest(
+        service.config["dashboard"]["jwt_secret"].encode(),
+        f"return:{credential.credential_id}:{request_id}".encode(),
+        "sha256",
+    ).hex()
+    if not hmac.compare_digest(expected, payload.token):
+        raise ApiError("Invalid return binding", status_code=403)
+    async with service.db.get_db() as connection:
+        original = await connection.scalar(
+            select(ChatSessionRemoteRequest)
+            .join(
+                RemoteChatConnection,
+                col(ChatSessionRemoteRequest.connection_id)
+                == col(RemoteChatConnection.connection_id),
+            )
+            .where(
+                ChatSessionRemoteRequest.account_id == account.account_id,
+                ChatSessionRemoteRequest.request_id == str(request_id),
+                RemoteChatConnection.account_id == account.account_id,
+                RemoteChatConnection.revision
+                == ChatSessionRemoteRequest.connection_revision,
+            )
+        )
+    if not original:
+        raise ApiError("Remote request is unavailable", status_code=404)
+    await service.check_grant(account, raw_key, original.source_id)
+    if payload.notify:
+        from astrbot.dashboard.services.remote_completion import (
+            receive_remote_completion,
+        )
+
+        return ok(
+            await receive_remote_completion(service, account, credential, original)
+        )
+    return ok({"source_id": original.source_id, "session_id": original.session_id})
 
 
 @router.post("/remote-chat/agent/channels")
@@ -270,6 +343,7 @@ async def open_agent_channel(
             "channel_id": channel_id,
             "limit": limit,
             "supports_queue": True,
+            "supports_returns": True,
             "supports_request_receipts": True,
         }
     )
@@ -381,6 +455,7 @@ async def send_remote_agent_message(
                 payload.session_id,
                 payload.text,
                 payload.delivery_mode,
+                *([True] if payload.notify_on_completion else []),
             ]
         ).encode()
     ).hexdigest()
@@ -441,6 +516,19 @@ async def send_remote_agent_message(
                     receipt.update(existing.receipt())
                     receipt["status"] = "accepted"
                     return
+                reverse = None
+                if payload.return_proofs:
+                    reverse = await service.reverse_target(
+                        account,
+                        str(payload.request_id),
+                        payload.return_proofs,
+                        channel["source"]["session_id"],
+                        payload.session_id,
+                    )
+                if payload.notify_on_completion and not reverse:
+                    raise ChatServiceError(
+                        "notify_on_completion requires a unique authorized reverse binding"
+                    )
                 stream = await service.chat.build_chat_stream(
                     account.resource_owner,
                     {"session_id": payload.session_id, "message": payload.text},
@@ -453,6 +541,11 @@ async def send_remote_agent_message(
                         channel["chain"],
                         target_stop_revision=stop_revision,
                         remote_source=channel["source"],
+                        trusted_target_id=reverse[0] if reverse else None,
+                        return_token=reverse[1]
+                        if reverse and payload.notify_on_completion
+                        else None,
+                        notify_on_completion=payload.notify_on_completion,
                         delivery_mode=payload.delivery_mode,
                         request_id=request_id,
                         payload_digest=digest,
@@ -647,6 +740,9 @@ async def read_remote_agent_history(
     service = request.app.state.services.remote_chat
     service.chat.require_session_message_limit()
     await service.require_session(account, session_id)
+    metadata: dict = {}
+    page: dict = {}
+    newest = None
     if snapshot:
         async with service.db.get_db() as connection:
             newest = await connection.scalar(

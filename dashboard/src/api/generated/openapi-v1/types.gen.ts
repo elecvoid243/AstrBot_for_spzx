@@ -32,6 +32,10 @@ export type AccountResponse = {
 };
 
 export type AgentChannelMessage = {
+    notify_on_completion?: boolean;
+    return_proofs?: {
+        [key: string]: (string);
+    };
     text: string;
     request_id: string;
     session_id: string;
@@ -55,6 +59,11 @@ export type AgentControlDecision = {
 
 export type AgentControlPoll = {
     results?: Array<AgentControlDecision>;
+};
+
+export type AgentReturnRequest = {
+    token: string;
+    notify: boolean;
 };
 
 export type AgentTeamCreatePayload = {
@@ -328,6 +337,10 @@ export type ChatAgentMessageSource = {
     session_id: string;
     display_name: string;
     remote?: boolean;
+    /**
+     * Verified reverse binding and source session on the receiving instance.
+     */
+    target_id?: (string) | null;
     connection_name?: (string) | null;
     instance_name?: (string) | null;
 };
@@ -2626,6 +2639,17 @@ export type UploadRemoteAttachmentApiV1RemoteChatSessionsSessionIdAttachmentsPos
 
 export type UploadRemoteAttachmentApiV1RemoteChatSessionsSessionIdAttachmentsPostError = (HTTPValidationError);
 
+export type AuthenticateAgentReturnApiV1RemoteChatAgentRequestsRequestIdReturnPostData = {
+    body: AgentReturnRequest;
+    path: {
+        request_id: string;
+    };
+};
+
+export type AuthenticateAgentReturnApiV1RemoteChatAgentRequestsRequestIdReturnPostResponse = (unknown);
+
+export type AuthenticateAgentReturnApiV1RemoteChatAgentRequestsRequestIdReturnPostError = (HTTPValidationError);
+
 export type OpenAgentChannelApiV1RemoteChatAgentChannelsPostData = {
     body: AgentChannelRequest;
 };
@@ -2698,6 +2722,7 @@ export type ReadRemoteAgentHistoryApiV1RemoteChatAgentSessionsSessionIdHistoryGe
         limit?: number;
         message_id?: (string | null);
         request_id?: (string | null);
+        snapshot?: boolean;
     };
 };
 

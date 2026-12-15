@@ -356,6 +356,7 @@ class ChatAgentMessageSource(BaseModel):
     display_name: str
 
     remote: bool = False
+    target_id: str | None = None
     connection_name: str | None = None
     instance_name: str | None = None
 

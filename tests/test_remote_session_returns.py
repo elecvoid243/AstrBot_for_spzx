@@ -13,6 +13,7 @@ from astrbot.core.provider.entities import LLMResponse
 from astrbot.dashboard.services import remote_chat_service
 from tests.test_chat_session_messages import (
     ControlledProvider,
+    read_run_timeline,
     start_chat,
     tool_call,
     wait_until,
@@ -379,8 +380,11 @@ async def test_third_peer_same_session_identity_and_authorized_reply(
 
     m.providers["gpt-mini"] = ControlledProvider("gpt-mini", respond)
     m.core.provider_manager.inst_map.update(m.providers)
+    hub = m.service.unified_stream_hub
+    subscription = hub.connect(m.user["resource_owner"])
+    stream = hub.stream(subscription)
     try:
-        await start_chat(m, target, "WAIT_FOR_FIRST_WORKER")
+        run_id = await start_chat(m, target, "WAIT_FOR_FIRST_WORKER")
         await asyncio.wait_for(ready.wait(), 20)
         third_result, first_result = await asyncio.gather(
             *(
@@ -400,7 +404,7 @@ async def test_third_peer_same_session_identity_and_authorized_reply(
         both.set()
         assert isinstance(first_result, str) and isinstance(third_result, str)
         assert json.loads(third_result)["status"] == "accepted"
-        await wait_until(lambda: not m.service.chat_runs_by_session)
+        await read_run_timeline(stream, target, run_id)
         assert matches == [
             {
                 "message_id": json.loads(first_result)["message_id"],
@@ -410,11 +414,18 @@ async def test_third_peer_same_session_identity_and_authorized_reply(
         history = await m.client.get(
             f"/api/v1/chat/sessions/{target}", headers=m.headers
         )
-        assert (
-            history.text.count("third report")
-            == history.text.count("first report")
-            == 1
-        )
+        # A tool activity can quote the report. Check saved user inputs
+        # and the provider's actual context independently.
+        incoming = [
+            row["content"]
+            for row in history.json()["data"]["history"]
+            if row["content"].get("agent_source") and row["content"]["type"] == "user"
+        ]
+        assert len(incoming) == 2
+        assert len({row["agent_source"]["target_id"] for row in incoming}) == 2
+        model_input = json.dumps(m.providers["gpt-mini"].calls[-1]["contexts"])
+        for text in ("third report", "first report"):
+            assert json.dumps(incoming).count(text) == model_input.count(text) == 1
         assert (
             replies
             and json.JSONDecoder().raw_decode(replies[0])[0]["status"] == "accepted"
@@ -423,8 +434,64 @@ async def test_third_peer_same_session_identity_and_authorized_reply(
         assert response.text.count("authorized acknowledgement") == 1
     finally:
         both.set()
+        hub.disconnect(subscription)
+        await stream.aclose()
         tasks = list(third.asgi_app.state.services.remote_chat.control_tasks)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         await fixture.aclose()
+
+
+@pytest.mark.asyncio
+async def test_reverse_revocation_blocks_notification_and_future_assignment(
+    reciprocal, receiving_chat
+):
+    """Revoking only the return credential prevents any new outcome disclosure.
+
+    Args:
+        reciprocal: Both accounts have configured their own direct grants.
+        receiving_chat: Ordinary worker whose terminal output is held until revocation.
+    """
+    ((local, _, _), context, bindings, headers), _, credential, writes, _ = reciprocal
+    m = receiving_chat
+    sender = context.context.event.session_id.rsplit("!", 1)[-1]
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def respond(kwargs):
+        started.set()
+        await asyncio.wait_for(release.wait(), 20)
+        return LLMResponse(role="assistant", completion_text="after revocation")
+
+    provider = ControlledProvider("gpt-mini", respond)
+    m.providers["gpt-mini"] = provider
+    m.core.provider_manager.inst_map.update(m.providers)
+    args = {
+        "session_id": m.ids[0],
+        "connection_id": bindings[0]["connection_id"],
+        "connection_revision": bindings[0]["revision"],
+        "notify_on_completion": True,
+    }
+    try:
+        result = await SendChatMessageTool().call(
+            context, text="authorized request", **args
+        )
+        assert isinstance(result, str) and json.loads(result)["status"] == "accepted"
+        await asyncio.wait_for(started.wait(), 20)
+        revoked = await local[0].delete(
+            "/api/v1/chat/remote-access/credentials/" + credential["credential_id"],
+            headers=headers,
+        )
+        assert revoked.status_code == 200
+    finally:
+        release.set()
+    await wait_until(lambda: not m.service.chat_runs_by_session)
+    await wait_until(lambda: len(writes) >= 3)
+    history = await local[0].get(f"/api/v1/chat/sessions/{sender}", headers=headers)
+    assert not history.json()["data"]["history"]
+    blocked = await SendChatMessageTool().call(context, text="blocked task", **args)
+    assert (
+        isinstance(blocked, str) and "does not support notify_on_completion" in blocked
+    )
+    assert sum(request.url.path.endswith("/messages") for request in writes) == 1
+    assert len(provider.calls) == 1

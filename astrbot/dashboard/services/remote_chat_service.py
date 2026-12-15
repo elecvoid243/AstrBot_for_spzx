@@ -337,6 +337,13 @@ class RemoteChatService:
                     owner = await connection.get(DashboardAccount, principal.account_id)
                     if not owner or not owner.enabled:
                         raise ChatServiceError("Source account is unavailable")
+                    outbound = await connection.get(RemoteChatConnection, connection_id)
+                    if (
+                        not outbound
+                        or outbound.account_id != principal.account_id
+                        or outbound.revision != connection_revision
+                    ):
+                        raise ChatServiceError("Connection changed during request")
                     credentials = (
                         (
                             await connection.execute(
@@ -357,19 +364,28 @@ class RemoteChatService:
                         await self.require_session(owner, source_id)
                     except ApiError:
                         credentials = []
-                for credential in credentials[:256]:
-                    # A challenge changes on every request. The receiver can
-                    # match its own outbound key without learning any verifier.
-                    hint = hmac.digest(
-                        credential.key_hash.encode(),
-                        request.request_id.encode(),
-                        "sha256",
-                    ).hex()
-                    proofs[hint] = hmac.digest(
-                        self.config["dashboard"]["jwt_secret"].encode(),
-                        f"return:{credential.credential_id}:{request.request_id}".encode(),
-                        "sha256",
-                    ).hex()
+                if credentials:
+                    # Neither a forwarded request nor another credential on the
+                    # same account can reuse this channel-specific proof.
+                    try:
+                        forward_key = self.connection_key(outbound)
+                    except ApiError:
+                        raise ChatServiceError("Connection is unavailable") from None
+                    forward_hash = hashlib.sha256(forward_key.encode()).hexdigest()
+                    challenge = f"{channel_id}:{forward_hash}:{request.request_id}"
+                    for credential in credentials[:256]:
+                        # A challenge changes on every request. The receiver can
+                        # match its own outbound key without learning any verifier.
+                        hint = hmac.digest(
+                            credential.key_hash.encode(),
+                            challenge.encode(),
+                            "sha256",
+                        ).hex()
+                        proofs[hint] = hmac.digest(
+                            self.config["dashboard"]["jwt_secret"].encode(),
+                            f"return:{credential.credential_id}:{request.request_id}".encode(),
+                            "sha256",
+                        ).hex()
             if notify_on_completion and not proofs:
                 raise ChatServiceError(
                     "This remote connection does not support notify_on_completion without a verified reverse binding"
@@ -1532,13 +1548,20 @@ class RemoteChatService:
             ) from None
 
     async def reverse_target(
-        self, account, request_id: str, proofs: dict, source_id: str, session_id: str
+        self,
+        account,
+        request_id: str,
+        challenge: str,
+        proofs: dict,
+        source_id: str,
+        session_id: str,
     ) -> tuple[str, str] | None:
         """Authenticate a source via a unique direct binding and its live sender.
 
         Args:
             account: Credential owner receiving the message.
             request_id: Correlation ID of the original sender's invocation.
+            challenge: Channel, original credential digest and request identity.
             proofs: Opaque hints signed by the originating server.
             source_id: Declared source that must match the original request.
             session_id: Local recipient of the original request.
@@ -1565,7 +1588,7 @@ class RemoteChatService:
             except ApiError:
                 continue
             digest = hashlib.sha256(key.encode()).hexdigest()
-            hint = hmac.digest(digest.encode(), request_id.encode(), "sha256").hex()
+            hint = hmac.digest(digest.encode(), challenge.encode(), "sha256").hex()
             if hint in proofs:
                 matches.append((binding, proofs[hint]))
         # Never guess between aliases by display name or session ID.

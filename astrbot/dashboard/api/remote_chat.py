@@ -521,6 +521,7 @@ async def send_remote_agent_message(
                     reverse = await service.reverse_target(
                         account,
                         str(payload.request_id),
+                        f"{channel_id}:{channel['key_digest']}:{payload.request_id}",
                         payload.return_proofs,
                         channel["source"]["session_id"],
                         payload.session_id,

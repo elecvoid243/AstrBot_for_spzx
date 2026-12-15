@@ -1449,7 +1449,7 @@ async function recoverWorkspace(path?: string) {
         workspace_path: path,
       });
       assertCurrentAccount(revision);
-      if (result.data.status !== "ok") throw new Error(result.data.message);
+      if (result.data.status !== "ok") throw new Error(result.data.message || tm("project.recovery.failed"));
     }
     const state = await spcodeStatus.refresh(umo, true);
     assertCurrentAccount(revision);

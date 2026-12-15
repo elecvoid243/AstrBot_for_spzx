@@ -459,11 +459,18 @@ AstrBot WebUI支持基于 TOTP（Time-based One-Time Password）的双因素认�
 ```python
 list_chat_sessions()
 read_chat_session(session_id="<session_id>", limit=20)
+read_chat_session(session_id="<session_id>", message_id="<delivery_id>")
 # If has_more is true, use the returned next_before_id for older records.
 read_chat_session(session_id="<session_id>", before_id=123, limit=20)
 read_chat_session(session_id="<session_id>", include_tool_results=True,
                   max_chars_per_message=4000)
 ```
+
+要核对某份委派，传入发送回执或创建结果中 `send` 的 `message_id`。旧回执可改用 `run_id`，它标识输入收集任务。数字 `input_message_id` 定位保存的输入。即使翻到旧页或目标已开始下一轮，返回的 `receipt` 仍对应原委派。
+
+- `inbox_status` 记录投递进度。确认消费后才绑定 `processing_run_id`，多条来信可以由同一次执行处理。
+- `processing_status` 区分排队、已消费、运行中、真人待答、完成、失败和取消。模型调用尚未确认时保留 `unknown`。无法定位回执或旧端不支持查询时返回 `unavailable`。
+- 有已保存的结果时，`result_message_id` 定位最后一段回复。执行完成仅表示该轮结束，工作成果仍需验收。会话列表和历史查询另用 `session_status` 表示整个会话的状态。
 
 `123` 只是示例游标，应使用实际返回的 ID。首屏取最近的已保存记录，页内按消息 ID 升序返回；`before_id` 不包含该条记录，沿 `next_before_id` 可继续读取更早的页而不重复。`limit` 计算记录条数，不保证完整轮次，默认 20、最多 50；空会话返回空页。可读取本人普通会话，包括项目会话、归档会话和当前会话；拒绝他人、其他平台、侧聊、隐藏团队及已删除会话。发现列表仍不包含归档会话和当前会话，当前会话的身份见结果末尾的 `self`。工具沿用现有插件启停、人格工具选择及成员/管理员权限。
 

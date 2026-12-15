@@ -376,12 +376,8 @@ async def send_remote_agent_message(
                 )
                 if existing is not None:
                     await check_admission()
-                    receipt.update(
-                        status="accepted",
-                        run_id=existing.message_id,
-                        message_id=existing.message_id,
-                        input_message_id=existing.input_message_id,
-                    )
+                    receipt.update(existing.receipt())
+                    receipt["status"] = "accepted"
                     return
                 stream = await service.chat.build_chat_stream(
                     account.resource_owner,
@@ -399,14 +395,6 @@ async def send_remote_agent_message(
                         payload_digest=digest,
                     ),
                 )
-                run = service.chat.chat_runs.get(receipt["run_id"])
-                input_message = run.input_message if run is not None else None
-                if (
-                    isinstance(input_message, dict)
-                    and type(input_message.get("id")) is int
-                    and input_message["id"] > 0
-                ):
-                    receipt["input_message_id"] = input_message["id"]
                 receipt["message_id"] = receipt["run_id"]
                 receipt["status"] = "accepted"
                 await stream.aclose()
@@ -428,6 +416,18 @@ async def send_remote_agent_message(
 
         receipt["task"] = asyncio.create_task(admit())
     await asyncio.shield(receipt["task"])
+    if receipt["status"] == "accepted":
+        target = await service.chat.require_owned_chat_session(
+            account.resource_owner, payload.session_id
+        )
+        tracking = await service.chat.session_delivery_receipt(
+            account.account_id, target, receipt["message_id"]
+        )
+        await service.authenticate(raw_key)
+        await service.require_session(account, payload.session_id)
+        service.chat.require_session_message_limit()
+        # Remote admission has always returned accepted, including follow-ups.
+        return ok({**tracking, "status": "accepted"})
     return ok(
         {
             key: receipt[key]
@@ -557,6 +557,7 @@ async def read_remote_agent_history(
     request: Request,
     before_id: int | None = Query(default=None, ge=1),
     limit: int = Query(default=20, ge=1, le=50),
+    message_id: str | None = Query(default=None, min_length=1, max_length=255),
     account: DashboardAccount = Depends(require_remote_account),
 ):
     """Read exposed display history for a directly authorized Agent caller.
@@ -566,6 +567,7 @@ async def read_remote_agent_history(
         request: Dedicated-auth request, independent of ambient browser identity.
         before_id: Exclusive saved-message cursor, or None for the newest page.
         limit: Maximum saved records; the calling tool applies display budgets.
+        message_id: Optional delivery ID or original collector ID to track.
         account: Current account bound to the dedicated credential.
 
     Returns:
@@ -588,14 +590,19 @@ async def read_remote_agent_history(
             account.resource_owner, session_id, before_id, limit
         )
     )
+    target = await service.chat.require_owned_chat_session(
+        account.resource_owner, session_id
+    )
+    tracking = {}
+    if message_id:
+        tracking["receipt"] = await service.chat.session_delivery_receipt(
+            account.account_id, target, message_id
+        )
     await service.authenticate(
         request.headers["Authorization"].partition(" ")[2].strip()
     )
     await service.require_session(account, session_id)
     service.chat.require_session_message_limit()
-    target = await service.chat.require_owned_chat_session(
-        account.resource_owner, session_id
-    )
     project = metadata.get("project") or {}
     active_run_ids = sorted(
         run_id
@@ -605,6 +612,8 @@ async def read_remote_agent_history(
     return ok(
         {
             "session_id": session_id,
+            "session_status": service.chat.message_session_status(target),
+            **tracking,
             "display_name": target.display_name,
             "project_id": project.get("project_id"),
             "project_name": project.get("title"),

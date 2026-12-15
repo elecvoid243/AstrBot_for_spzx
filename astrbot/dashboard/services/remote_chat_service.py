@@ -15,9 +15,11 @@ from weakref import WeakValueDictionary
 import anyio
 import httpx
 from cryptography.fernet import Fernet, InvalidToken
+from pydantic import ValidationError
 from sqlmodel import col, delete, select
 
 from astrbot import logger
+from astrbot.builtin_stars.session_messages.tools import SessionDeliveryProgress
 from astrbot.core.config.astrbot_config import AstrBotConfig
 from astrbot.core.db import BaseDatabase
 from astrbot.core.db.po import (
@@ -203,6 +205,14 @@ class RemoteChatService:
             and result["input_message_id"] > 0
         ):
             receipt["input_message_id"] = result["input_message_id"]
+        if "processing_status" in result:
+            try:
+                progress = SessionDeliveryProgress.model_validate(result, strict=True)
+            except ValidationError:
+                # Preserve a verified admission even if optional progress is unusable.
+                receipt["processing_status"] = "unavailable"
+            else:
+                receipt.update(progress.model_dump())
         return receipt
 
     async def open_agent_control(
@@ -671,6 +681,10 @@ class RemoteChatService:
                                 "project_name",
                             )
                         },
+                        "session_status": row.get("session_status")
+                        if row.get("session_status")
+                        in ("idle", "running", "waiting_for_user")
+                        else "unavailable",
                         "connection_id": binding["connection_id"],
                         "connection_name": binding["name"],
                         "connection_revision": binding["revision"],
@@ -850,6 +864,7 @@ class RemoteChatService:
                         "session_id": session.session_id,
                         "display_name": session.display_name,
                         "archived": bool(session.archived),
+                        "session_status": self.chat.message_session_status(session),
                         # The existing query joins projects with the same owner,
                         # without the project-list endpoint's default page cap.
                         "project_id": row["project_id"],

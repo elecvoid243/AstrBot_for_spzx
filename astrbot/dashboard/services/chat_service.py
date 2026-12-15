@@ -13,7 +13,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from weakref import WeakSet, WeakValueDictionary
 
 from sqlmodel import col, func, or_, select, update
@@ -28,6 +28,7 @@ from astrbot.core.agent.context.repetition import (
     sanitize_history_think_parts,
 )
 from astrbot.core.agent.message import get_checkpoint_id, is_checkpoint_message
+from astrbot.core.agent.runners.base import AgentState
 from astrbot.core.agent.tool import current_tool_invocation
 from astrbot.core.core_lifecycle import AstrBotCoreLifecycle
 from astrbot.core.db import BaseDatabase
@@ -100,6 +101,9 @@ from astrbot.dashboard.services.chunked_upload_service import (
     ChunkedUploadService,
 )
 from astrbot.dashboard.services.unified_stream import UnifiedStreamHub
+
+if TYPE_CHECKING:
+    from astrbot.core.astr_agent_run_util import AgentRunner
 
 SSE_HEARTBEAT = ": heartbeat\n\n"
 CHAT_RUN_SUBSCRIBER_QUEUE_SIZE = 256
@@ -1638,6 +1642,8 @@ class ChatRunState:
     """
     history_parts: list[dict] = field(default_factory=list)
     """Parts already written into the current segment history row."""
+    consuming_runner: AgentRunner | None = None
+    consumed_message_ids: set[str] = field(default_factory=set)
 
 
 class ChatService:
@@ -3319,6 +3325,14 @@ class ChatService:
                     exc_info=True,
                 )
 
+            if run.consuming_runner is not None:
+                try:
+                    await self.finish_session_deliveries(run)
+                except Exception:
+                    logger.exception("Failed to persist the session execution outcome")
+                finally:
+                    run.consuming_runner = None
+
             webchat_queue_mgr.remove_back_queue(run.run_id)
             if self.chat_runs.get(run.run_id) is run:
                 self.chat_runs.pop(run.run_id, None)
@@ -3867,6 +3881,7 @@ class ChatService:
                             "display_name": session.display_name,
                             "project_id": item["project_id"],
                             "project_name": item["project_title"],
+                            "session_status": self.message_session_status(session),
                         }
                     )
             if page * 100 >= total:
@@ -4372,9 +4387,125 @@ class ChatService:
                 )
             )
         if consumed:
+            from astrbot.core.pipeline.process_stage.follow_up import (
+                _ACTIVE_AGENT_RUNNERS,
+            )
+
+            run = self.chat_runs.get(event.message_obj.message_id)
+            runner = _ACTIVE_AGENT_RUNNERS.get(event.unified_msg_origin)
+            if (
+                run is not None
+                and run.session_id == session_id
+                and runner is not None
+                and runner.run_context.context.event is event
+            ):
+                run.consuming_runner = runner
+                run.consumed_message_ids.update(included)
             pending = event.get_extra("_pending_session_inputs")
             for message_id in included:
                 pending.pop(message_id)
+
+    async def finish_session_deliveries(self, run: ChatRunState) -> None:
+        """Bind the final saved segment and main runner verdict to consumed inputs.
+
+        Args:
+            run: Output collector of the consuming execution at teardown.
+        """
+        runner = run.consuming_runner
+        assert runner is not None
+        if (
+            run.status == "stopped"
+            or runner.was_aborted()
+            or runner.run_context.context.event.get_extra("agent_stop_requested")
+        ):
+            status = "cancelled"
+        elif run.status == "completed" and runner.state == AgentState.DONE:
+            status = "completed"
+        else:
+            status = "failed"
+        # Client-provided run IDs can be reused. Restrict writes to the actual
+        # inputs of this execution, even across an interrupted previous turn.
+        async with self.db.get_db() as connection, connection.begin():
+            await connection.execute(
+                update(ChatSessionInboxMessage)
+                .where(
+                    col(ChatSessionInboxMessage.message_id).in_(
+                        run.consumed_message_ids
+                    ),
+                    col(ChatSessionInboxMessage.session_id) == run.session_id,
+                    col(ChatSessionInboxMessage.processing_run_id) == run.run_id,
+                    col(ChatSessionInboxMessage.status) == "consumed",
+                    col(ChatSessionInboxMessage.processing_status).is_(None),
+                )
+                .values(
+                    processing_status=status,
+                    result_message_id=run.history_record.id
+                    if run.history_record
+                    else None,
+                )
+            )
+
+    def message_session_status(
+        self, session: PlatformSession, run_id: str | None = None
+    ) -> str:
+        """Observe an authorized session or a specific active processing run.
+
+        Args:
+            session: Owned ordinary session.
+            run_id: When supplied, only a choice from this run counts.
+
+        Returns:
+            Live execution state, never proof of a delivery's completion.
+        """
+        from astrbot.core.tools.interactive_choice_registry import registry
+
+        pending = registry.find_pending_by_umo(
+            build_webchat_unified_msg_origin(session)
+        )
+        if pending and (run_id is None or pending.sse_message_id == run_id):
+            return "waiting_for_user"
+        if self.chat_runs_by_session.get(session.session_id) or self.running_convs.get(
+            session.session_id
+        ):
+            return "running"
+        return "idle"
+
+    async def session_delivery_receipt(
+        self, account_id: str, session: PlatformSession, message_id: str
+    ) -> dict:
+        """Look up a delivery after the caller has authorized the session.
+
+        Args:
+            account_id: Current authenticated account.
+            session: Authorized ordinary target.
+            message_id: Delivery ID or its original input collector ID.
+
+        Returns:
+            The scoped receipt, or an unavailable status without target information.
+        """
+        async with self.db.get_db() as connection:
+            message = (
+                await connection.execute(
+                    select(ChatSessionInboxMessage).where(
+                        ChatSessionInboxMessage.account_id == account_id,
+                        ChatSessionInboxMessage.session_id == session.session_id,
+                        ChatSessionInboxMessage.message_id == message_id,
+                    )
+                )
+            ).scalar_one_or_none()
+        if message is None:
+            return {"processing_status": "unavailable"}
+        receipt = message.receipt()
+        run = self.chat_runs.get(message.processing_run_id or "")
+        if (
+            receipt["processing_status"] == "consumed"
+            and run is not None
+            and message_id in run.consumed_message_ids
+        ):
+            receipt["processing_status"] = self.message_session_status(
+                session, run.run_id
+            )
+        return receipt
 
     async def find_session_delivery(
         self, account_id: str, source_id: str, request_id: str, payload_digest: str

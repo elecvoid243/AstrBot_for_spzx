@@ -2679,6 +2679,7 @@ export type ReadRemoteAgentHistoryApiV1RemoteChatAgentSessionsSessionIdHistoryGe
     query?: {
         before_id?: (number | null);
         limit?: number;
+        message_id?: (string | null);
     };
 };
 

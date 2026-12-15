@@ -804,6 +804,7 @@ async def test_list_tool_returns_folder_titles_without_per_session_project_queri
         "connection_id": None,
         "connection_name": "This instance",
         "target_id": "local:" + m.ids[1],
+        "session_status": "idle",
     }
     for sid in (plain.session_id, stale.session_id):
         assert by_id[sid]["project_id"] is None

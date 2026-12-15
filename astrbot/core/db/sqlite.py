@@ -232,6 +232,20 @@ class SQLiteDatabase(BaseDatabase):
             await self._ensure_platform_message_history_checkpoint_column(conn)
             await self._ensure_platform_session_columns(conn)
             await self._ensure_chatui_project_workspace_columns(conn)
+            inbox_columns = {
+                row[1]
+                for row in await conn.execute(
+                    text("PRAGMA table_info(chat_session_inbox)")
+                )
+            }
+            if "processing_status" not in inbox_columns:
+                await conn.exec_driver_sql(
+                    "ALTER TABLE chat_session_inbox ADD COLUMN processing_status VARCHAR"
+                )
+            if "result_message_id" not in inbox_columns:
+                await conn.exec_driver_sql(
+                    "ALTER TABLE chat_session_inbox ADD COLUMN result_message_id INTEGER"
+                )
             board_columns = {
                 row[1]
                 for row in await conn.execute(

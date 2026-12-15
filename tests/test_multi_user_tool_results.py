@@ -222,10 +222,6 @@ async def test_actual_spcode_consumers_use_the_persisted_owned_workspace(
     monkeypatch.setitem(sys.modules, package.__name__, package)
     main = importlib.import_module(f"{package.__name__}.main")
     webapi = importlib.import_module(f"{package.__name__}.tools.webapi")
-    project_module = importlib.import_module(
-        f"{package.__name__}.tools.project.manager"
-    )
-    state = importlib.import_module(f"{package.__name__}.tools.project.state")
     terminal = importlib.import_module(f"{package.__name__}.tools.terminal.component")
     runtime = importlib.import_module(f"{package.__name__}.tools.terminal.runtime")
     export = importlib.import_module(f"{package.__name__}.tools.webapi.git_file_export")
@@ -251,10 +247,6 @@ async def test_actual_spcode_consumers_use_the_persisted_owned_workspace(
     plugin.context = core.star_context
     plugin._config = dict(main._DEFAULT_CONFIG)
     plugin._webapi_active = True
-    plugin.project = project_module.ProjectManager(plugin)
-    plugin.agentsmd = main.AgentsmdSubsystem(
-        plugin=plugin, is_path_safe=main._is_path_safe
-    )
     webapi.register_webapi_routes(plugin)
     manager = terminal.TerminalSessionManager()
     monkeypatch.setattr(runtime, "component", manager)
@@ -273,8 +265,6 @@ async def test_actual_spcode_consumers_use_the_persisted_owned_workspace(
                     json={
                         "title": f"Owned project {index}",
                         "workspace_type": "project",
-                        "spcode_no_agentsmd": True,
-                        "spcode_no_codegraph": True,
                     },
                 )
             ).json()["data"]
@@ -322,25 +312,6 @@ async def test_actual_spcode_consumers_use_the_persisted_owned_workspace(
                 capture_output=True,
             )
             base = "/api/v1/plugins/extensions/spcode"
-            # Ordinary consumers inherit stored flags; administrators may choose.
-            loaded = await client.post(
-                f"{base}/project-load",
-                headers=headers,
-                json={
-                    "umo": origin,
-                    "directory": str(workspace),
-                    **(
-                        {"no_agentsmd": True, "no_codegraph": True}
-                        if account is admin
-                        else {}
-                    ),
-                },
-            )
-            assert loaded.json()["data"]["success"], loaded.text
-            assert set(plugin.get_loaded_project(origin)["skipped_substeps"]) == {
-                "agentsmd",
-                "codegraph",
-            }
             for route_base in [base, "/api/plug/spcode"]:
                 own = await client.get(
                     f"{route_base}/file-browser",
@@ -355,25 +326,13 @@ async def test_actual_spcode_consumers_use_the_persisted_owned_workspace(
                 )
                 assert cached.status_code == 304 and cached.content == b""
                 status = await client.get(
-                    f"{route_base}/project-status",
+                    f"{route_base}/git-status",
                     headers=headers,
                     params={"umo": origin},
                 )
-                assert status.json()["data"]["loaded"] is True, status.text
-                assert "all_loaded_count" not in status.text
+                assert status.json()["data"]["success"], status.text
                 if account is admin:
                     continue
-                forged = await client.post(
-                    f"{route_base}/project-load",
-                    headers=headers,
-                    json={
-                        "umo": origin,
-                        "directory": str(workspace),
-                        "no_codegraph": False,
-                        "force": True,
-                    },
-                )
-                assert forged.status_code == 403
                 outside = await client.get(
                     f"{route_base}/file-browser",
                     headers=headers,
@@ -419,16 +378,12 @@ async def test_actual_spcode_consumers_use_the_persisted_owned_workspace(
                 assert denied.status_code >= 400 or denied.json()["status"] == "error"
             if account is admin:
                 continue
-            # Ordinary consumers cannot replace the DB binding with runtime state.
-            info = state.get(origin)
-            state.put(origin, {**info, "directory": str(tmp_path)})
             denied = await client.get(
                 "/api/v1/plugins/extensions/spcode/file-browser",
                 headers=headers,
-                params={"umo": origin, "path": "result.txt"},
+                params={"umo": origin, "path": "result.txt", "worktree": str(tmp_path)},
             )
             assert denied.status_code == 403
-            state.put(origin, info)
         if os.name == "nt":
             account, sid, origin, workspace, _ = identities[1]
             headers = {"Authorization": f"Bearer {account['token']}"}
@@ -483,7 +438,7 @@ async def test_actual_spcode_consumers_use_the_persisted_owned_workspace(
                 json={"umo": origin, "session_id": task_id},
             )
             assert not ended.json()["data"].get("error"), ended.text
-        # A persisted project move rejects old files but can repair runtime state.
+        # A persisted move changes directories without a plugin reload.
         account, sid, origin, old_workspace, _ = identities[1]
         headers = {"Authorization": f"Bearer {account['token']}"}
         base = "/api/v1/plugins/extensions/spcode"
@@ -494,8 +449,6 @@ async def test_actual_spcode_consumers_use_the_persisted_owned_workspace(
                 json={
                     "title": "Moved project",
                     "workspace_type": "project",
-                    "spcode_no_agentsmd": True,
-                    "spcode_no_codegraph": True,
                 },
             )
         ).json()["data"]
@@ -518,55 +471,27 @@ async def test_actual_spcode_consumers_use_the_persisted_owned_workspace(
             params={"umo": origin, "path": str(old_workspace / "result.txt")},
         )
         assert denied.status_code == 403
-        stale_load = await client.post(
-            f"{base}/project-load",
+        (workspace_b / "result.txt").write_text("new workspace")
+        changed = await client.get(
+            f"{base}/file-browser",
             headers=headers,
-            json={"umo": origin, "directory": str(old_workspace), "force": True},
+            params={"umo": origin, "path": "result.txt"},
         )
-        assert stale_load.status_code == 403
-        loaded = await client.post(
-            f"{base}/project-load",
+        assert "new workspace" in changed.text, changed.text
+        left = await client.post(
+            "/api/v1/chat/workspace",
             headers=headers,
-            json={"umo": origin, "directory": str(workspace_b), "force": True},
+            json={"umo": origin, "directory": None},
         )
-        assert loaded.json()["data"]["success"], loaded.text
-        assert plugin.get_loaded_project(origin)["directory"] == str(workspace_b)
-        # Editing the bound project's workspace has the same recovery path.
-        edited = await client.patch(
-            f"/api/v1/chat/projects/{project_b['project_id']}",
-            headers=headers,
-            json={"workspace_type": "session"},
-        )
-        assert edited.json()["status"] == "ok", edited.text
-        (
-            _,
-            session_workspace,
-        ) = await server.asgi_app.state.services.chat_projects.require_chat_workspace(
-            account["resource_owner"], origin
-        )
-        session_workspace.mkdir(parents=True, exist_ok=True)
-        assert session_workspace != workspace_b
+        assert left.json()["status"] == "ok", left.text
         denied = await client.get(
             f"{base}/file-browser",
             headers=headers,
             params={"umo": origin, "path": str(workspace_b)},
         )
         assert denied.status_code == 403
-        unloaded = await client.post(
-            f"{base}/project-unload", headers=headers, json={"umo": origin}
-        )
-        assert unloaded.json()["data"]["success"], unloaded.text
-        assert plugin.get_loaded_project(origin) is None
-        loaded = await client.post(
-            f"{base}/project-load",
-            headers=headers,
-            json={"umo": origin, "directory": str(session_workspace)},
-        )
-        assert loaded.json()["data"]["success"], loaded.text
-        assert plugin.get_loaded_project(origin)["directory"] == str(session_workspace)
     finally:
         await manager.shutdown_sessions()
-        state.reset()
 
 
 @pytest.mark.asyncio
@@ -877,6 +802,8 @@ async def test_managed_terminal_output_and_controls_require_both_owners(
         for account, sid in sessions:
             origin = f"webchat:FriendMessage:webchat!{account['resource_owner']}!{sid}"
             command = f'"{Path(sys.executable).as_posix()}" -u -c "import time; print(123456, flush=True); time.sleep(45)"'
+            prefix = "& " if os.name == "nt" else ""
+            command = prefix + command
             result = await shell.exec_managed(
                 command,
                 owner_id=origin,
@@ -923,11 +850,21 @@ async def test_managed_terminal_output_and_controls_require_both_owners(
                 assert state["status"] == "running"
             ended = await client.post(f"{base}/{task_id}/terminate", headers=headers)
             assert ended.json()["status"] == "ok"
+            # Dashboard termination keeps the output until the agent polls it.
+            final = await shell.poll_session(
+                owner_id=origin,
+                requester_id=account["resource_owner"],
+                requester_is_admin=True,
+                session_id=task_id,
+                yield_time_ms=0,
+            )
+            assert final["status"] == "terminated"
+            assert "123456" in final["stdout"]
             assert (await client.get(base, headers=headers)).json()["data"][
                 "sessions"
             ] == []
             completed = await shell.exec_managed(
-                f'"{Path(sys.executable).as_posix()}" -c "print(789)"',
+                f'{prefix}"{Path(sys.executable).as_posix()}" -c "print(789)"',
                 owner_id=origin,
                 creator_id=account["resource_owner"],
                 creator_is_admin=account["role"] == "admin",
@@ -1067,7 +1004,6 @@ async def test_actual_plugin_handlers_require_trusted_origins_and_new_guard_mark
             )
         )
     webapi, browser_module = modules
-    plan_module = importlib.import_module("t09_spcode.tools.security.plan_mode")
     registered = []
 
     def register(route, view_handler, methods, desc):
@@ -1076,9 +1012,6 @@ async def test_actual_plugin_handlers_require_trusted_origins_and_new_guard_mark
     plugin = SimpleNamespace(
         _webapi_active=True,
         context=SimpleNamespace(register_web_api=register),
-        _plan=plan_module.PlanModeController(
-            lambda: {}, lambda umo: core.astrbot_config
-        ),
     )
     webapi.register_webapi_routes(plugin)
     browser = browser_module.BrowserUsePlugin.__new__(browser_module.BrowserUsePlugin)
@@ -1107,12 +1040,12 @@ async def test_actual_plugin_handlers_require_trusted_origins_and_new_guard_mark
         origin = f"webchat:FriendMessage:webchat!{account['resource_owner']}!{sid}"
         identities.append((account, sid, origin))
         for base in ["/api/v1/plugins/extensions", "/api/plug"]:
-            own = await client.post(
-                f"{base}/spcode/plan-mode",
+            own = await client.get(
+                f"{base}/spcode/operation-progress",
                 headers=headers,
-                json={"umo": origin, "active": True},
+                params={"umo": origin},
             )
-            assert own.json()["data"]["active"] is True, own.text
+            assert own.json()["data"]["status"] == "idle", own.text
             assert "all_active_count" not in own.text
             observer = await client.get(
                 f"{base}/browser-use/status", headers=headers, params={"chat_id": sid}
@@ -1124,10 +1057,10 @@ async def test_actual_plugin_handlers_require_trusted_origins_and_new_guard_mark
                 continue
             headers = {"Authorization": f"Bearer {other['token']}"}
             for base in ["/api/v1/plugins/extensions", "/api/plug"]:
-                denied = await client.post(
-                    f"{base}/spcode/plan-mode",
+                denied = await client.get(
+                    f"{base}/spcode/operation-progress",
                     headers=headers,
-                    json={"umo": origin, "active": False},
+                    params={"umo": origin},
                 )
                 assert denied.status_code == 403
                 denied = await client.get(
@@ -1136,26 +1069,23 @@ async def test_actual_plugin_handlers_require_trusted_origins_and_new_guard_mark
                     params={"chat_id": sid},
                 )
                 assert denied.status_code == 403
-            assert plugin._plan.is_active(origin)
         headers = {"Authorization": f"Bearer {account['token']}"}
-        forged = await client.post(
-            "/api/v1/plugins/extensions/spcode/plan-mode",
+        forged = await client.get(
+            "/api/v1/plugins/extensions/spcode/operation-progress",
             headers=headers,
-            json={"umo": origin, "active": False, "role": "admin"},
+            params={"umo": origin, "role": "admin"},
         )
         assert forged.status_code == 403
-        assert plugin._plan.is_active(origin)
     # Existing profile enablement also applies to the audited consumer routes.
     core.astrbot_config["plugin_set"] = []
     account, sid, origin = identities[1]
     headers = {"Authorization": f"Bearer {account['token']}"}
-    disabled = await client.post(
-        "/api/v1/plugins/extensions/spcode/plan-mode",
+    disabled = await client.get(
+        "/api/v1/plugins/extensions/spcode/operation-progress",
         headers=headers,
-        json={"umo": origin, "active": False},
+        params={"umo": origin},
     )
     assert disabled.status_code == 403
-    assert plugin._plan.is_active(origin)
     disabled = await client.get(
         "/api/v1/plugins/extensions/browser-use/status",
         headers=headers,
@@ -1163,27 +1093,22 @@ async def test_actual_plugin_handlers_require_trusted_origins_and_new_guard_mark
     )
     assert disabled.status_code == 403
     core.astrbot_config["plugin_set"] = ["*"]
-    # Older SPCode remains admin-only; ordinary consumers require the marker.
-    plan_handler = next(
+    # Both plugins must enforce ownership for every account.
+    progress_handler = next(
         h
         for r, h, methods, _ in registered
-        if r == "/spcode/plan-mode" and "POST" in methods
+        if r == "/spcode/operation-progress" and "GET" in methods
     )
-    monkeypatch.delattr(plan_handler, "__astrbot_chat_guard__")
+    monkeypatch.delattr(progress_handler, "__astrbot_chat_guard__")
     monkeypatch.delattr(browser.browser_observation.__func__, "__astrbot_chat_guard__")
     for account, sid, origin in identities:
         headers = {"Authorization": f"Bearer {account['token']}"}
-        denied = await client.post(
-            "/api/v1/plugins/extensions/spcode/plan-mode",
+        denied = await client.get(
+            "/api/v1/plugins/extensions/spcode/operation-progress",
             headers=headers,
-            json={"umo": origin, "active": False},
+            params={"umo": origin},
         )
-        if account is admin:
-            assert denied.status_code == 200, denied.text
-            assert not plugin._plan.is_active(origin)
-        else:
-            assert denied.status_code == 403
-            assert plugin._plan.is_active(origin)
+        assert denied.status_code == 403
         denied = await client.get(
             "/api/v1/plugins/extensions/browser-use/status",
             headers=headers,

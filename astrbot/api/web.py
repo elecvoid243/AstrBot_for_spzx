@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import contextvars
 from collections.abc import Callable, KeysView
 from contextlib import contextmanager
@@ -199,6 +200,8 @@ class PluginRequest:
             if account is not None
             else None
         )
+        self._chat_workspace: Path | None = None
+        self._chat_worktree: Path | None = None
         self.chat_session = getattr(request_state, "chat_session", None)
         self.chat_origin = getattr(request_state, "chat_origin", None)
         # Only the authenticated host WebSocket can populate this command.
@@ -209,34 +212,58 @@ class PluginRequest:
         self._form_cache: PluginMultiDict[str] | None = None
         self._files_cache: PluginMultiDict[PluginUploadFile] | None = None
 
-    async def require_chat_workspace(self, directory: str | None = None) -> Path:
+    async def require_chat_workspace(
+        self, directory: str | None = None, *, worktree: str | None = None
+    ) -> Path:
         """Resolve the authenticated chat's workspace for an extension consumer.
 
         Args:
-            directory: Actual directory resolved by the extension, if any.
+            directory: Expected directory asserted by the client, if any.
+            worktree: Explicit checkout for an administrator's sidebar request.
+                This does not change the session's active worktree.
 
         Returns:
-            Canonical workspace derived from the owned persisted resource.
+            Working directory pinned to the owned session for this request.
 
         Raises:
             PermissionError: The request has no trusted chat or workspace.
         """
         if self.account is None or self.chat_origin is None:
             raise PermissionError("An authenticated chat is required")
-        from astrbot.dashboard.services.chatui_project_service import (
-            ChatUIProjectServiceError,
-        )
+        from astrbot.core.git_workspace import GitWorkspace
+        from astrbot.core.workspace import resolve_run_workspace
 
-        try:
-            (
-                _,
-                root,
-            ) = await self._request.app.state.services.chat_projects.require_chat_workspace(
-                self.account.resource_owner, self.chat_origin, directory=directory
-            )
-        except ChatUIProjectServiceError as exc:
-            raise PermissionError("Workspace is unavailable") from exc
-        return root
+        if worktree is not None and not isinstance(worktree, str):
+            raise PermissionError("Invalid worktree")
+        tree = Path(worktree) if worktree else None
+
+        if self._chat_workspace is None:
+            try:
+                selected = await resolve_run_workspace(
+                    self.chat_origin, self._request.app.state.services.chat_projects.db
+                )
+                if tree is not None and tree != selected.cwd:
+                    if self.account.role != "admin" or not selected.project_id:
+                        raise PermissionError("Worktree selection is unavailable")
+                    repository = await asyncio.to_thread(
+                        GitWorkspace.inspect, selected.project_root
+                    )
+                    self._chat_workspace = await asyncio.to_thread(
+                        repository.working_directory, tree
+                    )
+                else:
+                    self._chat_workspace = selected.cwd
+                self._chat_worktree = tree
+            except (OSError, RuntimeError, ValueError) as exc:
+                raise PermissionError("Workspace is unavailable") from exc
+        if tree is not None and tree != self._chat_worktree:
+            raise PermissionError("Conflicting worktree selection")
+        if directory is not None and (
+            not isinstance(directory, str)
+            or Path(directory).resolve() != self._chat_workspace
+        ):
+            raise PermissionError("Workspace is unavailable")
+        return self._chat_workspace
 
     async def body(self) -> bytes:
         """Read the raw request body.
@@ -255,9 +282,6 @@ class PluginRequest:
         Returns:
             Parsed JSON data or default.
         """
-        validated = getattr(getattr(self._request, "state", None), "chat_payload", None)
-        if validated is not None:
-            return validated
         try:
             return await self._request.json()
         except Exception:

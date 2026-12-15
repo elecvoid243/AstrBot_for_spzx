@@ -431,7 +431,6 @@ async def test_workspace_binding_fields_and_corrupt_parent_relations(
                 "title": "Workspace",
                 "workspace_type": "custom",
                 "workspace_path": str(root),
-                "spcode_no_codegraph": True,
             },
         )
     ).json()["data"]
@@ -459,37 +458,10 @@ async def test_workspace_binding_fields_and_corrupt_parent_relations(
         assert (
             resource.session_id if resource_id == sid else resource.thread_id
         ) == resource_id
-        safe = await service.validate_project_operation(
-            account["resource_owner"],
-            umo,
-            "project-load",
-            {"umo": umo, "directory": str(root), "force": True, "no_codegraph": True},
-        )
-        assert safe == {
-            "umo": umo,
-            "directory": str(root.resolve()),
-            "force": True,
-        }
-        for operation in ("project-status", "project-unload"):
-            assert await service.validate_project_operation(
-                account["resource_owner"], umo, operation
-            ) == {"umo": umo}
         from astrbot.dashboard.services.chatui_project_service import (
             ChatUIProjectServiceError,
         )
 
-        for body in [
-            {"directory": str(tmp_path)},
-            {"directory": str(root), "create": True},
-            {"directory": str(root), "git_init": True},
-            {"directory": str(root), "_owner": "forged"},
-            {"directory": str(root), "no_codegraph": "true"},
-            {"directory": str(root), "force": "true"},
-        ]:
-            with pytest.raises(ChatUIProjectServiceError):
-                await service.validate_project_operation(
-                    account["resource_owner"], umo, "project-load", body
-                )
         with pytest.raises(ChatUIProjectServiceError):
             await service.require_chat_workspace(foreign["resource_owner"], umo)
         with pytest.raises(ChatUIProjectServiceError):
@@ -548,13 +520,6 @@ async def test_workspace_binding_fields_and_corrupt_parent_relations(
     with pytest.raises(ChatUIProjectServiceError):
         await service.require_chat_workspace(
             foreign["resource_owner"], foreign_umo, directory=str(root)
-        )
-    with pytest.raises(ChatUIProjectServiceError):
-        await service.validate_project_operation(
-            foreign["resource_owner"],
-            foreign_umo,
-            "project-load",
-            {"directory": str(session_root)},
         )
     orphan = await db.create_webchat_thread(
         creator=account["resource_owner"],

@@ -230,11 +230,7 @@ async def test_project_rejects_session_mode_on_create_and_edit(tmp_path, monkeyp
         await db.engine.dispose()
 
 
-# === spcode integration: _serialize_project emits new fields ===
-
-
-def test_serialize_project_emits_spcode_fields():
-    """_serialize_project must include all spcode_* integration fields."""
+def test_serialize_project_omits_legacy_plugin_fields():
     from types import SimpleNamespace
 
     project = SimpleNamespace(
@@ -255,10 +251,7 @@ def test_serialize_project_emits_spcode_fields():
 
     result = ChatUIProjectService._serialize_project(project)
 
-    assert result["spcode_auto_load"] is True
-    assert result["spcode_force"] is False
-    assert result["spcode_no_agentsmd"] is True
-    assert result["spcode_no_codegraph"] is True
+    assert not any(key.startswith("spcode_") for key in result)
 
 
 def test_serialize_project_uses_defaults_when_fields_missing():
@@ -280,10 +273,7 @@ def test_serialize_project_uses_defaults_when_fields_missing():
 
     result = ChatUIProjectService._serialize_project(project)
 
-    assert result["spcode_auto_load"] is True  # default
-    assert result["spcode_force"] is False  # default
-    assert result["spcode_no_agentsmd"] is False  # default
-    assert result["spcode_no_codegraph"] is False  # default
+    assert not any(key.startswith("spcode_") for key in result)
 
 
 @pytest.mark.asyncio
@@ -363,10 +353,6 @@ async def test_api_key_project_defaults_to_managed_project_workspace():
         description=None,
         workspace_type="project",
         workspace_path=None,
-        spcode_auto_load=True,
-        spcode_force=False,
-        spcode_no_agentsmd=False,
-        spcode_no_codegraph=False,
     )
 
 

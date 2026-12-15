@@ -342,10 +342,6 @@ class ChatUIProjectService:
         title = payload.get("title")
         emoji = payload.get("emoji", "📁")
         description = payload.get("description")
-        spcode_auto_load = bool(payload.get("spcode_auto_load", True))
-        spcode_force = bool(payload.get("spcode_force", False))
-        spcode_no_agentsmd = bool(payload.get("spcode_no_agentsmd", False))
-        spcode_no_codegraph = bool(payload.get("spcode_no_codegraph", False))
         workspace_type, workspace_path = self._normalize_workspace_config(payload)
 
         if not title:
@@ -359,10 +355,6 @@ class ChatUIProjectService:
                 description=description,
                 workspace_type=workspace_type,
                 workspace_path=workspace_path,
-                spcode_auto_load=spcode_auto_load,
-                spcode_force=spcode_force,
-                spcode_no_agentsmd=spcode_no_agentsmd,
-                spcode_no_codegraph=spcode_no_codegraph,
             )
         except (OSError, ValueError) as exc:
             raise ChatUIProjectServiceError(str(exc)) from exc
@@ -424,10 +416,6 @@ class ChatUIProjectService:
                 description=payload.get("description"),
                 workspace_type=workspace_type,
                 workspace_path=workspace_path,
-                spcode_auto_load=payload.get("spcode_auto_load"),
-                spcode_force=payload.get("spcode_force"),
-                spcode_no_agentsmd=payload.get("spcode_no_agentsmd"),
-                spcode_no_codegraph=payload.get("spcode_no_codegraph"),
             )
         except (OSError, ValueError) as exc:
             raise ChatUIProjectServiceError(str(exc)) from exc
@@ -862,73 +850,6 @@ class ChatUIProjectService:
             raise ChatUIProjectServiceError("Invalid workspace directory") from exc
         return resource, root
 
-    async def validate_project_operation(
-        self, owner: str, umo: str, operation: str, payload: dict | None = None
-    ) -> dict:
-        """Prepare the audited project plugin's public operation fields.
-
-        Args:
-            owner: Authenticated principal's resource owner.
-            umo: Explicit origin of the target chat resource.
-            operation: project-status, project-load or project-unload.
-            payload: Public fields supplied to the plugin extension.
-
-        Returns:
-            Safe plugin fields derived from the owned session and project.
-
-        Raises:
-            ChatUIProjectServiceError: Fields or project association are invalid.
-        """
-        if operation not in {"project-status", "project-load", "project-unload"}:
-            raise ChatUIProjectServiceError("Project operation is unavailable")
-        if payload is not None and not isinstance(payload, dict):
-            raise ChatUIProjectServiceError("Invalid project payload")
-        payload = dict(payload or {})
-        fields = (
-            {"umo"}
-            if operation != "project-load"
-            else {
-                "umo",
-                "directory",
-                "force",
-                "no_agentsmd",
-                "no_codegraph",
-                "create",
-                "git_init",
-            }
-        )
-        if set(payload) - fields or payload.get("umo", umo) != umo:
-            raise ChatUIProjectServiceError("Unsupported project fields")
-        resource, root = await self.require_chat_workspace(
-            owner, umo, directory=payload.get("directory")
-        )
-        if operation != "project-load":
-            return {"umo": umo}
-        session_id = (
-            resource.parent_session_id
-            if isinstance(resource, WebChatThread)
-            else resource.session_id
-        )
-        project = await self.db.get_project_by_session(session_id, owner)
-        if project is None or not isinstance(payload.get("directory"), str):
-            raise ChatUIProjectServiceError("Project is unavailable")
-        for key in ("force", "no_agentsmd", "no_codegraph", "create", "git_init"):
-            if key in payload and not isinstance(payload[key], bool):
-                raise ChatUIProjectServiceError("Invalid project flag")
-        if payload.get("create") or payload.get("git_init"):
-            raise ChatUIProjectServiceError("Project directory must already exist")
-        # 2026-11-07: project load now follows one rule on the plugin side —
-        # inject AGENTS.md when the directory already contains one, never
-        # generate it, never initialize codegraph. Legacy spcode_no_* project
-        # columns are therefore ignored instead of being replayed as load
-        # flags; keeping them here would let stale per-project settings
-        # override the new contract.
-        return {
-            "umo": umo,
-            "directory": str(root),
-            "force": payload.get("force", False),
-        }
-
     async def _get_owned_project(self, username: str, project_id: str):
         project = await self.db.get_chatui_project_by_id(project_id)
         if not project:
@@ -970,10 +891,6 @@ class ChatUIProjectService:
             "workspace_type": workspace_type,
             "workspace_path": workspace_path,
             "resolved_workspace_path": resolved_workspace_path,
-            "spcode_auto_load": bool(getattr(project, "spcode_auto_load", True)),
-            "spcode_force": bool(getattr(project, "spcode_force", False)),
-            "spcode_no_agentsmd": bool(getattr(project, "spcode_no_agentsmd", False)),
-            "spcode_no_codegraph": bool(getattr(project, "spcode_no_codegraph", False)),
             "created_at": to_utc_isoformat(project.created_at),
             "updated_at": to_utc_isoformat(project.updated_at),
         }

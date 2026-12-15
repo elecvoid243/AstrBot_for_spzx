@@ -50,7 +50,6 @@ from astrbot.dashboard.services.chat_service import (
     build_thread_unified_msg_origin,
     build_webchat_unified_msg_origin,
 )
-from astrbot.dashboard.services.chatui_project_service import ChatUIProjectServiceError
 from astrbot.dashboard.services.config_service import (
     ConfigDisplayService,
     ConfigFileService,
@@ -458,13 +457,8 @@ def _plugin_extension_legacy_path(plugin_path: str, request: Request) -> str:
 
 
 SPCODE_CHAT_PATHS = {
-    "home-directory",
-    "drives",
     "host-file-write",
     "host-file-manage",
-    "project-status",
-    "project-load",
-    "project-unload",
     "operation-progress",
     "terminal/start",
     "terminal/stream",
@@ -518,12 +512,6 @@ SPCODE_CHAT_PATHS = {
     "git-stash-pop",
     "git-stash-drop",
     "git-tag-create",
-    "git-worktrees",
-    "git-worktree-add",
-    "git-worktree-remove",
-    "git-worktree-lock",
-    "git-worktree-unlock",
-    "worktree-activate",
     "git-remotes",
     "git-remote-set-url",
     "git-remote-remove",
@@ -564,18 +552,14 @@ async def _authorize_chat_extension(plugin_path, request, username, handler):
         if account.role != "admin":
             raise ApiError("Extension is unavailable", status_code=403)
         return
-    expected = "browser-owned-chat-v1" if browser else "spcode-owned-workspace-v1"
+    expected = "browser-owned-chat-v1" if browser else "spcode-owned-workspace-v2"
     if plugin_path == "browser-use/manual":
         expected = "browser-owned-chat-control-v1"
         if getattr(request.state, "browser_control", None) is None:
             raise ApiError(
                 "Use the authenticated browser control channel", status_code=403
             )
-    admin_spcode = spcode and account.role == "admin"
-    if (
-        not admin_spcode
-        and getattr(handler, "__astrbot_chat_guard__", None) != expected
-    ):
+    if getattr(handler, "__astrbot_chat_guard__", None) != expected:
         raise ApiError("Extension requires an ownership-aware update", status_code=403)
     if browser:
         operation = plugin_path.rsplit("/", 1)[-1]
@@ -619,16 +603,6 @@ async def _authorize_chat_extension(plugin_path, request, username, handler):
         }:
             raise ApiError("Unsupported extension fields", status_code=403)
         umo = payload.get("umo") or request.query_params.get("umo")
-        # Host directory pickers also open before a Chat session exists. These
-        # read-only admin operations do not resolve any per-session plugin state.
-        if (
-            admin_spcode
-            and plugin_path[7:] in {"home-directory", "drives", "file-browser"}
-            and request.method == "GET"
-            and not payload
-            and "umo" not in request.query_params
-        ):
-            return
         if not isinstance(umo, str) or not umo:
             raise ApiError("An owned chat origin is required", status_code=403)
         if (
@@ -656,15 +630,7 @@ async def _authorize_chat_extension(plugin_path, request, username, handler):
                 await request.app.state.services.chat.validate_chat_selection(
                     username, session_id, {"selected_provider": payload["provider_id"]}
                 )
-            if not admin_spcode and operation in {
-                "project-load",
-                "project-status",
-                "project-unload",
-            }:
-                request.state.chat_payload = await request.app.state.services.chat_projects.validate_project_operation(
-                    username, umo, operation, payload
-                )
-        except (ChatServiceError, ChatUIProjectServiceError) as exc:
+        except ChatServiceError as exc:
             raise ApiError("Resource is unavailable", status_code=403) from exc
     config = request.app.state.core_lifecycle.star_context.get_config(umo=origin)
     enabled_plugins = config.get("plugin_set", ["*"])
@@ -678,11 +644,7 @@ async def _authorize_chat_extension(plugin_path, request, username, handler):
     ):
         raise ApiError("Extension is unavailable in this profile", status_code=403)
     request.state.chat_session = session
-    # Administrators retain host workspace management, including manual loading
-    # without a bound Chat project. Only ordinary SPCode consumers receive the
-    # restricted-workspace context; the session owner was verified above for both.
-    if not admin_spcode:
-        request.state.chat_origin = origin
+    request.state.chat_origin = origin
 
 
 async def _call_plugin_extension(

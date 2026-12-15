@@ -32,10 +32,6 @@ PROJECT_FIELDS = {
     "description",
     "workspace_type",
     "workspace_path",
-    "spcode_auto_load",
-    "spcode_force",
-    "spcode_no_agentsmd",
-    "spcode_no_codegraph",
 }
 
 CHAT_TOOL_OPERATIONS = {

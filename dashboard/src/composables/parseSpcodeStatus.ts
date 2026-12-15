@@ -7,6 +7,8 @@
 
 export interface SpcodeProjectStatus {
   loaded: boolean;
+  cwd?: string;
+  runningCwd?: string | null;
   directory: string | null;
   loadedAt: number | null;
   /** The umo the status was reported for; may be null when nothing is loaded. */

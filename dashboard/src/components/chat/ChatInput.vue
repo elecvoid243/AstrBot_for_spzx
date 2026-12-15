@@ -10,6 +10,12 @@
          standing-goal bar) above the composer while inheriting the exact
          content width and padding the input uses. -->
     <slot name="above-status" />
+    <div v-if="pendingDirectory" class="workspace-switch" role="status">
+      <span>{{ tm("spcodeProjectLoad.indicator.runningDirectory") }}</span>
+      <code>{{ pendingDirectory.current }}</code>
+      <span>{{ tm("spcodeProjectLoad.indicator.nextDirectory") }}</span>
+      <code>{{ pendingDirectory.next }}</code>
+    </div>
 
     <!--
       Status row above the composer (2026-10-03 redesign, elecvoid243):
@@ -1409,6 +1415,13 @@ const currentSessionUmo = computed<string | null>(() => {
   return buildWebchatUmoDetails(session.session_id, Boolean(session.is_group))
     .umo;
 });
+const pendingDirectory = computed(() => {
+  if (isSubagent.value || !props.isRunning || !props.sessionId) return null;
+  const { umo, cwd, runningCwd } = spcodeStatus.status.value;
+  if (!cwd || !runningCwd || cwd === runningCwd) return null;
+  const origin = currentSessionUmo.value || buildWebchatUmoDetails(props.sessionId).umo;
+  return umo === origin ? { current: runningCwd, next: cwd } : null;
+});
 const wakePrefixes = ref<string[]>(["/"]);
 const currentConfigId = ref((props.configId as string) || "default");
 
@@ -2662,6 +2675,22 @@ defineExpose({
   display: flex;
   align-items: center;
   gap: 8px;
+}
+.workspace-switch {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 3px 10px;
+  margin: 4px auto;
+  max-width: var(--chat-content-max-width, 960px);
+  width: var(--chat-content-width, 80%);
+  padding: 6px 10px;
+  background: rgba(var(--v-theme-primary), 0.08);
+  border-radius: 8px;
+  font-size: 12px;
+  pointer-events: auto;
+}
+.workspace-switch code {
+  overflow-wrap: anywhere;
 }
 .input-area__status-row {
   align-items: center;

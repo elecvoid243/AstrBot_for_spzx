@@ -1064,6 +1064,8 @@
       "errorGeneric": "加载失败，请重试"
     },
     "indicator": {
+      "runningDirectory": "当前任务目录",
+      "nextDirectory": "下次任务目录",
       "loadedLabel": "已加载项目",
       "unloadAction": "卸载",
       "loadedAtPrefix": "加载于",

@@ -78,6 +78,8 @@ export function useSpcodeProjectStatus() {
       ...EMPTY_STATUS,
       loaded: data.loaded,
       directory: data.directory,
+      cwd: data.cwd,
+      runningCwd: data.running_cwd,
       umo: data.umo,
       fetchedAt: Date.now(),
       agentsMd: Boolean(data.agents_md),

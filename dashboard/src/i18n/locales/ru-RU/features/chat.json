@@ -1028,6 +1028,8 @@
       "errorGeneric": "Не удалось загрузить, повторите попытку"
     },
     "indicator": {
+      "runningDirectory": "Текущая задача",
+      "nextDirectory": "Следующая задача",
       "loadedLabel": "Проект загружен",
       "unloadAction": "Выгрузить",
       "loadedAtPrefix": "Загружен",

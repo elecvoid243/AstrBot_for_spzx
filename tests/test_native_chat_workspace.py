@@ -103,3 +103,61 @@ async def test_manual_load_requires_dashboard_admin_and_owned_session(
     assert not (await client.get(URL, headers=ordinary, params={"umo": origin})).json()[
         "data"
     ]["loaded"]
+
+
+@pytest.mark.asyncio
+async def test_pending_directory_belongs_to_the_next_run(ordinary_chat, tmp_path):
+    from astrbot.core.astr_main_agent import MainAgentBuildConfig, build_main_agent
+    from astrbot.core.pipeline.process_stage.follow_up import (
+        register_active_runner,
+        unregister_active_runner,
+    )
+    from tests.test_tool_loop_agent_runner import MockProvider
+    from tests.unit.test_build_main_agent_workspace_injection import (
+        CONFIG,
+        _make_fake_context,
+        _make_fake_event,
+    )
+
+    client, _, _, db, admin, _ = ordinary_chat
+    headers = {"Authorization": f"Bearer {admin['token']}"}
+    sid = (await client.get("/api/v1/chat/sessions/new", headers=headers)).json()[
+        "data"
+    ]["session_id"]
+    umo = f"webchat:FriendMessage:webchat!{admin['resource_owner']}!{sid}"
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    await client.post(URL, headers=headers, json={"umo": umo, "directory": str(first)})
+    context = _make_fake_context()
+    context._db = db
+    provider = MockProvider()
+    provider.provider_config.update({"id": "p1", "modalities": ["text", "tool_use"]})
+    config = MainAgentBuildConfig(
+        tool_call_timeout=120,
+        computer_use_runtime="local",
+        kb_agentic_mode=True,
+        provider_settings=CONFIG["provider_settings"],
+    )
+    active = await build_main_agent(
+        event=_make_fake_event(umo),
+        plugin_context=context,
+        provider=provider,
+        config=config,
+    )
+    register_active_runner(umo, active.agent_runner)
+    try:
+        change = await client.post(
+            URL, headers=headers, json={"umo": umo, "directory": str(second)}
+        )
+        assert change.json()["data"]["running_cwd"] == str(first)
+        assert change.json()["data"]["cwd"] == str(second)
+        state = (await client.get(URL, headers=headers, params={"umo": umo})).json()[
+            "data"
+        ]
+        assert state["running_cwd"] == str(first)
+        assert state["cwd"] == str(second)
+    finally:
+        unregister_active_runner(umo, active.agent_runner)
+    state = (await client.get(URL, headers=headers, params={"umo": umo})).json()["data"]
+    assert state["running_cwd"] is None and state["cwd"] == str(second)

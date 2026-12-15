@@ -10,6 +10,7 @@ from astrbot.core.astr_agent_run_util import AgentRunner
 from astrbot.core.message.components import File, Image, Record, Reply, Video
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.utils.active_event_registry import active_event_registry
+from astrbot.core.workspace import RunWorkspace
 
 _ACTIVE_AGENT_RUNNERS: dict[str, AgentRunner] = {}
 _FOLLOW_UP_ORDER_STATE: dict[str, dict[str, object]] = {}
@@ -59,6 +60,22 @@ def unregister_active_runner(umo: str, runner: AgentRunner) -> None:
         )
         if runner_event is not None:
             active_event_registry.unregister_agent_stop_callback(runner_event)
+
+
+def active_run_directory(umo: str) -> str | None:
+    """Read the pinned working directory without changing the active runner.
+
+    Args:
+        umo: Owned session origin already verified by the caller.
+
+    Returns:
+        The executing agent's directory, or None if no directory is active.
+    """
+    runner = _ACTIVE_AGENT_RUNNERS.get(umo)
+    if runner is None:
+        return None
+    selected = getattr(runner.run_context.context, "run_workspace", None)
+    return str(selected.cwd) if isinstance(selected, RunWorkspace) else None
 
 
 def inject_system_notice_to_active_run(umo: str, text: str) -> bool:

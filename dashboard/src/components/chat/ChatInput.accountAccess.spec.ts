@@ -146,6 +146,21 @@ it("loads from the composer without a plugin or a previously created conversatio
   );
   expect(wrapper.emitted("project-changed")).toEqual([["created", project]]);
   expect(wrapper.emitted("send")).toBeUndefined();
+  await wrapper.setProps({ sessionId: "created", isRunning: true });
+  change.mockImplementationOnce(async (umo) => ({
+    data: {
+      status: "ok",
+      data: { umo, loaded: false, project: null, running_cwd: "C:/demo", cwd: "C:/standalone" },
+    },
+  }) as never);
+  dialog.vm.$emit("submit", { mode: "unload" });
+  await flushPromises();
+  expect(wrapper.text()).toContain("当前任务");
+  expect(wrapper.text()).toContain("C:/demo");
+  expect(wrapper.text()).toContain("下次任务");
+  expect(wrapper.text()).toContain("C:/standalone");
+  await wrapper.setProps({ isRunning: false });
+  expect(wrapper.text()).not.toContain("C:/demo");
   wrapper.unmount();
   vi.restoreAllMocks();
 });

@@ -107,6 +107,8 @@
       "useCurrentProject": "現在のプロジェクトを使用"
     },
     "indicator": {
+      "runningDirectory": "実行中の作業ディレクトリ",
+      "nextDirectory": "次回の作業ディレクトリ",
       "agentsMdInjected": "AGENTS.md をシステムプロンプトへ注入済み",
       "agentsMdNotInjected": "AGENTS.md は未注入（ファイルなし、または機能無効）"
     },

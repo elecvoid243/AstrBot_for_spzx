@@ -930,6 +930,7 @@ export interface ChatWorkspace {
   loaded: boolean;
   directory: string | null;
   cwd: string;
+  running_cwd: string | null;
   agents_md: boolean;
 }
 

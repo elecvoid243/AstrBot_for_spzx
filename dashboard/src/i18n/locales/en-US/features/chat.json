@@ -1064,6 +1064,8 @@
       "errorGeneric": "Failed to load, please retry"
     },
     "indicator": {
+      "runningDirectory": "Current run",
+      "nextDirectory": "Next run",
       "loadedLabel": "Project loaded",
       "unloadAction": "Unload",
       "loadedAtPrefix": "Loaded at",

@@ -49,6 +49,8 @@ class ChatUIProjectService:
         Raises:
             ChatUIProjectServiceError: Invalid owner, session, or directory.
         """
+        from astrbot.core.pipeline.process_stage.follow_up import active_run_directory
+
         parsed = parse_webchat_umo(umo)
         if not parsed or parsed[0] != username:
             raise ChatUIProjectServiceError("Permission denied")
@@ -101,6 +103,7 @@ class ChatUIProjectService:
             "loaded": project is not None,
             "directory": str(selected.cwd) if project else None,
             "cwd": str(selected.cwd),
+            "running_cwd": active_run_directory(umo),
             "agents_md": bool(project and (selected.cwd / "AGENTS.md").is_file()),
         }
 

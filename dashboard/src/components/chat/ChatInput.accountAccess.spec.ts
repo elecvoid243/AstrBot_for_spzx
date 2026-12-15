@@ -15,6 +15,7 @@ vi.mock("@/stores/auth", () => ({
   useAuthStore: () => ({ role: localStorage.getItem("role") || "user" }),
 }));
 import ChatInput from "./ChatInput.vue";
+import { useSpcodeProjectStatus } from "@/composables/useSpcodeProjectStatus";
 
 const Button = defineComponent({
   setup(_, { attrs, slots }) {
@@ -161,6 +162,18 @@ it("loads from the composer without a plugin or a previously created conversatio
   expect(wrapper.text()).toContain("C:/standalone");
   await wrapper.setProps({ isRunning: false });
   expect(wrapper.text()).not.toContain("C:/demo");
+  const umo = change.mock.calls[0][0];
+  vi.spyOn(chatApi, "getWorkspace")
+    .mockResolvedValueOnce({data: {status: "ok", data: {umo, loaded:false, unavailable: "project", project}}} as never)
+    .mockResolvedValueOnce({data: {status: "ok", data: {umo, loaded:true, directory: "C:/restored", project}}} as never);
+  const update = vi.spyOn(chatApi, "updateProject").mockResolvedValue({data: {status: "ok"}} as never);
+  await useSpcodeProjectStatus().refresh(umo);
+  const recovery = wrapper.getComponent({name: "WorkspaceRecovery"});
+  recovery.vm.$emit("relocate", "C:/restored");
+  await flushPromises();
+  expect(update).toHaveBeenCalledWith("reused", {workspace_type: "custom", workspace_path: "C:/restored"});
+  expect(wrapper.findComponent({name: "WorkspaceRecovery"}).exists()).toBe(false);
+  expect(wrapper.emitted("project-changed")?.at(-1)).toEqual(["created", project]);
   wrapper.unmount();
   vi.restoreAllMocks();
 });

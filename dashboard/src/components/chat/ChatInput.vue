@@ -10,6 +10,15 @@
          standing-goal bar) above the composer while inheriting the exact
          content width and padding the input uses. -->
     <slot name="above-status" />
+    <WorkspaceRecovery
+      v-if="unavailableProject"
+      :key="unavailableProject.project_id + sessionId"
+      :project="unavailableProject"
+      :busy="projectOpBusy"
+      @retry="recoverWorkspace()"
+      @relocate="recoverWorkspace"
+      @leave="handleProjectLoadSubmit({ mode: 'unload' })"
+    />
     <div v-if="pendingDirectory" class="workspace-switch" role="status">
       <span>{{ tm("spcodeProjectLoad.indicator.runningDirectory") }}</span>
       <code>{{ pendingDirectory.current }}</code>
@@ -913,6 +922,8 @@ import ChatContextUsage from "./ChatContextUsage.vue";
 import ImageAnnotationEditor from "./ImageAnnotationEditor.vue";
 import { parseImageComments, type ImageEdits } from "@/utils/imageAnnotations";
 import { fileApi, type ChatWorkspace } from "@/api/v1";
+import { accountSessionRevision, assertCurrentAccount } from "@/utils/accountSession";
+import WorkspaceRecovery from "./WorkspaceRecovery.vue";
 import { fetchWithAuth } from "@/api/http";
 import CommentsPreviewDialog from "./CommentsPreviewDialog.vue";
 import { useSpcodeProjectStatus } from "@/composables/useSpcodeProjectStatus";
@@ -1398,7 +1409,9 @@ const codegraphLoadDialogRef = ref<{
 
 const { activated: spcodeEnabled, refresh: refreshPluginState } = useSpcodePluginEnabled();
 const spcodeStatus = useSpcodeProjectStatus();
-const showProjectIndicator = computed(() => !isOrdinaryUser.value || spcodeStatus.status.value.loaded);
+const showProjectIndicator = computed(() =>
+  !unavailableProject.value && (!isOrdinaryUser.value || spcodeStatus.status.value.loaded),
+);
 
 // Singleton state for the file access mode chip (full / readonly /
 // workspace), keyed per-umo by AstrBot core. Exposed here so the
@@ -1415,6 +1428,42 @@ const currentSessionUmo = computed<string | null>(() => {
   return buildWebchatUmoDetails(session.session_id, Boolean(session.is_group))
     .umo;
 });
+const unavailableProject = computed(() => {
+  if (isSubagent.value || !props.sessionId) return null;
+  const { umo, project, unavailable } = spcodeStatus.status.value;
+  const origin = currentSessionUmo.value || buildWebchatUmoDetails(props.sessionId).umo;
+  return umo === origin && unavailable === "project" ? project : null;
+});
+
+async function recoverWorkspace(path?: string) {
+  const sessionId = props.sessionId;
+  const project = unavailableProject.value;
+  const umo = spcodeStatus.status.value.umo;
+  if (projectOpBusy.value || !sessionId || !project || !umo) return;
+  const revision = accountSessionRevision.value;
+  projectOpBusy.value = true;
+  try {
+    if (path) {
+      const result = await chatApi.updateProject(project.project_id, {
+        workspace_type: "custom",
+        workspace_path: path,
+      });
+      assertCurrentAccount(revision);
+      if (result.data.status !== "ok") throw new Error(result.data.message);
+    }
+    const state = await spcodeStatus.refresh(umo, true);
+    assertCurrentAccount(revision);
+    if (!state.loaded || !state.project) throw new Error(tm("project.recovery.failed"));
+    emit("project-changed", sessionId, state.project);
+  } catch (error) {
+    if (revision === accountSessionRevision.value) {
+      toastStore.add({ message: (error as Error).message || tm("project.recovery.failed"), color: "error" });
+    }
+  } finally {
+    projectOpBusy.value = false;
+  }
+}
+
 const pendingDirectory = computed(() => {
   if (isSubagent.value || !props.isRunning || !props.sessionId) return null;
   const { umo, cwd, runningCwd } = spcodeStatus.status.value;

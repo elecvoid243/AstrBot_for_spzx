@@ -16,6 +16,7 @@ import SpSegmentedControl from "./SpSegmentedControl.vue";
 interface Props {
   wakePrefixes: string[];
   commandMode?: "project" | "codegraph";
+  relocate?: boolean;
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -34,7 +35,7 @@ const { tm } = useModuleI18n("features/chat");
 const dialogTitle = computed(() =>
   props.commandMode === "codegraph"
     ? tm("spcodeProjectLoad.dialog.codegraphTitle")
-    : tm("spcodeProjectLoad.dialog.title"),
+    : props.relocate ? tm("project.recovery.relocate") : tm("spcodeProjectLoad.dialog.title"),
 );
 
 // ── Codegraph 管理双子页(2026-09-08) ───────────────────────────────────
@@ -52,6 +53,7 @@ const codegraphHint = computed(() =>
     : tm("spcodeProjectLoad.dialog.codegraphSetHint"),
 );
 const submitLabel = computed(() => {
+  if (props.relocate) return tm("project.recovery.relocate");
   if (props.commandMode !== "codegraph") {
     return tm("spcodeProjectLoad.dialog.submit");
   }
@@ -162,6 +164,7 @@ async function onConfirm(): Promise<void> {
         {{ dialogTitle }}
       </v-card-title>
       <v-card-text>
+        <p v-if="props.relocate" class="mb-3">{{ tm("project.recovery.scope") }}</p>
         <v-form @submit.prevent="onConfirm">
           <!--
             Codegraph 管理双子页(2026-09-08):"初始化 / 更新" 对指定目录

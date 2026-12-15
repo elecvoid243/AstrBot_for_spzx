@@ -11,6 +11,7 @@ import { computed, defineComponent, nextTick } from "vue";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import ProjectLoadDialog from "./ProjectLoadDialog.vue";
+import WorkspaceRecovery from "./WorkspaceRecovery.vue";
 import { SPCODE_SESSION_KEY } from "@/composables/useSpcodeSession";
 
 const dialogStub = defineComponent({
@@ -100,6 +101,27 @@ async function submitPayload(
   await nextTick();
   return wrapper.emitted("submit")!.at(-1)![0] as Record<string, unknown>;
 }
+
+describe("Project workspace recovery", () => {
+  it("distinguishes shared relocation from leaving only this session", async () => {
+    localStorage.setItem("role", "admin");
+    const wrapper = mount(WorkspaceRecovery, {
+      props: { project: { project_id: "docs", title: "Docs", workspace_path: "C:/offline" }, busy: false },
+      global: { stubs },
+    });
+    expect(wrapper.text()).toContain("C:/offline");
+    await buttonByText(wrapper, "重试").trigger("click");
+    expect(wrapper.emitted("retry")).toHaveLength(1);
+    await buttonByText(wrapper, "重新定位").trigger("click");
+    expect(wrapper.text()).toContain("项目中的所有会话");
+    await wrapper.get('[data-testid="browse-directory"]').trigger("click");
+    await wrapper.get('[data-testid="dir-browser-emit"]').trigger("click");
+    await buttonByText(wrapper, "重新定位", true).trigger("click");
+    expect(wrapper.emitted("relocate")).toEqual([["C:/picked/dir"]]);
+    await buttonByText(wrapper, "仅此会话退出项目").trigger("click");
+    expect(wrapper.emitted("leave")).toHaveLength(1);
+  });
+});
 
 describe("ProjectLoadDialog project mode", () => {
   it("renders only the path field", async () => {

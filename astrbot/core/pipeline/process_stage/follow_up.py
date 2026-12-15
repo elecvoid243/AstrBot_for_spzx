@@ -270,7 +270,6 @@ def try_capture_follow_up(event: AstrMessageEvent) -> FollowUpCapture | None:
                 runner_event.set_extra("_session_message_human_boundary", len(sources))
                 runner_event.set_extra("_session_message_human_task", True)
                 runner_event.set_extra("_session_message_chain", None)
-                runner_event.set_extra("_session_message_admission_chain", None)
 
         ticket.on_consume = consume_input
     # Allocate strict order at capture time (arrival order), not at wake time.

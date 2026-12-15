@@ -4290,13 +4290,6 @@ class ChatService:
                 raise ChatServiceError(
                     "Target is busy and cannot currently accept a safe follow-up"
                 )
-            existing = runner_event.get_extra(
-                "_session_message_admission_chain"
-            ) or runner_event.get_extra("_session_message_chain")
-            if existing is not None and existing is not chain:
-                raise ChatServiceError(
-                    "Target is busy with another automatic message chain"
-                )
         message_id = str(uuid.uuid4())
         provenance = AgentMessageSource(
             account,
@@ -4640,13 +4633,6 @@ class ChatService:
                         raise ChatServiceError(
                             "Target is busy and cannot currently accept a safe follow-up"
                         )
-                    existing = recipient_event.get_extra(
-                        "_session_message_admission_chain"
-                    ) or recipient_event.get_extra("_session_message_chain")
-                    if existing is not None and existing is not chain:
-                        raise ChatServiceError(
-                            "Target is busy with another automatic message chain"
-                        )
                 if chat_queue.full():
                     raise ChatServiceError(
                         "Target input queue is full; message was not accepted"
@@ -4746,13 +4732,6 @@ class ChatService:
                     if recipient_event is not None and (
                         recipient_runner.done()
                         or recipient_event.get_extra("agent_stop_requested")
-                        or (
-                            recipient_event.get_extra(
-                                "_session_message_admission_chain"
-                            )
-                            or recipient_event.get_extra("_session_message_chain")
-                        )
-                        not in (None, chain)
                     ):
                         raise ChatServiceError(
                             "Target can no longer accept this automatic follow-up"
@@ -4798,11 +4777,6 @@ class ChatService:
                     # Its authoritative budget reservation already happened above.
                     chain.sessions.add(webchat_conv_id)
                     self.session_message_chains.add(chain)
-                    if recipient_event is not None:
-                        # Admission alone grants no authority to use the pending input.
-                        recipient_event.set_extra(
-                            "_session_message_admission_chain", chain
-                        )
                 else:
                     if admission_check is not None:
                         try:

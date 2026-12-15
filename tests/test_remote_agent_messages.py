@@ -1,6 +1,7 @@
 """Agent admissions share one authority across independent dashboard databases."""
 
 import asyncio
+import inspect
 import json
 import traceback
 from types import SimpleNamespace
@@ -17,13 +18,24 @@ from astrbot.core.agent_team_execution import (
     NodeExecutionBinding,
     current_team_execution,
 )
+from astrbot.core.conversation_mgr import ConversationManager
 from astrbot.core.db.po import DashboardAccount
 from astrbot.core.platform.sources.webchat.webchat_adapter import WebChatAdapter
 from astrbot.core.platform.sources.webchat.webchat_queue_mgr import webchat_queue_mgr
+from astrbot.core.provider.entities import LLMResponse
 from astrbot.core.utils.webchat_access import DashboardPrincipal
 from astrbot.dashboard.responses import ApiError
 from astrbot.dashboard.services import remote_chat_service
 from astrbot.dashboard.services.chat_service import RemoteChatAcceptanceUnknown
+from tests.test_chat_session_messages import (
+    ControlledProvider,
+    start_chat,
+    tool_call,
+    wait_until,
+)
+from tests.test_chat_session_messages import (
+    messaging as chat_fixture,
+)
 from tests.test_remote_chat_connections import (  # noqa: F401
     account_dashboard,
     connected_instances,
@@ -33,6 +45,102 @@ from tests.test_remote_chat_connections import (
     ordinary_chat as ordinary_chat,
 )
 from tests.test_remote_chat_creation import remote_tools as remote_tools  # noqa: F401
+
+
+@pytest.mark.asyncio
+async def test_local_and_bound_remote_inputs_share_a_running_recipient(
+    remote_tools, monkeypatch, tmp_path
+):
+    """Consume a local and authenticated remote report during one inference.
+
+    Args:
+        remote_tools: Two independent ChatUI apps and an authorized direct binding.
+        monkeypatch: Isolate model hooks on the receiver.
+        tmp_path: Temporary WebChat attachment storage.
+    """
+    (local, target, _), context, bindings, _ = remote_tools
+    client, server, core, db, admin, credential = target
+    core.conversation_manager = ConversationManager(db)
+    receiver = inspect.unwrap(chat_fixture)(
+        (client, server, core, db, admin, [admin, local[5][0]]), monkeypatch, tmp_path
+    )
+    m = await anext(receiver)
+    a, b = m.ids
+    started = asyncio.Event()
+    local_sent = asyncio.Event()
+    remote_sent = asyncio.Event()
+    local_receipts = []
+    received = []
+
+    async def respond(kwargs):
+        contexts = kwargs["contexts"]
+        text = json.dumps(contexts)
+        results = [row["content"] for row in contexts if row["role"] == "tool"]
+        if "MIXED_RECEIVER" in text:
+            started.set()
+            await asyncio.wait_for(remote_sent.wait(), 10)
+            if ("LOCAL_REPORT" not in text or "REMOTE_REPORT" not in text) and len(
+                results
+            ) < 2:
+                return tool_call("wait_for_chat_message", {"timeout_seconds": 3})
+            received.append(text)
+        elif not results:
+            return tool_call(
+                "send_chat_message", {"session_id": a, "text": "LOCAL_REPORT"}
+            )
+        else:
+            local_receipts.append(json.loads(results[-1]))
+            local_sent.set()
+        return LLMResponse(role="assistant", completion_text="finished")
+
+    m.providers["gpt-mini"] = ControlledProvider("gpt-mini", respond)
+    core.provider_manager.inst_map.update(m.providers)
+    try:
+        await start_chat(m, a, "MIXED_RECEIVER")
+        await asyncio.wait_for(started.wait(), 10)
+        await start_chat(m, b, "SEND_LOCAL")
+        await asyncio.wait_for(local_sent.wait(), 10)
+        result = await SendChatMessageTool().call(
+            context,
+            connection_id=bindings[0]["connection_id"],
+            connection_revision=bindings[0]["revision"],
+            session_id=a,
+            text="REMOTE_REPORT",
+        )
+        remote_sent.set()
+        assert isinstance(result, str)
+        receipt = json.loads(result)
+        assert receipt["status"] == "accepted", receipt
+        await wait_until(lambda: not m.service.chat_runs_by_session)
+        (model_input,) = received
+        assert credential["key"] not in model_input
+        rows = (
+            await m.client.get(f"/api/v1/chat/sessions/{a}", headers=m.headers)
+        ).json()["data"]["history"]
+        sources = [
+            row["content"]["agent_source"]
+            for row in rows
+            if row["content"].get("agent_source")
+        ]
+        assert [source["message_id"] for source in sources] == [
+            local_receipts[0]["message_id"],
+            receipt["message_id"],
+        ]
+        assert sources[0]["session_id"] == b and not sources[0].get("remote")
+        assert sources[1]["remote"] and sources[1]["connection_name"] == "Local binding"
+        for marker in (
+            "LOCAL_REPORT",
+            "REMOTE_REPORT",
+            *(item["message_id"] for item in sources),
+        ):
+            assert model_input.count(marker) == 1
+    finally:
+        remote_sent.set()
+        tasks = list(local[1].asgi_app.state.services.remote_chat.control_tasks)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await receiver.aclose()
 
 
 @pytest.mark.asyncio

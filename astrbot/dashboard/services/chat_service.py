@@ -4344,12 +4344,19 @@ class ChatService:
             event.set_extra("_deferred_session_input", True)
             await self.resume_session_inbox(session_id)
 
-    async def resume_session_inbox(self, session_id: str, *, runner=None) -> None:
+    async def resume_session_inbox(
+        self,
+        session_id: str,
+        *,
+        runner=None,
+        observed: list[tuple[str, str | None]] | None = None,
+    ) -> None:
         """Claim deferred inputs in order at a safe model boundary or on idle.
 
         Args:
             session_id: Ordinary recipient session.
-            runner: Current main runner immediately before preparing model input.
+            runner: Current main runner preparing model input or waiting for messages.
+            observed: Collect authorized pending IDs without claiming or delivering inputs.
         """
         from astrbot.core.agent.message import TextPart, UserMessageSegment
         from astrbot.core.pipeline.process_stage.follow_up import _ACTIVE_AGENT_RUNNERS
@@ -4379,12 +4386,13 @@ class ChatService:
                         )
                     )
                 return
-            if runner is None and (
-                umo in _ACTIVE_AGENT_RUNNERS
-                or any(
-                    run_id not in self.pending_session_chains
-                    for run_id in self.chat_runs_by_session.get(session_id, ())
-                )
+            if runner is None and (active := _ACTIVE_AGENT_RUNNERS.get(umo)):
+                if getattr(active, "_chat_message_waiters", 0):
+                    active._follow_up_event.set()
+                return
+            if runner is None and any(
+                run_id not in self.pending_session_chains
+                for run_id in self.chat_runs_by_session.get(session_id, ())
             ):
                 return
             event = runner.run_context.context.event if runner else None
@@ -4460,6 +4468,17 @@ class ChatService:
                     event and event.get_extra("agent_stop_requested")
                 ):
                     status = "cancelled"
+                if observed is not None:
+                    if status == "claimed":
+                        observed.append(
+                            (
+                                message_id,
+                                None
+                                if entry.source.get("remote")
+                                else "local:" + entry.source_id,
+                            )
+                        )
+                    continue
                 source = AgentMessageSource(
                     account,
                     entry.source_id,

@@ -1893,11 +1893,15 @@ async def test_real_tool_loop_hits_finite_chain_limit(messaging, configured_limi
 
 
 @pytest.mark.asyncio
-async def test_real_waiting_choice_defers_agent_and_preserves_human_answer(messaging):
+@pytest.mark.parametrize("wait_after_choice", [False, True])
+async def test_real_waiting_choice_defers_agent_and_preserves_human_answer(
+    messaging, wait_after_choice
+):
     """Keep a real blocking choice pending until its human answer arrives.
 
     Args:
         messaging: Isolated production chat path.
+        wait_after_choice: Request a source wait in the same tool batch.
     """
     from astrbot.builtin_stars.ask_user_choice.ask_user_choice_tool import (
         AskUserChoiceTool,
@@ -1911,7 +1915,7 @@ async def test_real_waiting_choice_defers_agent_and_preserves_human_answer(messa
 
     async def choose(kwargs):
         if not any(item.get("role") == "tool" for item in kwargs.get("contexts", [])):
-            return tool_call(
+            response = tool_call(
                 "ask_user_choice",
                 {
                     "prompt": "Human decision",
@@ -1921,6 +1925,13 @@ async def test_real_waiting_choice_defers_agent_and_preserves_human_answer(messa
                     ],
                 },
             )
+            if wait_after_choice:
+                response.tools_call_name.append("wait_for_chat_message")
+                response.tools_call_ids.append("call-wait")
+                response.tools_call_args.append(
+                    {"timeout_seconds": 1, "from_target_ids": ["local:" + a]}
+                )
+            return response
         return LLMResponse(role="assistant", completion_text="human answer received")
 
     m.providers["gpt-mini"] = ControlledProvider("gpt-mini", choose)
@@ -1989,7 +2000,17 @@ async def test_real_waiting_choice_defers_agent_and_preserves_human_answer(messa
     await wait_until(lambda: not m.service.chat_runs_by_session)
     first, second = m.providers["gpt-mini"].calls
     assert accepted["message_id"] not in json.dumps(first)
-    assert json.dumps(second).count(accepted["message_id"]) == 1
+    if wait_after_choice:
+        status = next(
+            item["content"]
+            for item in second["contexts"]
+            if item.get("tool_call_id") == "call-wait"
+        )
+        assert json.loads(status)["matches"] == [
+            {"message_id": accepted["message_id"], "target_id": "local:" + a}
+        ]
+    inputs = [item for item in second["contexts"] if item["role"] == "user"]
+    assert json.dumps(inputs).count(accepted["message_id"]) == 1
     assert "human approved" in json.dumps(second)
     history = (
         await m.client.get(f"/api/v1/chat/sessions/{b}", headers=m.headers)

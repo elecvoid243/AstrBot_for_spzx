@@ -145,3 +145,42 @@ async def test_rejects_invalid_timeout(waiting_context, value):
     _, context = waiting_context
     result = await WaitForChatMessageTool().call(context, timeout_seconds=value)
     assert result.startswith("error:")
+
+
+async def test_remote_filter_requires_support_before_waiting(waiting_context):
+    _, context = waiting_context
+    result = await WaitForChatMessageTool().call(
+        context, from_target_ids=["remote:binding:revision:B"]
+    )
+    assert isinstance(result, str) and "unsupported" in result
+
+
+@pytest.mark.parametrize("human", [False, True])
+async def test_timeout_and_user_input_while_checking_sources(waiting_context, human):
+    runner, context = waiting_context
+    started = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def delayed_check(event):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            finished.set()
+
+    context.context.context.session_message_service.list_message_sessions = (
+        delayed_check
+    )
+    task = asyncio.create_task(
+        WaitForChatMessageTool().call(
+            context, timeout_seconds=30 if human else 1, from_target_ids=["local:B"]
+        )
+    )
+    await asyncio.wait_for(started.wait(), 2)
+    if human:
+        runner.follow_up(message_text="change of plans")
+    raw = await asyncio.wait_for(task, 2)
+    assert isinstance(raw, str)
+    result = json.loads(raw)
+    assert result["status"] == ("user_input" if human else "timeout")
+    assert finished.is_set()

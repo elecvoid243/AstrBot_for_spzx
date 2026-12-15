@@ -748,7 +748,7 @@ class WaitForChatMessageTool(FunctionTool[AstrAgentContext]):
     description: str = (
         "Wait for a pending incoming Agent message to this ChatUI session. "
         "Pass discovered target_id values in from_target_ids to filter senders. "
-        "Remote matching requires a verified reverse binding. "
+        "Only local source filters are supported. Omit the filter for all senders. "
         "User input always wakes the wait. Already pending matching "
         "messages return immediately. Message content is delivered separately "
         "through the normal follow-up mechanism. Timeout does not stop other sessions."
@@ -761,7 +761,7 @@ class WaitForChatMessageTool(FunctionTool[AstrAgentContext]):
                     "type": "array",
                     "minItems": 1,
                     "items": {"type": "string", "minLength": 1},
-                    "description": "Wait for any of these discovered target_id values. Omit for all senders.",
+                    "description": "Wait for any of these discovered local target_id values. Omit for all senders.",
                 },
                 "timeout_seconds": {
                     "type": "integer",
@@ -814,6 +814,9 @@ class WaitForChatMessageTool(FunctionTool[AstrAgentContext]):
         ):
             return "error: Invalid or unavailable message source"
         requested = set(targets)
+        if any(item.startswith("remote:") for item in requested):
+            return "error: Remote source filtering is unsupported"
+        deadline = asyncio.get_running_loop().time() + timeout
         runner._chat_message_waiters += 1
         # Another tool in the same batch may consume pending input during
         # discovery. Each wait observes only its own snapshot and later arrivals.
@@ -822,50 +825,79 @@ class WaitForChatMessageTool(FunctionTool[AstrAgentContext]):
             ticket for ticket in runner._pending_follow_ups if ticket.agent_message
         ]
         runner._chat_message_arrivals[waiter] = arrivals
+        wake = runner._follow_up_event
+        validation = asyncio.create_task(
+            service.list_message_sessions(agent_context.event)
+        )
+        check = validation
+        interrupted = None
+        observed: list[tuple[str, str | None]] = []
+        inspect_inbox = True
         try:
-            try:
-                remote = getattr(service, "remote_chat", None)
-                if remote and any(item.startswith("remote:") for item in requested):
-                    rows = await remote.agent_sessions(agent_context.event)
-                else:
-                    rows = await service.list_message_sessions(agent_context.event)
-                if requested and not requested.issubset(
-                    row.get("target_id") or "local:" + row["session_id"] for row in rows
-                ):
-                    return "error: Invalid or unavailable message source"
-            except (ChatServiceError, ValueError) as exc:
-                return f"error: {exc}"
-            deadline = asyncio.get_running_loop().time() + timeout
             while True:
-                # Clear before checking the queue, with no await between those steps,
-                # so an arrival cannot be lost between checking and subscribing.
-                runner._follow_up_event.clear()
-                pending = runner._pending_follow_ups
-                matches = [
-                    ticket
-                    for ticket in arrivals
-                    if not requested or ticket.source_target_id in requested
-                ]
-                has_message = bool(matches)
+                # Race authorization and inbox inspection against input without
+                # restarting the deadline or dropping an in-flight arrival.
+                wake.clear()
+                if check is not None:
+                    if (
+                        runner._uncaptured_user_input
+                        or runner._chat_message_user_arrived
+                        or any(
+                            not ticket.agent_message
+                            for ticket in runner._pending_follow_ups
+                        )
+                    ):
+                        wake.set()
+                    interrupted = asyncio.create_task(wake.wait())
+                    await asyncio.wait(
+                        (check, interrupted),
+                        timeout=max(0, deadline - asyncio.get_running_loop().time()),
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    interrupted.cancel()
+                    await asyncio.gather(interrupted, return_exceptions=True)
+                    inspect_inbox |= wake.is_set()
+                    if check.done():
+                        if check is validation:
+                            rows = validation.result()
+                            if requested and not requested.issubset(
+                                "local:" + row["session_id"] for row in rows
+                            ):
+                                return "error: Invalid or unavailable message source"
+                        else:
+                            check.result()
+                        check = None
                 has_user_input = (
                     runner._uncaptured_user_input
                     or runner._chat_message_user_arrived
-                    or any(not ticket.agent_message for ticket in pending)
+                    or any(
+                        not ticket.agent_message
+                        for ticket in runner._pending_follow_ups
+                    )
                 )
-                if has_message or has_user_input:
+                matches = []
+                if check is None:
+                    matches = [
+                        (ticket.message_id, ticket.source_target_id)
+                        for ticket in arrivals
+                        if not requested or ticket.source_target_id in requested
+                    ]
+                    matches.extend(
+                        pair
+                        for pair in observed
+                        if not requested or pair[1] in requested
+                    )
+                if matches or has_user_input:
                     return json.dumps(
                         {
-                            "status": "message" if has_message else "user_input",
-                            "agent_message": has_message,
+                            "status": "message" if matches else "user_input",
+                            "agent_message": bool(matches),
                             "user_input": has_user_input,
                             "matched_count": len(matches),
                             "matches": [
-                                {
-                                    "message_id": ticket.message_id,
-                                    "target_id": ticket.source_target_id,
-                                }
-                                for ticket in matches[:32]
-                                if ticket.message_id
+                                {"message_id": message_id, "target_id": target_id}
+                                for message_id, target_id in matches[:32]
+                                if message_id
                             ],
                         }
                     )
@@ -874,12 +906,32 @@ class WaitForChatMessageTool(FunctionTool[AstrAgentContext]):
                     return json.dumps(
                         {"status": "timeout", "matched_count": 0, "matches": []}
                     )
+                if check is not None:
+                    continue
+                if inspect_inbox and getattr(service, "pending_session_chains", None):
+                    inspect_inbox = False
+                    observed.clear()
+                    check = asyncio.create_task(
+                        service.resume_session_inbox(
+                            agent_context.event.session_id.rsplit("!", 1)[-1],
+                            runner=runner,
+                            observed=observed,
+                        )
+                    )
+                    continue
                 try:
-                    await asyncio.wait_for(runner._follow_up_event.wait(), remaining)
+                    await asyncio.wait_for(wake.wait(), remaining)
+                    inspect_inbox = True
                 except asyncio.TimeoutError:
                     # Check the queue once more if an arrival races the deadline.
                     continue
+        except (ChatServiceError, ValueError) as exc:
+            return f"error: {exc}"
         finally:
+            for task in (check, interrupted):
+                if task is not None:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
             del runner._chat_message_arrivals[waiter]
             runner._chat_message_waiters -= 1
             if not runner._chat_message_waiters:

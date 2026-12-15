@@ -37,6 +37,10 @@ from astrbot.core.astr_main_agent_resources import (
 from astrbot.core.computer.booters.local import resolve_local_shell
 from astrbot.core.conversation_mgr import Conversation
 from astrbot.core.db import BaseDatabase
+from astrbot.core.directory_instructions import (
+    DirectoryInstructions,
+    read_workspace_text,
+)
 from astrbot.core.message.components import File, Image, Record, Reply, Video
 from astrbot.core.persona_error_reply import (
     extract_persona_custom_error_message_from_persona,
@@ -484,46 +488,56 @@ async def _get_workspace_path_for_umo(umo: str, plugin_context: Context) -> Path
     )
 
 
-async def _apply_workspace_extra_prompt(
+def _apply_workspace_instructions(
     event: AstrMessageEvent,
     req: ProviderRequest,
-    plugin_context: Context,
+    runtime: str,
 ) -> None:
+    """Supply authorized instructions for this run without creating files.
+
+    Args:
+        event: Incoming event with the pinned workspace selection.
+        req: Request to decorate.
+        runtime: Computer runtime configured for this run.
+    """
     selected = getattr(event, "run_workspace", None)
-    if isinstance(selected, WorkspaceUnavailable):
+    if not isinstance(selected, RunWorkspace):
         return
-    workspace_root = (
-        selected.project_root
-        if isinstance(selected, RunWorkspace)
-        else await _get_workspace_path_for_umo(event.unified_msg_origin, plugin_context)
-    )
-    extra_prompts: list[str] = []
-    extra_prompt_path = workspace_root / "EXTRA_PROMPT.md"
-    if extra_prompt_path.is_file():
+
+    if runtime == "local":
+        source = selected.cwd / "AGENTS.md"
         try:
-            extra_prompt = extra_prompt_path.read_text(encoding="utf-8").strip()
-        except Exception as exc:  # noqa: BLE001
+            text = read_workspace_text(selected.cwd, source)
+        except FileNotFoundError:
+            pass
+        except (OSError, RuntimeError, UnicodeError) as exc:
             logger.warning(
-                "Failed to read workspace extra prompt for umo=%s from %s: %s",
-                event.unified_msg_origin,
-                extra_prompt_path,
-                exc,
+                "Failed to read directory instructions at %s: %s", source, exc
             )
         else:
-            if extra_prompt:
-                extra_prompts.append(f"From `{extra_prompt_path}`:\n{extra_prompt}")
+            if text:
+                block = DirectoryInstructions(source, selected.cwd, text).render()
+                req.system_prompt = f"{req.system_prompt or ''}\n{block}\n"
+                _record_prompt_provenance(req, "environment", block)
 
-    if not extra_prompts:
+    extra_path = selected.project_root / "EXTRA_PROMPT.md"
+    try:
+        extra_prompt = read_workspace_text(selected.project_root, extra_path).strip()
+    except FileNotFoundError:
         return
-
-    extra_prompt_text = "\n\n".join(extra_prompts)
-    req.system_prompt = (
-        f"{req.system_prompt or ''}\n"
-        "[Workspace Extra Prompt]\n"
-        "The following instructions are loaded from the current workspace "
-        "`EXTRA_PROMPT.md` file.\n"
-        f"{extra_prompt_text}\n"
-    )
+    except (OSError, RuntimeError, UnicodeError) as exc:
+        logger.warning(
+            "Failed to read workspace extra prompt at %s: %s", extra_path, exc
+        )
+        return
+    if extra_prompt:
+        req.system_prompt = (
+            f"{req.system_prompt or ''}\n"
+            "[Workspace Extra Prompt]\n"
+            "The following instructions are loaded from the current workspace "
+            "`EXTRA_PROMPT.md` file.\n"
+            f"From `{extra_path}`:\n{extra_prompt}\n"
+        )
 
 
 def _apply_local_env_tools(
@@ -1387,7 +1401,7 @@ async def _decorate_llm_request(
     if tz is None:
         tz = plugin_context.get_config().get("timezone")
     _append_system_reminders(event, req, cfg, tz)
-    await _apply_workspace_extra_prompt(event, req, plugin_context)
+    _apply_workspace_instructions(event, req, config.computer_use_runtime)
     return captioned_refs
 
 

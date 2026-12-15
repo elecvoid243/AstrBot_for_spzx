@@ -10,6 +10,8 @@ import sys
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from astrbot.core.agent.message import Message, dump_messages_with_checkpoints
@@ -100,7 +102,7 @@ def _make_fake_context():
     return FakeContext()
 
 
-def _make_fake_event():
+def _make_fake_event(umo="test_platform:FriendMessage:u1"):
     from astrbot.core.platform.astr_message_event import AstrMessageEvent
     from astrbot.core.platform.message_type import MessageType
 
@@ -121,7 +123,7 @@ def _make_fake_event():
 
         @property
         def unified_msg_origin(self) -> str:
-            return "test_platform:FriendMessage:u1"
+            return umo
 
         def get_platform_name(self):
             return "test_platform"
@@ -207,3 +209,102 @@ def test_workspace_reminder_persists_into_history():
 
     persisted = dump_messages_with_checkpoints([message])
     assert "Current workspace" in str(persisted)
+
+
+@pytest.mark.asyncio
+async def test_project_instructions_follow_selected_directory(tmp_path):
+    """Only expose the selected project's existing root instructions.
+
+    Args:
+        tmp_path: Isolated database and project roots.
+    """
+    from astrbot.core.db.sqlite import SQLiteDatabase
+
+    context = _make_fake_context()
+    db = SQLiteDatabase(str(tmp_path / "workspace.db"))
+    context._db = db
+    try:
+        await db.initialize()
+        session = await db.create_platform_session(
+            creator="alice", platform_id="webchat"
+        )
+        umo = f"webchat:FriendMessage:webchat!alice!{session.session_id}"
+        first, second = tmp_path / "module", tmp_path / "other"
+        first.mkdir()
+        second.mkdir()
+        (tmp_path / "AGENTS.md").write_text("outside rules", encoding="utf-8")
+        rules = first / "AGENTS.md"
+        text = "  保留原文\r\n  * Keep formatting.  \r\n"
+        rules.write_bytes(text.encode())
+        (first / "EXTRA_PROMPT.md").write_text("Project reminders.", encoding="utf-8")
+        provider = MagicMock(
+            provider_config={"id": "p1", "modalities": ["text", "tool_use"]}
+        )
+        for root in (first, second):
+            project = await db.create_chatui_project(
+                creator="alice",
+                title=root.name,
+                workspace_type="custom",
+                workspace_path=str(root),
+            )
+            await db.add_session_to_project(session.session_id, project.project_id)
+            result = await build_main_agent(
+                event=_make_fake_event(umo),
+                plugin_context=context,
+                provider=provider,
+                config=MainAgentBuildConfig(
+                    tool_call_timeout=120,
+                    computer_use_runtime="local",
+                    kb_agentic_mode=True,
+                    provider_settings={**CONFIG["provider_settings"]},
+                ),
+                apply_reset=False,
+            )
+            result.reset_coro.close()
+            req = result.provider_request
+            assert any(
+                f"Current workspace: `{root}`" in part.text
+                for part in req.extra_user_content_parts
+            )
+            assert "outside rules" not in req.system_prompt
+            if root == first:
+                assert req.system_prompt.count(text) == 1
+                assert str(rules) in req.system_prompt
+                assert "Project reminders." in req.system_prompt
+            else:
+                assert text not in req.system_prompt
+                assert "Project reminders." not in req.system_prompt
+                assert not list(second.iterdir())
+        assert rules.read_bytes() == text.encode()
+    finally:
+        await db.engine.dispose()
+
+
+@pytest.mark.parametrize("link", ["symlink", "hardlink"])
+def test_linked_instructions_cannot_expose_outside_files(tmp_path, monkeypatch, link):
+    """Reject indirect reads of files outside the selected workspace.
+
+    Args:
+        tmp_path: Temporary storage for the session and unrelated text.
+        monkeypatch: Redirect the session workspace.
+        link: Filesystem link type to exercise.
+    """
+    monkeypatch.setattr(
+        "astrbot.core.workspace.get_astrbot_workspaces_path", lambda: str(tmp_path)
+    )
+    root = tmp_path / "test_platform_FriendMessage_u1"
+    root.mkdir()
+    outside = tmp_path / "other.txt"
+    outside.write_text("unrelated private text", encoding="utf-8")
+    for name in ("AGENTS.md", "EXTRA_PROMPT.md"):
+        path = root / name
+        try:
+            if link == "symlink":
+                path.symlink_to(outside)
+            else:
+                path.hardlink_to(outside)
+        except OSError as exc:
+            pytest.skip(f"Cannot create {link}: {exc}")
+    req = _build_request()
+    assert "unrelated private text" not in req.system_prompt
+    assert any(str(root) in part.text for part in req.extra_user_content_parts)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import stat
 import subprocess
 from pathlib import Path
 
@@ -168,6 +169,21 @@ class ChatUIProjectService:
             if selected.project_id
             else None
         )
+        agents_md = False
+        if project:
+            for directory in dict.fromkeys((selected.cwd, selected.project_root)):
+                try:
+                    info = (directory / "AGENTS.md").lstat()
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    break
+                agents_md = (
+                    stat.S_ISREG(info.st_mode)
+                    and info.st_nlink == 1
+                    and info.st_size > 0
+                )
+                break
         return {
             "umo": umo,
             "project": project,
@@ -182,7 +198,7 @@ class ChatUIProjectService:
             "git_status": await asyncio.to_thread(git_status, selected.cwd)
             if project
             else None,
-            "agents_md": bool(project and (selected.cwd / "AGENTS.md").is_file()),
+            "agents_md": agents_md,
         }
 
     async def chat_worktrees(

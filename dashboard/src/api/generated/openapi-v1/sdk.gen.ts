@@ -238,6 +238,7 @@ export const connectionCreationOptionsApiV1ChatRemoteConnectionsConnectionIdCrea
  * request: Dedicated-auth request, independent of ambient browser identity.
  * before_id: Exclusive saved-message cursor, or None for the newest page.
  * limit: Maximum saved records; the calling tool applies display budgets.
+ * message_id: Optional delivery ID or original collector ID to track.
  * account: Current account bound to the dedicated credential.
  *
  * Returns:

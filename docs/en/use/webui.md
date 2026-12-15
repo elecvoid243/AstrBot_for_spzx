@@ -502,11 +502,18 @@ Ask the Agent to discover a conversation with `list_chat_sessions`, then inspect
 ```python
 list_chat_sessions()
 read_chat_session(session_id="<session_id>", limit=20)
+read_chat_session(session_id="<session_id>", message_id="<delivery_id>")
 # If has_more is true, use the returned next_before_id for older records.
 read_chat_session(session_id="<session_id>", before_id=123, limit=20)
 read_chat_session(session_id="<session_id>", include_tool_results=True,
                   max_chars_per_message=4000)
 ```
+
+For a specific assignment, pass the `message_id` from the send receipt or the `send` section of a creation result. Older receipts can use `run_id` instead. That ID tracks the input collector. The numeric `input_message_id` points to the saved input. The returned `receipt` follows the original delivery even on older pages and after later turns.
+
+- `inbox_status` records delivery. Only confirmed consumption binds `processing_run_id`, which several deliveries can share.
+- `processing_status` distinguishes queued, consumed, running, waiting_for_user, completed, failed and cancelled. An unconfirmed model request stays `unknown`. An unresolvable receipt or unsupported peer reports `unavailable`.
+- `result_message_id` identifies the last saved reply segment when available. Completion confirms that execution ended. Review the result before accepting the work. Discovery and history report the whole conversation's `session_status` separately.
 
 `123` is an example cursor; use the actual returned ID. The first page contains the latest saved records, returned in ascending message-ID order. `before_id` is exclusive, so following `next_before_id` reads older pages without repeating records. `limit` counts records, not complete turns: the default is 20 and the maximum is 50. An empty conversation returns an empty page. The same account's ordinary sessions, including project sessions, archived sessions and the current session, can be read; other accounts, other platforms, side chats, hidden team chats and deleted conversations cannot. Discovery continues to exclude archived sessions and the current session, whose identity is the trailing `self` entry. The tool uses the existing plugin, persona and member/admin tool controls.
 

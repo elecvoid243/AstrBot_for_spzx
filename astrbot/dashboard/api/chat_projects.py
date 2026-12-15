@@ -123,6 +123,17 @@ async def get_chat_workspace(
     username: str = Depends(require_dashboard_user),
     service: ChatUIProjectService = Depends(get_service),
 ):
+    """Read the workspace of an owned chat session.
+    \f
+
+    Args:
+        umo: Exact WebChat session origin.
+        username: Dashboard identity used to verify session ownership.
+        service: Project service that checks the session and project.
+
+    Returns:
+        Project and current working directory.
+    """
     return await _run(lambda: service.chat_workspace(username, umo))
 
 
@@ -133,6 +144,22 @@ async def change_chat_workspace(
     username: str = Depends(require_dashboard_user),
     service: ChatUIProjectService = Depends(get_service),
 ):
+    """Load a host directory or leave the current project.
+    \f
+
+    Args:
+        request: Dashboard request carrying the account role.
+        payload: Session origin and directory, or null to leave.
+        username: Dashboard identity used to verify session ownership.
+        service: Project service that checks the session and project.
+
+    Returns:
+        Confirmed workspace after the change.
+
+    Raises:
+        HTTPException: A non-admin requested a host directory.
+    """
+    # Only loading a directory grants access to a new host path.
     if (
         payload.directory is not None
         and request.state.dashboard_account.role != "admin"
@@ -150,6 +177,22 @@ async def list_chat_worktrees(
     username: str = Depends(require_dashboard_user),
     service: ChatUIProjectService = Depends(get_service),
 ):
+    """List Git worktrees for an owned project session.
+    \f
+
+    Args:
+        request: Dashboard request carrying the account role.
+        umo: Exact main session origin.
+        username: Dashboard identity used to verify session ownership.
+        service: Project service that checks the session and project.
+
+    Returns:
+        Available Git worktrees.
+
+    Raises:
+        HTTPException: The caller lacks administrator privileges.
+    """
+    # The list exposes paths outside the current workspace.
     if request.state.dashboard_account.role != "admin":
         raise HTTPException(403, "Administrator access required")
     return await _run(lambda: service.chat_worktrees(username, umo))
@@ -162,6 +205,22 @@ async def activate_chat_worktree(
     username: str = Depends(require_dashboard_user),
     service: ChatUIProjectService = Depends(get_service),
 ):
+    """Select or clear the active worktree for one session.
+    \f
+
+    Args:
+        request: Dashboard request carrying the account role.
+        payload: Main session origin and worktree selection.
+        username: Dashboard identity used to verify session ownership.
+        service: Project service that checks the session and project.
+
+    Returns:
+        Confirmed session workspace.
+
+    Raises:
+        HTTPException: The caller lacks administrator privileges.
+    """
+    # Activation can extend write access to another checkout.
     if request.state.dashboard_account.role != "admin":
         raise HTTPException(403, "Administrator access required")
     return await _run(
@@ -176,6 +235,22 @@ async def manage_chat_worktree(
     username: str = Depends(require_dashboard_user),
     service: ChatUIProjectService = Depends(get_service),
 ):
+    """Manage Git worktrees for an owned project session.
+    \f
+
+    Args:
+        request: Dashboard request carrying the account role.
+        payload: Main session origin and Git operation.
+        username: Dashboard identity used to verify session ownership.
+        service: Project service that checks the session and project.
+
+    Returns:
+        Result of the worktree operation.
+
+    Raises:
+        HTTPException: The caller lacks administrator privileges.
+    """
+    # Git operations can modify checkouts shared by other sessions.
     if request.state.dashboard_account.role != "admin":
         raise HTTPException(403, "Administrator access required")
     return await _run(

@@ -11,7 +11,6 @@ import pytest
 import pytest_asyncio
 from jsonschema import Draft202012Validator
 
-from astrbot.builtin_stars.session_messages.main import Main
 from astrbot.builtin_stars.session_messages.tools import (
     CreateChatSessionTool,
     SendChatMessageTool,
@@ -149,6 +148,9 @@ async def messaging_runtime(ordinary_chat, monkeypatch, tmp_path):
     Yields:
         Production services, controlled models and owned session identities.
     """
+    # A core restart can reload the built-in plugin after test collection.
+    from astrbot.builtin_stars.session_messages.main import Main
+
     client, server, core, db, admin, users = ordinary_chat
     service = server.asgi_app.state.services.chat
     service.conv_mgr = core.conversation_manager

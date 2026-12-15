@@ -19,6 +19,13 @@
       @relocate="recoverWorkspace"
       @leave="handleProjectLoadSubmit({ mode: 'unload' })"
     />
+    <WorktreeRecovery
+      v-else-if="failedWorktree && !isOrdinaryUser"
+      :key="failedWorktree.umo"
+      :umo="failedWorktree.umo"
+      :path="failedWorktree.activeWorktree"
+      :git-missing="failedWorktree.gitStatus === 'missing'"
+    />
     <div v-if="pendingDirectory" class="workspace-switch" role="status">
       <span>{{ tm("spcodeProjectLoad.indicator.runningDirectory") }}</span>
       <code>{{ pendingDirectory.current }}</code>
@@ -924,6 +931,7 @@ import { parseImageComments, type ImageEdits } from "@/utils/imageAnnotations";
 import { fileApi, type ChatWorkspace } from "@/api/v1";
 import { accountSessionRevision, assertCurrentAccount } from "@/utils/accountSession";
 import WorkspaceRecovery from "./WorkspaceRecovery.vue";
+import WorktreeRecovery from "./WorktreeRecovery.vue";
 import { fetchWithAuth } from "@/api/http";
 import CommentsPreviewDialog from "./CommentsPreviewDialog.vue";
 import { useSpcodeProjectStatus } from "@/composables/useSpcodeProjectStatus";
@@ -1410,7 +1418,7 @@ const codegraphLoadDialogRef = ref<{
 const { activated: spcodeEnabled, refresh: refreshPluginState } = useSpcodePluginEnabled();
 const spcodeStatus = useSpcodeProjectStatus();
 const showProjectIndicator = computed(() =>
-  !unavailableProject.value && (!isOrdinaryUser.value || spcodeStatus.status.value.loaded),
+  !unavailableProject.value && !failedWorktree.value && (!isOrdinaryUser.value || spcodeStatus.status.value.loaded),
 );
 
 // Singleton state for the file access mode chip (full / readonly /
@@ -1428,12 +1436,18 @@ const currentSessionUmo = computed<string | null>(() => {
   return buildWebchatUmoDetails(session.session_id, Boolean(session.is_group))
     .umo;
 });
-const unavailableProject = computed(() => {
+const unavailableSelection = computed(() => {
   if (isSubagent.value || !props.sessionId) return null;
-  const { umo, project, unavailable } = spcodeStatus.status.value;
+  const status = spcodeStatus.status.value;
   const origin = currentSessionUmo.value || buildWebchatUmoDetails(props.sessionId).umo;
-  return umo === origin && unavailable === "project" ? project : null;
+  return status.umo === origin && status.unavailable ? { ...status, umo: origin } : null;
 });
+const unavailableProject = computed(() =>
+  unavailableSelection.value?.unavailable === "project" ? unavailableSelection.value.project : null,
+);
+const failedWorktree = computed(() =>
+  unavailableSelection.value?.unavailable === "worktree" ? unavailableSelection.value : null,
+);
 
 async function recoverWorkspace(path?: string) {
   const sessionId = props.sessionId;

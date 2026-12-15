@@ -8,7 +8,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from sqlmodel import col, update
+
 from astrbot.core.db import BaseDatabase
+from astrbot.core.db.po import Preference
 from astrbot.core.git_workspace import GitWorkspace
 from astrbot.core.platform.message_session import MessageSession
 from astrbot.core.utils.astrbot_path import get_astrbot_workspaces_path
@@ -204,6 +207,10 @@ class WorkspaceUnavailable(PermissionError):
 class WorktreeUnavailable(WorkspaceUnavailable):
     """The session has an active checkout that cannot be verified."""
 
+    def __init__(self, path: str | None):
+        super().__init__("Active worktree unavailable")
+        self.path = path
+
 
 class PlatformWorkspaceDenied(WorkspaceUnavailable):
     """The sender cannot access a bound group's local runtime."""
@@ -322,9 +329,11 @@ async def resolve_run_workspace(
             "chat_workspace", session_id, ACTIVE_WORKTREE_KEY
         )
         if active and active.value.get("project_id") == project.project_id:
+            if principal is not None and principal.role != "admin":
+                raise WorktreeUnavailable(None)
+            if active.value.get("unavailable"):
+                raise WorktreeUnavailable(active.value.get("path"))
             try:
-                if principal is not None and principal.role != "admin":
-                    raise ValueError("Permission denied")
                 tree = Path(active.value["path"])
                 repo = await asyncio.to_thread(GitWorkspace.inspect, root)
                 if repo.common_dir != Path(active.value["common_dir"]):
@@ -338,7 +347,19 @@ async def resolve_run_workspace(
                 RuntimeError,
                 subprocess.TimeoutExpired,
             ) as exc:
-                raise WorktreeUnavailable("Active worktree unavailable") from exc
+                # Latch this failure until the user explicitly selects again.
+                # A slower probe must not invalidate a newer selection.
+                async with db.get_db() as transaction, transaction.begin():
+                    await transaction.execute(
+                        update(Preference)
+                        .where(
+                            col(Preference.id) == active.id,
+                            col(Preference.updated_at) == active.updated_at,
+                            col(Preference.value) == active.value,
+                        )
+                        .values(value={**active.value, "unavailable": True})
+                    )
+                raise WorktreeUnavailable(active.value.get("path")) from exc
             selected = RunWorkspace(
                 root,
                 cwd,

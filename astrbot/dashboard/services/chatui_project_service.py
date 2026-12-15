@@ -19,6 +19,7 @@ from astrbot.core.workspace import (
     WORKSPACE_TYPE_CUSTOM,
     WORKSPACE_TYPE_PROJECT,
     WorkspaceUnavailable,
+    WorktreeUnavailable,
     default_workspace_root,
     normalize_project_workspace_type,
     normalize_workspace_path,
@@ -154,16 +155,21 @@ class ChatUIProjectService:
         except WorkspaceUnavailable as exc:
             if not current or change:
                 raise ChatUIProjectServiceError(str(exc)) from exc
+            project = self._serialize_project(current)
+            tree_failed = isinstance(exc, WorktreeUnavailable)
+            directory = project["resolved_workspace_path"]
             return {
                 "umo": umo,
-                "project": self._serialize_project(current),
-                "unavailable": "project",
-                "active_worktree": None,
+                "project": project,
+                "unavailable": "worktree" if tree_failed else "project",
+                "active_worktree": exc.path if tree_failed else None,
                 "loaded": False,
                 "directory": None,
                 "cwd": None,
                 "running_cwd": active_run_directory(umo),
-                "git_status": None,
+                "git_status": await asyncio.to_thread(git_status, Path(directory))
+                if tree_failed and directory and exc.path
+                else None,
                 "agents_md": False,
             }
         except (ValueError, OSError, RuntimeError) as exc:

@@ -10,7 +10,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 from astrbot import logger
@@ -38,6 +38,7 @@ from astrbot.core.utils.webchat_access import dashboard_account_context
 from astrbot.dashboard.async_utils import run_maybe_async
 from astrbot.dashboard.responses import ApiError, error, ok
 from astrbot.dashboard.schemas import (
+    ChatBranchWorkspace,
     ChatFileChangeDiffRequest,
     ChatFileChangeRestoreRemovedRequest,
     ChatFileChangeRestoreRequest,
@@ -1784,13 +1785,34 @@ async def regenerate_chat_message(
     )
 
 
+@router.get("/chat/sessions/{session_id}/branch-options")
+async def get_chat_branch_options(
+    session_id: str,
+    request: Request,
+    username: str = Depends(require_dashboard_user),
+    service: ChatService = Depends(get_service),
+):
+    if request.state.dashboard_account.role != "admin":
+        raise HTTPException(403, "Administrator access required")
+    return await _run(lambda: service.branch_options(username, session_id))
+
+
 @router.post("/chat/sessions/{session_id}/messages/{message_id}/branch")
 async def branch_chat_message(
     session_id: str,
     message_id: str,
     auth: AuthContext = Depends(require_chat_scope),
     service: ChatService = Depends(get_service),
+    workspace: ChatBranchWorkspace | None = None,
 ):
+    if workspace is not None:
+        if auth.via != "jwt" or auth.role != "admin":
+            raise HTTPException(403, "Administrator access required")
+        return await _run(
+            lambda: service.branch_session(
+                auth.username, session_id, message_id, workspace=workspace
+            )
+        )
     return await _run(
         lambda: service.branch_session(auth.username, session_id, message_id)
     )

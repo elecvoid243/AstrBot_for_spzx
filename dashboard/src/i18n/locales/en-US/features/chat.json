@@ -786,6 +786,16 @@
     "replyTo": "Reply to",
     "notFound": "Message not found"
   },
+  "branchWorkspace": {
+    "title": "Branch conversation",
+    "hint": "History ends at the selected reply. Files reflect the checkout when the conversation branches.",
+    "inherit": "Share the current worktree",
+    "new": "Create a separate worktree",
+    "name": "Git branch",
+    "path": "Worktree directory",
+    "confirm": "Create branch",
+    "cancel": "Cancel"
+  },
   "project": {
     "title": "Projects",
     "create": "Create Project",

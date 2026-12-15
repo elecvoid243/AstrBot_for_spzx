@@ -1422,6 +1422,7 @@
       </button>
     </div>
 
+    <BranchWorkspaceDialog ref="branchWorkspaceDialog" />
     <ProjectDialog
       v-model="projectDialogOpen"
       :project="editingProject"
@@ -1632,6 +1633,7 @@ import {
 import {
   chatApi,
   type ChatWorkspace,
+  type ChatBranchWorkspace,
   llmSnapshotsApi,
   pluginExtensionApi,
   providerApi,
@@ -1657,6 +1659,7 @@ import {
 } from "@/composables/contextCompressionNotice";
 import StyledMenu from "@/components/shared/StyledMenu.vue";
 import { useNextStepSuggestionStore } from "@/stores/nextStepSuggestion";
+import BranchWorkspaceDialog from "./BranchWorkspaceDialog.vue";
 import ProjectDialog, {
   type ProjectFormData,
 } from "@/components/chat/ProjectDialog.vue";
@@ -6053,11 +6056,29 @@ async function handleRegenerateMessage(
   }
 }
 
+const branchWorkspaceDialog = ref<InstanceType<typeof BranchWorkspaceDialog>>();
+
 async function handleBranch(message: ChatRecord) {
   const sessionId = currSessionId.value;
   if (!sessionId || message.id == null) return;
   try {
-    const response = await chatApi.branchMessage(sessionId, message.id);
+    let workspace: ChatBranchWorkspace | undefined;
+    if (!isOrdinaryUser.value) {
+      const options = await chatApi.branchOptions(sessionId);
+      assertCurrentAccount(chatAccountRevision);
+      if (currSessionId.value !== sessionId) return;
+      if (options.data.status !== "ok" || !options.data.data) {
+        toast.error(options.data.message || tm("branch.failed"));
+        return;
+      }
+      if (options.data.data.git) {
+        const choice = await branchWorkspaceDialog.value?.choose(options.data.data);
+        assertCurrentAccount(chatAccountRevision);
+        if (!choice || currSessionId.value !== sessionId) return;
+        workspace = choice;
+      }
+    }
+    const response = await chatApi.branchMessage(sessionId, message.id, workspace);
     assertCurrentAccount(chatAccountRevision);
     if (response.data?.status !== "ok") {
       toast.error(response.data?.message || tm("branch.failed"));

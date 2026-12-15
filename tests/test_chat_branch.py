@@ -118,6 +118,7 @@ def _make_service(
     db.get_platform_message_history_by_id = AsyncMock(return_value=target_record)
     db.create_platform_session = AsyncMock(return_value=new_session)
     db.get_project_by_session = AsyncMock(return_value=source_project)
+    db.get_preference = AsyncMock(return_value=None)
     db.add_session_to_project = AsyncMock(
         return_value=SimpleNamespace(session_id=NEW_SESSION_ID, project_id="proj-1")
     )
@@ -550,7 +551,9 @@ async def test_branch_session_inherits_project_relation():
 
     assert result["session_id"] == NEW_SESSION_ID
     service.db.get_project_by_session.assert_awaited_once_with(SRC_SESSION_ID, "alice")
-    service.db.add_session_to_project.assert_awaited_once_with(NEW_SESSION_ID, "proj-1")
+    service.db.add_session_to_project.assert_awaited_once_with(
+        NEW_SESSION_ID, "proj-1", active_worktree=None
+    )
 
 
 @pytest.mark.asyncio
@@ -586,6 +589,7 @@ async def test_project_session_list_includes_branch_relations():
         )
 
     service = ChatUIProjectService(Mock())
+    service.db.get_db = _no_creation_edges_session
     service.db.get_project_sessions = AsyncMock(
         return_value=[
             _project_session(SRC_SESSION_ID, "源会话"),
@@ -624,6 +628,7 @@ async def test_project_session_list_filters_relations_to_project_members():
     )
 
     service = ChatUIProjectService(Mock())
+    service.db.get_db = _no_creation_edges_session
     service.db.get_project_sessions = AsyncMock(
         return_value=[
             SimpleNamespace(

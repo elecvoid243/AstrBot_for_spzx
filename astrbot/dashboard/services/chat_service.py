@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -42,6 +43,7 @@ from astrbot.core.db.po import (
     WebChatThread,
     is_run_conversation_id,
 )
+from astrbot.core.git_workspace import git_status
 from astrbot.core.platform.message_type import MessageType
 from astrbot.core.platform.sources.webchat.message_parts_helper import (
     build_webchat_message_parts,
@@ -87,7 +89,9 @@ from astrbot.core.utils.webchat_access import (
     webchat_account_role,
     webchat_resource_owner,
 )
-from astrbot.dashboard.schemas import SESSION_STAR_COLORS
+from astrbot.core.workspace import ACTIVE_WORKTREE_KEY, resolve_run_workspace
+from astrbot.dashboard.schemas import SESSION_STAR_COLORS, ChatBranchWorkspace
+from astrbot.dashboard.services.branch_workspace import branch_worktree
 from astrbot.dashboard.services.chatui_settings import (
     normalize_developer_mode,
     normalize_quick_messages,
@@ -8848,11 +8852,40 @@ class ChatService:
             self._dashboard_payload(payload),
         )
 
+    async def branch_options(self, username: str, session_id: str) -> dict:
+        """Offer checkout selection only for an owned Git project.
+
+        Args:
+            username: Authenticated administrator.
+            session_id: Main session to branch.
+
+        Returns:
+            Git selection preview or a flag to proceed without a dialog.
+
+        Raises:
+            ChatServiceError: The source workspace is unavailable.
+        """
+        session = await self.require_owned_chat_session(username, session_id)
+        project = await self.db.get_project_by_session(session_id, username)
+        if not project:
+            return {"git": False}
+        try:
+            selected = await resolve_run_workspace(
+                build_webchat_unified_msg_origin(session), self.db
+            )
+            if await asyncio.to_thread(git_status, selected.cwd) != "repository":
+                return {"git": False}
+            return await asyncio.to_thread(branch_worktree, selected.cwd)
+        except (ValueError, OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+            raise ChatServiceError("Cannot verify branch workspace") from exc
+
     async def branch_session(
         self,
         username: str,
         session_id: str,
         message_id: int | str,
+        *,
+        workspace: ChatBranchWorkspace | None = None,
     ) -> dict:
         """Create a new session inheriting context up to a given bot message.
 
@@ -8866,6 +8899,7 @@ class ChatService:
             session_id: Source webchat session ID.
             message_id: Platform message history ID of the bot message to
                 branch at.
+            workspace: Optional administrator selection, defaulting to inheritance.
 
         Returns:
             Dict with ``session_id``, ``display_name`` and ``inherited_count``
@@ -8920,101 +8954,185 @@ class ChatService:
             or (source_conversation.title if source_conversation else None)
             or "新对话"
         )
-        new_session = await self.db.create_platform_session(
-            creator=username,
-            platform_id=session.platform_id,
-            is_group=session.is_group,
-            display_name=f"分支 · {source_title}",
-        )
-
-        # 2026-08-13 fix: 分支会话继承源会话的项目归属。源会话属于
-        # ChatUI 项目时，为新会话建立相同的 SessionProjectRelation，
-        # 否则前端项目视图会把新分支会话渲染到项目外。
         source_project = await self.db.get_project_by_session(session_id, username)
-        if source_project is not None:
-            await self.db.add_session_to_project(
-                new_session.session_id, source_project.project_id
+        activation = None
+        create_tree = workspace is not None and workspace.mode == "new"
+        if create_tree:
+            principal = dashboard_account_context.get()
+            if not principal or principal.role != "admin" or not source_project:
+                raise ChatServiceError("Permission denied")
+            try:
+                selected = await resolve_run_workspace(
+                    build_webchat_unified_msg_origin(session), self.db
+                )
+                if selected.project_id != source_project.project_id:
+                    raise ChatServiceError("Source project changed")
+                activation = await asyncio.to_thread(
+                    branch_worktree, selected.cwd, workspace
+                )
+            except (
+                ValueError,
+                OSError,
+                RuntimeError,
+                subprocess.TimeoutExpired,
+            ) as exc:
+                raise ChatServiceError(
+                    f"Failed to create branch worktree: {exc}"
+                ) from exc
+        elif source_project:
+            active = await self.db.get_preference(
+                "chat_workspace", session_id, ACTIVE_WORKTREE_KEY
+            )
+            if active and active.value.get("project_id") == source_project.project_id:
+                activation = dict(active.value)
+
+        new_session = None
+        try:
+            new_session = await self.db.create_platform_session(
+                creator=username,
+                platform_id=session.platform_id,
+                is_group=session.is_group,
+                display_name=f"分支 · {source_title}",
             )
 
-        await self.conv_mgr.new_conversation(
-            build_webchat_unified_msg_origin(new_session),
-            platform_id=session.platform_id,
-            content=deepcopy(history[: checkpoint_index + 1]),
-            title=source_conversation.title if source_conversation else None,
-            persona_id=source_conversation.persona_id if source_conversation else None,
-        )
+            if source_project is not None:
+                await self.db.add_session_to_project(
+                    new_session.session_id,
+                    source_project.project_id,
+                    active_worktree=activation,
+                )
+                if create_tree:
+                    await self.db.insert_preference_or_update(
+                        "chat_workspace",
+                        new_session.session_id,
+                        "created_worktree",
+                        {
+                            **activation,
+                            "project_id": source_project.project_id,
+                            "source_session_id": session_id,
+                        },
+                    )
 
-        await self._inherit_side_chat_config(
-            username, session_id, new_session.session_id
-        )
+            await self.conv_mgr.new_conversation(
+                build_webchat_unified_msg_origin(new_session),
+                platform_id=session.platform_id,
+                content=deepcopy(history[: checkpoint_index + 1]),
+                title=source_conversation.title if source_conversation else None,
+                persona_id=source_conversation.persona_id
+                if source_conversation
+                else None,
+            )
 
-        platform_history = await self.get_sorted_platform_history(session)
-        inherited_count = 0
-        copied_message_ids = {}
-        copied_quotes = []
-        for item in platform_history:
-            if item.id is None or item.id > target_record.id:
-                break
-            content = deepcopy(item.content)
-            copied = await self.platform_history_mgr.insert(
+            await self._inherit_side_chat_config(
+                username, session_id, new_session.session_id
+            )
+
+            platform_history = await self.get_sorted_platform_history(session)
+            inherited_count = 0
+            copied_message_ids = {}
+            copied_quotes = []
+            for item in platform_history:
+                if item.id is None or item.id > target_record.id:
+                    break
+                content = deepcopy(item.content)
+                copied = await self.platform_history_mgr.insert(
+                    platform_id=session.platform_id,
+                    user_id=new_session.session_id,
+                    content=content,
+                    sender_id=item.sender_id,
+                    sender_name=item.sender_name,
+                    llm_checkpoint_id=item.llm_checkpoint_id,
+                )
+                copied_message_ids[item.id] = copied.id
+                if (
+                    isinstance(content, dict)
+                    and isinstance(content.get("message"), list)
+                    and any(
+                        isinstance(part, dict) and part.get("type") == "reply"
+                        for part in content["message"]
+                    )
+                ):
+                    copied_quotes.append((copied.id, content))
+                inherited_count += 1
+
+            # Quotes must point at the copied records, never at another conversation
+            # or an uncopied source record. Other content and provenance stay intact.
+            for copied_id, content in copied_quotes:
+                parts = []
+                for part in content["message"]:
+                    if not isinstance(part, dict) or part.get("type") != "reply":
+                        parts.append(part)
+                        continue
+                    try:
+                        source_id = int(part.get("message_id"))
+                    except (TypeError, ValueError):
+                        continue
+                    if source_id in copied_message_ids:
+                        parts.append(
+                            {**part, "message_id": copied_message_ids[source_id]}
+                        )
+                content["message"] = parts
+                await self.platform_history_mgr.update(
+                    message_id=copied_id, content=content
+                )
+
+            await self.platform_history_mgr.insert(
                 platform_id=session.platform_id,
                 user_id=new_session.session_id,
-                content=content,
-                sender_id=item.sender_id,
-                sender_name=item.sender_name,
-                llm_checkpoint_id=item.llm_checkpoint_id,
+                content={
+                    "type": "branch_info",
+                    "source_session_id": session_id,
+                    "source_message_id": message_id,
+                    "inherited_count": inherited_count,
+                },
+                sender_id="bot",
+                sender_name="bot",
             )
-            copied_message_ids[item.id] = copied.id
-            if (
-                isinstance(content, dict)
-                and isinstance(content.get("message"), list)
-                and any(
-                    isinstance(part, dict) and part.get("type") == "reply"
-                    for part in content["message"]
-                )
-            ):
-                copied_quotes.append((copied.id, content))
-            inherited_count += 1
 
-        # Quotes must point at the copied records, never at another conversation
-        # or an uncopied source record. Other content and provenance stay intact.
-        for copied_id, content in copied_quotes:
-            parts = []
-            for part in content["message"]:
-                if not isinstance(part, dict) or part.get("type") != "reply":
-                    parts.append(part)
-                    continue
+            # Session metadata carries the edge so list reads never scan messages.
+            await self.db.upsert_session_branch_relation(
+                new_session.session_id, session_id, message_id
+            )
+
+        except (Exception, asyncio.CancelledError) as exc:
+            # The copied messages can reference source attachments. Remove only
+            # the new records, never the source files or a user-edited checkout.
+            if new_session is not None:
+                failed_id = new_session.session_id
+                failed_origin = build_webchat_unified_msg_origin(new_session)
                 try:
-                    source_id = int(part.get("message_id"))
-                except (TypeError, ValueError):
-                    continue
-                if source_id in copied_message_ids:
-                    parts.append({**part, "message_id": copied_message_ids[source_id]})
-            content["message"] = parts
-            await self.platform_history_mgr.update(
-                message_id=copied_id, content=content
-            )
-
-        await self.platform_history_mgr.insert(
-            platform_id=session.platform_id,
-            user_id=new_session.session_id,
-            content={
-                "type": "branch_info",
-                "source_session_id": session_id,
-                "source_message_id": message_id,
-                "inherited_count": inherited_count,
-            },
-            sender_id="bot",
-            sender_name="bot",
-        )
-
-        # Session metadata carries the edge so list reads never scan messages.
-        await self.db.upsert_session_branch_relation(
-            new_session.session_id, session_id, message_id
-        )
+                    await self.db.remove_session_from_project(failed_id)
+                    await self.db.delete_platform_session(failed_id)
+                    await self.db.remove_preference(
+                        "chat_workspace", failed_id, "created_worktree"
+                    )
+                    await self.conv_mgr.delete_conversations_by_user_id(failed_origin)
+                    await self.platform_history_mgr.delete(
+                        platform_id=session.platform_id,
+                        user_id=failed_id,
+                        offset_sec=99999999,
+                    )
+                    await self.umop_config_router.delete_route(failed_origin)
+                except Exception:
+                    logger.exception(
+                        "Could not fully remove incomplete branch %s", failed_id
+                    )
+            if create_tree and activation:
+                path = activation["path"]
+                logger.warning("Branch session failed; worktree retained at %s", path)
+                if not isinstance(exc, asyncio.CancelledError):
+                    raise ChatServiceError(
+                        f"Session creation failed. Worktree retained at {path}"
+                    ) from exc
+            raise
 
         return {
             "session_id": new_session.session_id,
+            **(
+                {"worktree_path": activation["path"]}
+                if create_tree and activation
+                else {}
+            ),
             "display_name": new_session.display_name,
             "inherited_count": inherited_count,
         }

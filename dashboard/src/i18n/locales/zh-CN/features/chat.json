@@ -786,6 +786,16 @@
     "replyTo": "引用",
     "notFound": "无法定位消息"
   },
+  "branchWorkspace": {
+    "title": "分支会话",
+    "hint": "对话历史保留到选中的回复。文件以创建分支时的工作树为准。",
+    "inherit": "共用当前工作树",
+    "new": "新建独立工作树",
+    "name": "Git 分支名",
+    "path": "工作树目录",
+    "confirm": "创建分支会话",
+    "cancel": "取消"
+  },
   "project": {
     "title": "项目",
     "create": "创建项目",

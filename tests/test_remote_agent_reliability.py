@@ -61,6 +61,17 @@ async def test_remote_queue_waits_for_a_real_turn(remote_tools, receiving_chat):
         assert receipt["inbox_status"] == "pending"
         assert receipt["delivery_mode"] == "queue"
         assert not provider.calls
+        snapshot = await remote[0].get(
+            f"/api/v1/remote-chat/agent/sessions/{target}/history",
+            headers={"Authorization": "RemoteSession " + remote[5]["key"]},
+            params={"message_id": receipt["message_id"], "snapshot": True},
+        )
+        status = snapshot.json()["data"]
+        assert status.get("supports_session_wait") is True
+        assert status["receipt"]["processing_status"] == "queued"
+        assert status["last_message_id"] == receipt["input_message_id"]
+        assert status["session_status"] == "idle"
+        assert "history" not in status and "silent remote report" not in snapshot.text
         await start_chat(m, target, "human follow-up")
         await wait_until(lambda: not m.service.chat_runs_by_session)
         (request,) = provider.calls

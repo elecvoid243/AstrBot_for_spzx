@@ -14,7 +14,7 @@ import anyio
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
-from sqlmodel import col, select
+from sqlmodel import col, func, select
 
 from astrbot.builtin_stars.session_messages.tools import (
     MAX_ACTIVE_RUN_IDS,
@@ -25,6 +25,7 @@ from astrbot.core.db.po import (
     ChatSessionCreation,
     ChatSessionInboxMessage,
     DashboardAccount,
+    PlatformMessageHistory,
     PlatformSession,
     RemoteChatAttachment,
     RemoteChatCredential,
@@ -619,6 +620,7 @@ async def read_remote_agent_history(
     limit: int = Query(default=20, ge=1, le=50),
     message_id: str | None = Query(default=None, min_length=1, max_length=255),
     request_id: UUID | None = Query(default=None),
+    snapshot: bool = Query(default=False),
     account: DashboardAccount = Depends(require_remote_account),
 ):
     """Read exposed display history for a directly authorized Agent caller.
@@ -630,6 +632,7 @@ async def read_remote_agent_history(
         limit: Maximum saved records; the calling tool applies display budgets.
         message_id: Optional delivery ID or original collector ID to track.
         request_id: Original remote request ID when its response was lost.
+        snapshot: Return authorized processing state without reading message bodies.
         account: Current account bound to the dedicated credential.
 
     Returns:
@@ -642,16 +645,25 @@ async def read_remote_agent_history(
     service = request.app.state.services.remote_chat
     service.chat.require_session_message_limit()
     await service.require_session(account, session_id)
-    metadata = await service.chat.get_session(
-        account.resource_owner, session_id, limit if before_id is None else 1
-    )
-    page = (
-        metadata
-        if before_id is None
-        else await service.chat.get_history_before(
-            account.resource_owner, session_id, before_id, limit
+    if snapshot:
+        async with service.db.get_db() as connection:
+            newest = await connection.scalar(
+                select(func.max(PlatformMessageHistory.id)).where(
+                    PlatformMessageHistory.platform_id == "webchat",
+                    PlatformMessageHistory.user_id == session_id,
+                )
+            )
+    else:
+        metadata = await service.chat.get_session(
+            account.resource_owner, session_id, limit if before_id is None else 1
         )
-    )
+        page = (
+            metadata
+            if before_id is None
+            else await service.chat.get_history_before(
+                account.resource_owner, session_id, before_id, limit
+            )
+        )
     target = await service.chat.require_owned_chat_session(
         account.resource_owner, session_id
     )
@@ -707,6 +719,31 @@ async def read_remote_agent_history(
     )
     await service.require_session(account, session_id)
     service.chat.require_session_message_limit()
+    if snapshot:
+        if target.archived:
+            raise ApiError("Session is unavailable", status_code=404)
+        choice = registry.find_pending_by_umo(build_webchat_unified_msg_origin(target))
+        receipt = tracking.get("receipt", {})
+        if (
+            receipt.get("inbox_status") == "unknown"
+            and receipt.get("processing_status") == "unknown"
+            and any(
+                message_id in service.chat.chat_runs[key].dispatching_message_ids
+                for key in service.chat.chat_runs_by_session.get(session_id, ())
+                if key in service.chat.chat_runs
+            )
+        ):
+            receipt["processing_status"] = "queued"
+        return ok(
+            {
+                "supports_session_wait": True,
+                "session_id": session_id,
+                "session_status": service.chat.message_session_status(target),
+                "last_message_id": newest,
+                **({"choice_id": choice.request_id} if choice else {}),
+                **tracking,
+            }
+        )
     project = metadata.get("project") or {}
     active_run_ids = sorted(
         run_id

@@ -504,7 +504,7 @@ def _apply_workspace_instructions(
     if not isinstance(selected, RunWorkspace):
         return
 
-    if runtime == "local" or selected.project_id is not None:
+    if runtime == "local" or selected.project_id is not None or selected.platform_bound:
         req.system_prompt = (
             f"{req.system_prompt or ''}\n"
             "Evaluate directory instructions separately for each target file. "
@@ -2250,7 +2250,11 @@ async def build_main_agent(
     event.run_workspace = None
     db = getattr(plugin_context, "_db", None)
     try:
-        await workspace_for_event(event, db if isinstance(db, BaseDatabase) else None)
+        await workspace_for_event(
+            event,
+            db if isinstance(db, BaseDatabase) else None,
+            plugin_context=plugin_context,
+        )
     except WorkspaceUnavailable:
         logger.warning(
             "Workspace unavailable for %s", event.unified_msg_origin, exc_info=True

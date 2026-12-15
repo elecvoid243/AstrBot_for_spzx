@@ -10,6 +10,7 @@ from astrbot.core.platform.message_session import MessageSession
 from astrbot.core.utils.astrbot_path import get_astrbot_workspaces_path
 from astrbot.core.utils.webchat_access import dashboard_account_context
 
+PLATFORM_WORKSPACE_KEY = "platform_workspace"
 WORKSPACE_TYPE_SESSION = "session"
 WORKSPACE_TYPE_PROJECT = "project"
 WORKSPACE_TYPE_CUSTOM = "custom"
@@ -203,6 +204,7 @@ class RunWorkspace:
     cwd: Path
     project_id: str | None = None
     session_id: str | None = None
+    platform_bound: bool = False
 
     def validate(self) -> None:
         """Reject a missing directory or a redirected binding.
@@ -303,14 +305,36 @@ async def resolve_workspace_root_for_umo(
     return (await resolve_run_workspace(umo, db)).cwd
 
 
+def can_use_platform_workspace(event: Any, plugin_context: Any) -> bool:
+    """Check the actual platform sender against the current administrator list.
+
+    Args:
+        event: Message carrying the sender and source.
+        plugin_context: Services supplying the origin's active profile.
+
+    Returns:
+        Whether this non-ChatUI invocation can manage or use the binding.
+    """
+    return (
+        plugin_context is not None
+        and getattr(event, "role", None) == "admin"
+        and not event.unified_msg_origin.startswith("webchat:")
+        and event.get_platform_name() != "webchat"
+        and event.get_extra("_api_key_allow_admin_role") is not False
+        and str(event.get_sender_id())
+        in plugin_context.get_config(umo=event.unified_msg_origin).get("admins_id", [])
+    )
+
+
 async def workspace_for_event(
-    event: Any, db: BaseDatabase | None = None
+    event: Any, db: BaseDatabase | None = None, *, plugin_context: Any = None
 ) -> RunWorkspace:
     """Use one directory selection for all prompts and tools on this event.
 
     Args:
         event: The incoming message for this run.
         db: Optional account and project database.
+        plugin_context: Services used to verify the current platform administrator.
 
     Returns:
         The selection made at the start of the run.
@@ -321,7 +345,17 @@ async def workspace_for_event(
     selected = getattr(event, "run_workspace", None)
     if not isinstance(selected, RunWorkspace | WorkspaceUnavailable):
         try:
-            selected = await resolve_run_workspace(event.unified_msg_origin, db)
+            umo = event.unified_msg_origin
+            binding = (
+                await db.get_preference("umo", umo, PLATFORM_WORKSPACE_KEY)
+                if db is not None and can_use_platform_workspace(event, plugin_context)
+                else None
+            )
+            if binding is None:
+                selected = await resolve_run_workspace(umo, db)
+            else:
+                root = Path(binding.value["val"])
+                selected = RunWorkspace(root, root, platform_bound=True)
         except Exception as exc:
             event.run_workspace = WorkspaceUnavailable("Workspace unavailable")
             raise WorkspaceUnavailable("Workspace unavailable") from exc

@@ -8,6 +8,7 @@ from astrbot.core.utils.astrbot_path import get_astrbot_workspaces_path
 from astrbot.core.workspace import (
     RunWorkspace,
     WorkspaceUnavailable,
+    can_use_platform_workspace,
     normalize_umo_for_workspace,
     workspace_for_event,
 )
@@ -52,8 +53,14 @@ async def workspace_root_for_context(
         selected.validate()
     else:
         selected = await workspace_for_event(
-            event, db if isinstance(db, BaseDatabase) else None
+            event,
+            db if isinstance(db, BaseDatabase) else None,
+            plugin_context=context.context.context,
         )
+    if selected.platform_bound and not can_use_platform_workspace(
+        event, context.context.context
+    ):
+        raise PermissionError("Platform workspace access denied")
     workdir = workdir or getattr(context.context, "subagent_workdir", None)
     if not isinstance(workdir, Path):
         return selected.cwd

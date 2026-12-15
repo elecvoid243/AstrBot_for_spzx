@@ -10006,6 +10006,11 @@
             "type": "boolean",
             "default": false,
             "description": "Regenerate a suggested branch on collision."
+          },
+          "include_uncommitted": {
+            "type": "boolean",
+            "default": true,
+            "description": "Copy the selected project’s uncommitted changes into a newly created checkout."
           }
         }
       },

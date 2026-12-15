@@ -8,6 +8,7 @@ const { tm } = useModuleI18n("features/chat");
 const preview = ref<ChatBranchOptions>();
 const mode = ref<ChatBranchWorkspace["mode"]>("inherit");
 const branch = ref("");
+const includeUncommitted = ref(true);
 const manualPath = ref<string>();
 const path = computed({
   get: () =>
@@ -24,6 +25,7 @@ function choose(options: ChatBranchOptions) {
   preview.value = options;
   mode.value = "inherit";
   branch.value = options.branch;
+  includeUncommitted.value = true;
   manualPath.value = undefined;
   return new Promise<ChatBranchWorkspace | null>((resolve) => {
     resolveChoice = resolve;
@@ -36,6 +38,7 @@ function finish(confirm: boolean) {
   else if (branch.value.trim() && path.value.trim()) {
     resolveChoice?.({
       mode: "new",
+      include_uncommitted: includeUncommitted.value,
       branch: branch.value.trim(),
       automatic: branch.value.trim() === preview.value?.branch,
       ...(manualPath.value !== undefined ? { path: path.value.trim() } : {}),
@@ -93,6 +96,13 @@ onBeforeUnmount(() => finish(false));
             :label="tm('branchWorkspace.path')"
             hide-details
           />
+          <label class="choice">
+            <input type="checkbox" v-model="includeUncommitted" />
+            {{ tm("branchWorkspace.includeUncommitted") }}
+          </label>
+          <p class="text-caption text-medium-emphasis">
+            {{ tm("branchWorkspace.copyHint") }}
+          </p>
         </template>
       </v-card-text>
       <v-card-actions>

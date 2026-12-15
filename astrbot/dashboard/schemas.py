@@ -209,6 +209,7 @@ class ChatBranchWorkspace(BaseModel):
     branch: str | None = None
     path: str | None = None
     automatic: bool = False
+    include_uncommitted: bool = True
 
 
 class ChatWorktreeManagement(BaseModel):

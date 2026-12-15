@@ -336,6 +336,10 @@ export type ChatBranchWorkspace = {
      * Regenerate a suggested branch on collision.
      */
     automatic?: boolean;
+    /**
+     * Copy the selected project’s uncommitted changes into a newly created checkout.
+     */
+    include_uncommitted?: boolean;
 };
 
 export type mode2 = 'inherit' | 'new';

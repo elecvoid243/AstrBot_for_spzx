@@ -47,6 +47,9 @@ describe("branch workspace choice", () => {
     const pending = wrapper.vm.choose(preview);
     await nextTick();
     await wrapper.get('input[value="new"]').setValue(true);
+    const copy = wrapper.get<HTMLInputElement>('input[type="checkbox"]');
+    expect(copy.element.checked).toBe(true);
+    await copy.setValue(false);
     const name = wrapper.get<HTMLInputElement>('[data-testid="branch-name"]');
     const path = wrapper.get<HTMLInputElement>('[data-testid="branch-path"]');
     expect(name.element.value).toBe(preview.branch);
@@ -61,6 +64,12 @@ describe("branch workspace choice", () => {
       branch: "review",
       path: "D:/separate",
       automatic: false,
+      include_uncommitted: false,
     });
+    const next = wrapper.vm.choose(preview);
+    await nextTick();
+    await wrapper.get('input[value="new"]').setValue(true);
+    await wrapper.get('[data-testid="branch-submit"]').trigger("click");
+    expect(await next).toMatchObject({mode:"new",include_uncommitted:true});
   });
 });

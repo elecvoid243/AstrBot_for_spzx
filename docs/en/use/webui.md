@@ -481,7 +481,7 @@ The recipient shows a compact source card above the Agent message, with the sour
 
 Check delivery in the original conversation. **Received** confirms delivery. **Queued** means consumption is still unconfirmed. Later receipt checks, wait results and **System notification** messages update the matching send card. **Run completed** means the processing turn ended. Open the target conversation to verify the result. For an **Unverified** remote receipt, ask the Agent to check the original request before sending again.
 
-When waiting on several conversations, the card shows how many runs ended and each target’s status. Select a conversation marked with an arrow to open it. Respond in person when a target **Needs your answer**. A **Timeout snapshot** preserves the state when the wait ended while the targets may continue running. Select **View activity** and expand a tool card to see available history record numbers.
+The wait card shows each target’s status. It counts ended runs for delivery receipts, idle sessions for session-only targets, and both for mixed waits. An idle session alone cannot confirm that an assignment finished. Select a conversation marked with an arrow to open it. Respond in person when a target **Needs your answer**. A **Timeout snapshot** preserves the state when the wait ended while the targets may continue running. Select **View activity** and expand a tool card to see available history record numbers.
 
 ![Multi-session progress, an Agent message and a system notification](./images/chat-session-progress.png)
 

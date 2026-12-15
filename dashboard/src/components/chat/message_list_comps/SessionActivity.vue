@@ -2,12 +2,7 @@
   <div class="session-activity">
     <div v-if="activity.wait" class="activity-summary">
       <span>{{ tm(`delivery.${reason}`) }}</span>
-      <span v-if="rows.length">{{
-        tm("delivery.finished", {
-          count: rows.filter((row) => terminal.has(row.status)).length,
-          total: rows.length,
-        })
-      }}</span>
+      <span v-if="rows.length">{{ waitSummary }}</span>
     </div>
     <div v-else-if="!rows.length" class="activity-summary">
       {{ tm(`delivery.${activity.reason}`, { count: activity.count }) }}
@@ -58,6 +53,18 @@ const destinations = inject(sessionDestinations, null);
 const { tm } = useModuleI18n("features/chat");
 const updates = inject(latestDeliveries, null);
 const activity = computed(() => sessionActivity(props.tool));
+const waitSummary = computed(() => {
+  const targets = activity.value.rows;
+  const sessions = targets.filter((row) => row.sessionOnly).length;
+  const label = sessions === 0 ? "finished"
+    : sessions === targets.length ? "idleSessions" : "endedOrIdle";
+  return tm(`delivery.${label}`, {
+    count: targets.filter((row) =>
+      row.sessionOnly ? row.status === "idle" : terminal.has(row.status),
+    ).length,
+    total: targets.length,
+  });
+});
 const reason = computed(() =>
   [
     "timeout",

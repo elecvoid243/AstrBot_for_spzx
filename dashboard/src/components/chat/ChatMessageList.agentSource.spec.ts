@@ -27,6 +27,29 @@ function toolRecord(id: number, ...tool_calls: ToolCall[]): ChatRecord {
 }
 
 describe("Agent message provenance", () => {
+  it("counts idle sessions in an all wait without claiming any delivery completed", () => {
+    const wrapper = mount(ChatMessageList, {
+      props: {
+        messages: [
+          toolRecord(5, {
+            id: "wait",
+            name: "wait_for_chat_sessions",
+            result: {
+              status: "all",
+              targets: [
+                { target_id: "local:first", scope: "session", status: "idle" },
+                { target_id: "local:second", scope: "session", status: "idle" },
+              ],
+            },
+          }),
+        ],
+      },
+    });
+    expect(wrapper.text()).toContain("2/2 会话空闲");
+    expect(wrapper.text()).not.toMatch(/已结束|执行完成/);
+    wrapper.unmount();
+  });
+
   it("keeps a remote notice but hides former binding labels without current access", () => {
     const remoteSource = {
       ...source, remote: true, kind: "completion" as const,
@@ -300,7 +323,7 @@ describe("Agent message provenance", () => {
     const results = wrapper.findAll(".session-activity");
     expect(results[0].text()).toContain("执行完成");
     expect(results[1].text()).toContain("排队中");
-    expect(results[2].text()).toContain("1/4 已结束");
+    expect(results[2].text()).toContain("2/4 已结束或空闲");
     expect(results[2].text()).toContain("超时快照");
     expect(results[2].text()).toContain("等待真人回答");
     expect(results[2].text()).toContain("会话空闲");

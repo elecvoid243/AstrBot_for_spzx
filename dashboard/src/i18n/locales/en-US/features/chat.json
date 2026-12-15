@@ -347,6 +347,8 @@
     "remote": "Remote",
     "local": "Local",
     "finished": "{count}/{total} ended",
+    "idleSessions": "{count}/{total} sessions idle",
+    "endedOrIdle": "{count}/{total} ended or idle",
     "target": "Target {index}",
     "completed": "Run completed",
     "failed": "Run failed",

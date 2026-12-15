@@ -27,6 +27,7 @@ const statuses = new Set([
 export interface SessionProgress {
   target: string;
   status: string;
+  sessionOnly?: boolean;
   reason?: string;
   blocked: boolean;
   message?: string;
@@ -100,6 +101,8 @@ export function sessionActivity(tool: ToolCall) {
     rows.push({
       target: typeof target === "string" ? target : "",
       status,
+      sessionOnly: item?.scope === "session" ||
+        (wait && waiting && !selector?.message_id && !selector?.run_id),
       reason: item?.reason,
       blocked: item?.blocked_by === "waiting_for_user",
       message: item?.message_id ?? item?.run_id ?? selector?.message_id ?? selector?.run_id,

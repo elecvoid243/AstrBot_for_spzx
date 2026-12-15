@@ -295,6 +295,7 @@ export interface ChatContent {
   /** Checkpoint of the running turn that consumed this user message. */
   follow_up_checkpoint_id?: string;
   agent_source?: ChatAgentMessageSource;
+  delivery_mode?: "queue" | "auto";
   reasoning?: string;
   isLoading?: boolean;
   agentStats?: any;

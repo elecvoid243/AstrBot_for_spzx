@@ -491,6 +491,14 @@ For progress updates, use `send_chat_message(session_id, text, delivery_mode="qu
 
 After a restart, AstrBot rechecks access and resumes accepted local messages that have yet to reach the model. They keep their original order, receipts, history entries and remaining budget. Consumed or cancelled deliveries and history from older versions never start new work. If cross-session access is off at startup, AstrBot cancels outstanding deliveries. Turning access back on leaves these cancellations in place. If the model may have received an input without confirming it, the receipt stays `unknown`. Check the conversation history and the outcome of any external action before deciding whether to resend.
 
+### Request a completion notification
+
+For local conversations, use `send_chat_message(session_id, text, notify_on_completion=True)` or `create_chat_session(title, text=text, notify_on_completion=True)`. Notifications are off by default. If a remote connection lacks support, the tool rejects the request before sending.
+
+Once a run consumes the input, AstrBot reports how that run ended. Each requested input gets one notification, even when several inputs share a run. In history, `agent_source.kind` is `completion` for a system notification and `agent` for a voluntary report. The notification's `agent_source.completion` includes the original `message_id`, the actual `processing_run_id`, the outcome (completed, failed or cancelled), and the saved result location when available. Failures include a short explanation. To review the work, pass the worker's session ID and the original message ID to `read_chat_session`. Completion confirms only that the run ended.
+
+Notifications use `queue` delivery. They can wake an Agent waiting for that source. An idle sender reads them on its next turn. Notifications neither spend nor grant a send allowance, cannot fund replies and never trigger further notifications. Stopping the sender or revoking access cancels outstanding notifications.
+
 ### Agent cross-session settings
 
 Administrators can open **Settings → General → Agent cross-session access** to turn Agent discovery, reading, creation, sending and new incoming Agent messages on or off for the whole instance. It is enabled by default. Saving applies immediately; session config profiles cannot override these settings. Human chat and executions already started continue. Existing tool activation and permission controls still apply.

@@ -314,7 +314,8 @@ export type ChatAccessRequest = {
  * Server-owned Agent source, never accepted from message request bodies.
  */
 export type ChatAgentMessageSource = {
-    kind?: "agent";
+    kind?: ("agent" | "completion");
+    completion?: (ChatSessionCompletion | null);
     /**
      * Delivery ID on the receiving instance.
      */
@@ -606,6 +607,19 @@ export type ChatSessionBatchArchiveRequest = {
 export type ChatSessionBatchDeleteRequest = {
     session_ids: Array<(string)>;
 };
+
+/**
+ * Outcome of the run that consumed the original message.
+ */
+export type ChatSessionCompletion = {
+    message_id: string;
+    processing_run_id: string;
+    processing_status: 'completed' | 'failed' | 'cancelled';
+    result_message_id: (number) | null;
+    error?: (string) | null;
+};
+
+export type processing_status = 'completed' | 'failed' | 'cancelled';
 
 export type ChatSessionConfigRequest = {
     config_id: string;

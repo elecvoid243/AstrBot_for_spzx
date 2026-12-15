@@ -246,6 +246,10 @@ class SQLiteDatabase(BaseDatabase):
                 await conn.exec_driver_sql(
                     "ALTER TABLE chat_session_inbox ADD COLUMN result_message_id INTEGER"
                 )
+            if "completion_status" not in inbox_columns:
+                await conn.exec_driver_sql(
+                    "ALTER TABLE chat_session_inbox ADD COLUMN completion_status VARCHAR"
+                )
             board_columns = {
                 row[1]
                 for row in await conn.execute(

@@ -10817,6 +10817,41 @@
         },
         "additionalProperties": true
       },
+      "ChatSessionCompletion": {
+        "type": "object",
+        "description": "Outcome of the run that consumed the original message.",
+        "required": [
+          "message_id",
+          "processing_run_id",
+          "processing_status",
+          "result_message_id"
+        ],
+        "properties": {
+          "message_id": {
+            "type": "string"
+          },
+          "processing_run_id": {
+            "type": "string"
+          },
+          "processing_status": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "failed",
+              "cancelled"
+            ]
+          },
+          "result_message_id": {
+            "type": "integer",
+            "nullable": true
+          },
+          "error": {
+            "type": "string",
+            "maxLength": 256,
+            "nullable": true
+          }
+        }
+      },
       "ChatAgentMessageSource": {
         "type": "object",
         "description": "Server-owned Agent source, never accepted from message request bodies.",
@@ -10828,9 +10863,27 @@
         ],
         "properties": {
           "kind": {
-            "type": "string",
-            "const": "agent",
-            "default": "agent"
+            "default": "agent",
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "agent"
+              },
+              {
+                "type": "string",
+                "const": "completion"
+              }
+            ]
+          },
+          "completion": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatSessionCompletion"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "message_id": {
             "type": "string",

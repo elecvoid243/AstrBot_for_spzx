@@ -203,6 +203,69 @@ async def test_completion_opt_in_is_typed_and_part_of_the_request_identity(creat
 
 
 @pytest.mark.asyncio
+async def test_remote_history_accepts_only_well_formed_completion_sources(remote_tools):
+    """Read peer-supplied history through a real binding without trusting extra fields.
+
+    Args:
+        remote_tools: Two authorized dashboards with separate SQLite history.
+    """
+    (_, remote, _), context, bindings, _ = remote_tools
+    _, _, _, db, admin, _ = remote
+    target = await db.create_platform_session(creator=admin["resource_owner"])
+    outcome = {
+        "message_id": "request",
+        "processing_run_id": "worker-run",
+        "processing_status": "completed",
+        "result_message_id": 7,
+    }
+    source = {
+        "kind": "completion",
+        "message_id": "notification",
+        "account_id": admin["account_id"],
+        "login_name": "original-admin",
+        "session_id": "worker",
+        "display_name": "Worker",
+    }
+    read = ReadChatSessionTool()
+    for origin in (
+        {**source, "completion": outcome},
+        {**source, "kind": "agent", "completion": outcome},
+        {**source, "completion": {**outcome, "chain_id": "private"}},
+        {**source, "completion": {**outcome, "processing_status": "running"}},
+        {**source, "completion": {**outcome, "result_message_id": True}},
+        {**source, "completion": {**outcome, "result_message_id": 0}},
+        {**source, "completion": {**outcome, "processing_run_id": ""}},
+        {**source, "completion": {**outcome, "error": "x" * 257}},
+        source,
+    ):
+        await db.insert_platform_message_history(
+            "webchat",
+            target.session_id,
+            {
+                "type": "user",
+                "delivery_mode": "queue",
+                "agent_source": origin,
+                "message": [{"type": "text", "text": "Processing completed."}],
+            },
+        )
+        raw = await read.call(
+            context,
+            session_id=target.session_id,
+            connection_id=bindings[0]["connection_id"],
+            connection_revision=bindings[0]["revision"],
+            limit=1,
+        )
+        assert isinstance(raw, str)
+        if origin["kind"] == "agent":
+            projected = json.loads(raw)["messages"][0]["agent_source"]
+            assert projected["kind"] == "agent" and "completion" not in projected
+        elif origin.get("completion") == outcome:
+            assert json.loads(raw)["messages"][0]["agent_source"] == origin
+        else:
+            assert raw == "error: Invalid session completion"
+
+
+@pytest.mark.asyncio
 async def test_remote_completion_requires_support_before_sending(remote_tools):
     """No write can silently drop an unsupported completion request.
 

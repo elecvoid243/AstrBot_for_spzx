@@ -57,6 +57,9 @@ def _project_read_message(
 
     Returns:
         Public message identity, bounded display parts and omission indicators.
+
+    Raises:
+        ValueError: A claimed completion lacks valid server-owned provenance.
     """
     content = record.get("content")
     content = content if isinstance(content, dict) else {}
@@ -93,7 +96,35 @@ def _project_read_message(
         if source.get("remote") is True:
             result["agent_source"]["remote"] = True
         if source.get("kind") == "completion":
-            result["agent_source"]["completion"] = source["completion"]
+            from astrbot.dashboard.schemas import ChatAgentMessageSource
+
+            # Validate the entire envelope, including its nested ChatSessionCompletion.
+            try:
+                origin = ChatAgentMessageSource.model_validate(
+                    source, strict=True, extra="forbid"
+                )
+            except ValidationError:
+                raise ValueError("Invalid session completion") from None
+            outcome = origin.completion
+            if (
+                content.get("delivery_mode") != "queue"
+                or not origin.message_id
+                or not origin.session_id
+                or not origin.account_id
+                or outcome is None
+                or not outcome.message_id.strip()
+                or len(outcome.message_id) > 255
+                or not outcome.processing_run_id.strip()
+                or len(outcome.processing_run_id) > 255
+                or (
+                    outcome.result_message_id is not None
+                    and outcome.result_message_id < 1
+                )
+            ):
+                raise ValueError("Invalid session completion")
+            result["agent_source"]["completion"] = outcome.model_dump(
+                exclude_unset=True
+            )
         for key in ("login_name", "display_name"):
             label = result["agent_source"].get(key)
             if isinstance(label, str) and len(label) > 512:

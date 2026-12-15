@@ -7,6 +7,7 @@
 import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -202,11 +203,7 @@ class TestAccumulator:
 class TestConsumeRouting:
     @pytest.mark.asyncio
     async def test_subagent_event_published_and_persisted(self):
-        service = ChatService.__new__(ChatService)
-        service.chat_runs = {}
-        service.chat_runs_by_session = {}
-        service.running_convs = {}
-        service.pending_session_chains = {}
+        service = ChatService(Mock(), Mock())
         saved = []
 
         async def _save(

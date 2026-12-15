@@ -38,19 +38,19 @@ def _session(
     )
 
 
-def _make_chat_service() -> ChatService:
-    """Build a ChatService with a mocked db for archive tests."""
-    db = Mock()
+def _make_chat_service(temp_db: SQLiteDatabase | None = None) -> ChatService:
+    """Build a service with stubbed session lookups and updates.
+
+    Args:
+        temp_db: Isolated database for inbox transactions during archival.
+
+    Returns:
+        A service that records session updates for assertions.
+    """
+    db = Mock(wraps=temp_db)
     db.get_platform_session_by_id = AsyncMock(return_value=_session())
     db.update_platform_session = AsyncMock()
-    core_lifecycle = SimpleNamespace(
-        conversation_manager=Mock(),
-        platform_message_history_manager=Mock(),
-        umop_config_router=Mock(),
-    )
-    service = ChatService(Mock(), core_lifecycle)
-    service.db = db
-    return service
+    return ChatService(db, Mock())
 
 
 @pytest.mark.asyncio
@@ -179,8 +179,8 @@ async def test_get_archived_sessions_forwards_search_to_db():
 
 
 @pytest.mark.asyncio
-async def test_set_session_archived_updates_db():
-    service = _make_chat_service()
+async def test_set_session_archived_updates_db(temp_db):
+    service = _make_chat_service(temp_db)
 
     await service.set_session_archived("alice", SRC_SESSION_ID, True)
 
@@ -221,9 +221,9 @@ async def test_set_session_archived_rejects_missing_session():
 
 
 @pytest.mark.asyncio
-async def test_project_sessions_exclude_archived():
+async def test_project_sessions_exclude_archived(temp_db):
     """项目会话列表排除归档会话。"""
-    service = ChatUIProjectService(Mock())
+    service = ChatUIProjectService(Mock(wraps=temp_db))
     service.db.get_project_sessions = AsyncMock(return_value=[])
     service.db.get_branch_relations = AsyncMock(return_value={})
     service._get_owned_project = AsyncMock()
@@ -257,9 +257,9 @@ async def test_message_search_excludes_archived_sessions():
 
 
 @pytest.mark.asyncio
-async def test_batch_archive_sessions_archives_all():
+async def test_batch_archive_sessions_archives_all(temp_db):
     """批量归档：全部成功。"""
-    service = _make_chat_service()
+    service = _make_chat_service(temp_db)
     service.db.get_platform_session_by_id = AsyncMock(
         side_effect=lambda session_id: _session(session_id=session_id)
     )
@@ -275,9 +275,9 @@ async def test_batch_archive_sessions_archives_all():
 
 
 @pytest.mark.asyncio
-async def test_batch_archive_sessions_reports_failures():
+async def test_batch_archive_sessions_reports_failures(temp_db):
     """批量归档：缺失会话计入失败，不中断整批。"""
-    service = _make_chat_service()
+    service = _make_chat_service(temp_db)
     service.db.get_platform_session_by_id = AsyncMock(
         side_effect=[_session(session_id="ok"), None]
     )
@@ -342,7 +342,6 @@ async def test_get_session_exposes_archived_flag():
     service.db.get_webchat_threads_by_parent_session = AsyncMock(return_value=[])
     service.db.count_platform_message_history = AsyncMock(return_value=0)
     service.platform_history_mgr.get = AsyncMock(return_value=[])
-    service.get_active_chat_runs = AsyncMock(return_value=[])
 
     service.db.get_platform_session_by_id = AsyncMock(return_value=_session(archived=1))
     result = await service.get_session("alice", SRC_SESSION_ID)
@@ -381,13 +380,11 @@ def _session_ids(items: list[dict]) -> set[str]:
 
 
 @pytest.mark.asyncio
-async def test_db_paginated_search_filters_by_display_name(tmp_path):
+async def test_db_paginated_search_filters_by_display_name(temp_db: SQLiteDatabase):
     """DB 层按 display_name（大小写不敏感子串）过滤并统计总数。"""
-    db = SQLiteDatabase(str(tmp_path / "archive.db"))
-    await db.initialize()
-    await _seed_archived_sessions(db)
+    await _seed_archived_sessions(temp_db)
 
-    page1, total = await db.get_platform_sessions_by_creator_paginated(
+    page1, total = await temp_db.get_platform_sessions_by_creator_paginated(
         creator="alice",
         platform_id="webchat",
         page=1,
@@ -401,14 +398,12 @@ async def test_db_paginated_search_filters_by_display_name(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_db_paginated_search_pages_and_counts(tmp_path):
+async def test_db_paginated_search_pages_and_counts(temp_db: SQLiteDatabase):
     """DB 层同时应用搜索 + LIMIT/OFFSET 分页，total 反映过滤后的总数。"""
-    db = SQLiteDatabase(str(tmp_path / "archive.db"))
-    await db.initialize()
-    await _seed_archived_sessions(db)
+    await _seed_archived_sessions(temp_db)
 
     # search 匹配 s0/s2（大小写不敏感），每页 1 条，验证分页切分与总数。
-    page1, total = await db.get_platform_sessions_by_creator_paginated(
+    page1, total = await temp_db.get_platform_sessions_by_creator_paginated(
         creator="alice",
         platform_id="webchat",
         page=1,
@@ -416,7 +411,7 @@ async def test_db_paginated_search_pages_and_counts(tmp_path):
         archived=True,
         search="project",
     )
-    page2, _ = await db.get_platform_sessions_by_creator_paginated(
+    page2, _ = await temp_db.get_platform_sessions_by_creator_paginated(
         creator="alice",
         platform_id="webchat",
         page=2,
@@ -433,13 +428,11 @@ async def test_db_paginated_search_pages_and_counts(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_db_paginated_search_case_insensitive(tmp_path):
+async def test_db_paginated_search_case_insensitive(temp_db: SQLiteDatabase):
     """DB 层搜索大小写不敏感（ASCII）。"""
-    db = SQLiteDatabase(str(tmp_path / "archive.db"))
-    await db.initialize()
-    await _seed_archived_sessions(db)
+    await _seed_archived_sessions(temp_db)
 
-    _, total_lower = await db.get_platform_sessions_by_creator_paginated(
+    _, total_lower = await temp_db.get_platform_sessions_by_creator_paginated(
         creator="alice",
         platform_id="webchat",
         page=1,
@@ -447,7 +440,7 @@ async def test_db_paginated_search_case_insensitive(tmp_path):
         archived=True,
         search="draft",
     )
-    _, total_upper = await db.get_platform_sessions_by_creator_paginated(
+    _, total_upper = await temp_db.get_platform_sessions_by_creator_paginated(
         creator="alice",
         platform_id="webchat",
         page=1,

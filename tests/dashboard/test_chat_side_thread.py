@@ -14,6 +14,7 @@ import pytest
 from astrbot.core import sp
 from astrbot.core.astr_main_agent import _get_session_conv
 from astrbot.core.conversation_mgr import ConversationManager
+from astrbot.core.db.po import WebChatThread
 from astrbot.core.platform_message_history_mgr import PlatformMessageHistoryManager
 from astrbot.core.tools.fs_access import (
     FileAccessMode,
@@ -34,8 +35,7 @@ from astrbot.dashboard.services.chat_service import (
 
 
 def make_service(session_creator: str = "alice") -> ChatService:
-    service = object.__new__(ChatService)
-    service.db = MagicMock()
+    service = ChatService(MagicMock(), MagicMock())
     service.db.get_platform_session_by_id = AsyncMock(
         return_value=SimpleNamespace(creator=session_creator)
     )
@@ -49,16 +49,11 @@ def make_service(session_creator: str = "alice") -> ChatService:
         updated_at=datetime(2026, 10, 22, tzinfo=timezone.utc),
     )
     service.db.create_webchat_thread = AsyncMock(return_value=thread)
-    service.conv_mgr = MagicMock()
     service.conv_mgr.new_conversation = AsyncMock(return_value="conv-1")
-    service.core_lifecycle = SimpleNamespace(
-        umop_config_router=SimpleNamespace(
-            get_conf_id_for_umop=MagicMock(return_value=None),
-            update_route=AsyncMock(),
-            delete_route=AsyncMock(),
-        ),
-        astrbot_config_mgr=SimpleNamespace(get_conf=MagicMock(return_value={})),
-    )
+    service.umop_config_router.get_conf_id_for_umop = MagicMock(return_value=None)
+    service.umop_config_router.update_route = AsyncMock()
+    service.umop_config_router.delete_route = AsyncMock()
+    service.core_lifecycle.astrbot_config_mgr.get_conf = MagicMock(return_value={})
     return service
 
 
@@ -168,20 +163,26 @@ async def test_side_chat_menu_includes_quoted_and_empty_threads(temp_db) -> None
     service.platform_history_mgr = SimpleNamespace(get=AsyncMock(return_value=[]))
     parent = await temp_db.create_platform_session(creator="alice")
     own_threads = []
-    for creator, message_id, selected_text in (
-        ("alice", 0, ""),
-        ("alice", 7, "Quoted answer"),
-        ("bob", 8, "Foreign quote"),
-    ):
-        thread = await temp_db.create_webchat_thread(
-            creator=creator,
-            parent_session_id=parent.session_id,
-            parent_message_id=message_id,
-            base_checkpoint_id="",
-            selected_text=selected_text,
-        )
-        if creator == "alice":
-            own_threads.append(thread.thread_id)
+    # Back-to-back inserts can share a timestamp on Windows.
+    async with temp_db.get_db() as connection, connection.begin():
+        for day, creator, message_id, selected_text in (
+            (1, "alice", 0, ""),
+            (2, "alice", 7, "Quoted answer"),
+            (3, "bob", 8, "Foreign quote"),
+        ):
+            timestamp = datetime(2026, 10, day, tzinfo=timezone.utc)
+            thread = WebChatThread(
+                creator=creator,
+                parent_session_id=parent.session_id,
+                parent_message_id=message_id,
+                base_checkpoint_id="",
+                selected_text=selected_text,
+                created_at=timestamp,
+                updated_at=timestamp,
+            )
+            connection.add(thread)
+            if creator == "alice":
+                own_threads.append(thread.thread_id)
 
     result = await service.list_side_threads("alice", parent.session_id)
 
@@ -213,13 +214,6 @@ async def test_owned_thread_agent_reuses_and_cleans_up_conversation(
     service.db = temp_db
     service.conv_mgr = ConversationManager(temp_db)
     service.platform_history_mgr = PlatformMessageHistoryManager(temp_db)
-    service.chat_runs = {}
-    service.chat_runs_by_session = {}
-    service.session_message_stop_revisions = {}
-    service.session_message_chains = set()
-    service.pending_session_chains = {}
-    service.running_convs = {}
-    service.umop_config_router = service.core_lifecycle.umop_config_router
     service.core_lifecycle.astrbot_config_mgr.confs = {"default": {}}
     parent = await temp_db.create_platform_session(creator="alice")
     await service.conv_mgr.new_conversation(

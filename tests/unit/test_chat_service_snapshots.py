@@ -16,6 +16,7 @@ import inspect
 import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -193,11 +194,9 @@ def _snapshot_event(items: list[dict]) -> dict:
 
 async def _drive(payloads: list[dict]) -> tuple[ChatService, ChatRunState]:
     """Run one turn through the consumer and return service and run state."""
-    service = ChatService.__new__(ChatService)
-    service.platform_history_mgr = _FakeHistoryManager()
-    service.running_convs = {}
-    service.chat_runs = {}
-    service.chat_runs_by_session = {}
+    service = ChatService(
+        Mock(), Mock(platform_message_history_manager=_FakeHistoryManager())
+    )
     run = _run()
     for payload in payloads:
         await run.back_queue.put(payload)

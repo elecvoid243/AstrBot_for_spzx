@@ -5,6 +5,7 @@
 
 import asyncio
 import json
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -19,20 +20,13 @@ from astrbot.dashboard.services.chat_service import ChatService
 
 
 def _make_service(owner="tester") -> ChatService:
-    service = ChatService.__new__(ChatService)
-    service.db = MagicMock()
+    service = ChatService(MagicMock(), MagicMock())
     service.db.get_platform_session_by_id = AsyncMock(
         return_value=SimpleNamespace(creator=owner, platform_id="webchat")
     )
-    service.core_lifecycle = MagicMock()
-    service.conv_mgr = MagicMock()
-    service.platform_history_mgr = MagicMock()
-    service.umop_config_router = MagicMock()
-    service.running_convs = {}
-    service.chat_runs = {}
-    service.chat_runs_by_session = {}
-    service._branch_relations = None
-    service.save_bot_message = AsyncMock()
+    service.save_bot_message = AsyncMock(
+        return_value=SimpleNamespace(id=1, created_at=datetime.now(timezone.utc))
+    )
     return service
 
 
@@ -805,10 +799,12 @@ class TestRunStreamOwnershipFallback:
             session_id, "own-run-1", "Alice", "cp-own"
         )
         run = service.chat_runs["own-run-1"]
+        # The unified stream already subscribes when the run is registered.
+        initial_subscribers = run.subscribers.copy()
         try:
             with pytest.raises(ChatServiceError, match="Permission denied"):
                 await service.build_chat_run_stream("alice", "own-run-1")
-            assert not run.subscribers
+            assert run.subscribers == initial_subscribers
         finally:
             run.back_queue.put_nowait({"type": "end"})
             await asyncio.wait_for(run.task, 2)

@@ -19,7 +19,9 @@ from astrbot.builtin_stars.session_messages.tools import (
 )
 from astrbot.core import astr_main_agent as ama
 from astrbot.core import sp
-from astrbot.core.agent.tool import FunctionTool
+from astrbot.core.agent.run_context import ContextWrapper
+from astrbot.core.agent.tool import FunctionTool, current_tool_invocation
+from astrbot.core.astr_agent_context import AstrAgentContext
 from astrbot.core.pipeline.context import PipelineContext
 from astrbot.core.pipeline.process_stage.method.agent_sub_stages.internal import (
     InternalAgentSubStage,
@@ -616,6 +618,7 @@ async def test_concurrent_worker_reports_to_waiting_commander(
         "queue_error",
         "overlapping_failure",
         "cancelled_history",
+        "history_error",
         "boundary_queue_full",
     ],
 )
@@ -790,6 +793,8 @@ async def test_failed_delivery_does_not_claim_a_running_recipient(
                 row = await original_insert(**kwargs)
                 if kwargs["content"].get("agent_source"):
                     inserted.set()
+                    if failure_mode == "history_error":
+                        raise RuntimeError("injected history failure")
                     await finish_insert.wait()
                 return row
 
@@ -800,11 +805,16 @@ async def test_failed_delivery_does_not_claim_a_running_recipient(
                 )
                 try:
                     await asyncio.wait_for(inserted.wait(), 5)
-                    pending.cancel()
+                    if failure_mode == "cancelled_history":
+                        pending.cancel()
                 finally:
                     finish_insert.set()
-                with pytest.raises(asyncio.CancelledError):
-                    await pending
+                if failure_mode == "history_error":
+                    with pytest.raises(RuntimeError, match="injected history failure"):
+                        await pending
+                else:
+                    with pytest.raises(asyncio.CancelledError):
+                        await pending
         failed_chain = contexts[0].context.event.get_extra("_session_message_chain")
         assert failed_chain.count == 0
         assert b not in failed_chain.sessions
@@ -890,11 +900,11 @@ async def test_failed_delivery_does_not_claim_a_running_recipient(
 
 @pytest.mark.asyncio
 async def test_cancelled_idle_history_write_is_reclaimed(messaging, monkeypatch):
-    """Recover an idle writer's committed row when cancellation hides its result.
+    """A provisional input must stay invisible through cancellation and retry.
 
     Args:
         messaging: Real SQLite, input admission and main Agent execution fixture.
-        monkeypatch: Pauses the history writer after its actual database commit.
+        monkeypatch: Pauses admission after the database assigns the history ID.
     """
     m = messaging
     a, b = m.ids
@@ -927,30 +937,28 @@ async def test_cancelled_idle_history_write_is_reclaimed(messaging, monkeypatch)
     assert "idle output saved" in json.dumps(previous)
     previous_ids = {row["id"] for row in previous}
     assert len(m.events) == 1
-    committed = asyncio.Event()
+    staged = asyncio.Event()
     release = asyncio.Event()
     inserted_ids = []
     original_insert = m.service.platform_history_mgr.insert
 
-    async def pause_after_commit(**kwargs):
+    async def pause_after_insert(**kwargs):
         row = await original_insert(**kwargs)
         if kwargs["content"].get("agent_source"):
             inserted_ids.append(row.id)
-            committed.set()
+            staged.set()
             await release.wait()
         return row
 
     with monkeypatch.context() as scoped:
-        scoped.setattr(m.service.platform_history_mgr, "insert", pause_after_commit)
+        scoped.setattr(m.service.platform_history_mgr, "insert", pause_after_insert)
         sender = asyncio.create_task(
             m.service.send_session_message(source, b, "cancelled idle input")
         )
         try:
-            await asyncio.wait_for(committed.wait(), 5)
-            assert (
-                await m.db.get_platform_message_history_by_id(inserted_ids[0])
-                is not None
-            )
+            await asyncio.wait_for(staged.wait(), 5)
+            detail = await m.client.get(f"/api/v1/chat/sessions/{b}", headers=m.headers)
+            assert detail.json()["data"]["history"] == previous
             sender.cancel()
         finally:
             release.set()
@@ -1797,6 +1805,94 @@ async def test_real_waiting_choice_rejects_agent_and_preserves_human_answer(mess
     )
     response = await asyncio.wait_for(request, 5)
     assert "human answer received" in response.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["idle", "follow_up", "mixed"])
+async def test_delivery_links_only_to_the_model_input_that_consumes_it(messaging, mode):
+    """A delivery retry observes consumption by the actual main execution.
+
+    Args:
+        messaging: Production ChatUI tools, SQLite history and controlled model.
+        mode: Start a run, append Agent inputs, or interleave a human correction.
+    """
+    m = messaging
+    a, b = m.ids
+    follow_up = mode != "idle"
+    ready = asyncio.Event()
+    release = asyncio.Event()
+
+    async def respond(kwargs):
+        if "ordered input" not in json.dumps(kwargs["contexts"]):
+            ready.set()
+            await asyncio.wait_for(release.wait(), 10)
+            return tool_call("list_chat_sessions", {})
+        return LLMResponse(role="assistant", completion_text="received")
+
+    provider = ControlledProvider("gpt-mini", respond)
+    m.providers["gpt-mini"] = provider
+    m.core.provider_manager.inst_map.update(m.providers)
+    account = DashboardPrincipal(
+        m.user["account_id"], m.user["resource_owner"], "user", m.user["username"]
+    )
+    source = m.adapter.create_event(
+        await m.adapter.convert_message(
+            (
+                account.resource_owner,
+                a,
+                {
+                    "message": [{"type": "plain", "text": "source"}],
+                    "message_id": "source",
+                    "_dashboard_account": account,
+                },
+            )
+        )
+    )
+    context = ContextWrapper(context=AstrAgentContext(context=m.context, event=source))
+    run_id = None
+    if follow_up:
+        run_id = await start_chat(m, b, "human starts B")
+        await asyncio.wait_for(ready.wait(), 10)
+    receipts = []
+    for index in range(2 if follow_up else 1):
+        if index == 1 and mode == "mixed":
+            await start_chat(m, b, "human correction")
+        token = current_tool_invocation.set(f"dispatch-{index}")
+        try:
+            result = await SendChatMessageTool().call(
+                context, session_id=b, text=f"ordered input {index}"
+            )
+            assert isinstance(result, str)
+            receipts.append(json.loads(result))
+        finally:
+            current_tool_invocation.reset(token)
+    if follow_up:
+        assert all(item["inbox_status"] == "claimed" for item in receipts)
+        assert all(item["processing_run_id"] is None for item in receipts)
+    release.set()
+    await wait_until(lambda: not m.service.chat_runs_by_session)
+    contexts = json.dumps(provider.calls[-1]["contexts"])
+    positions = []
+    for index, item in enumerate(receipts):
+        token = current_tool_invocation.set(f"dispatch-{index}")
+        try:
+            result = await SendChatMessageTool().call(
+                context, session_id=b, text=f"ordered input {index}"
+            )
+            assert isinstance(result, str)
+            replay = json.loads(result)
+        finally:
+            current_tool_invocation.reset(token)
+        assert replay["inbox_status"] == "consumed"
+        assert replay["processing_run_id"] == (run_id or item["run_id"])
+        assert replay["run_id"] == item["run_id"]
+        assert replay["sequence"] == index + 1
+        assert contexts.count(f"ordered input {index}") == 1
+        positions.append(contexts.index(item["message_id"]))
+    assert positions == sorted(positions)
+    if mode == "mixed":
+        assert positions[0] < contexts.index("human correction") < positions[1]
+    assert len(provider.calls) == (2 if follow_up else 1)
 
 
 @pytest.mark.asyncio

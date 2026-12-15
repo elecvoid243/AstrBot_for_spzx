@@ -210,6 +210,7 @@ async def open_agent_channel(
     service.agent_channels[channel_id] = {
         "account_id": account.account_id,
         "key_digest": digest,
+        "credential_id": credential.credential_id,
         "chain": chain,
         "control": control,
         "source": {
@@ -320,7 +321,10 @@ async def send_remote_agent_message(
     await service.require_session(account, payload.session_id)
     service.chat.require_session_message_limit()
     identity = (account.account_id, payload.session_id, str(payload.request_id))
-    digest = hashlib.sha256((channel_id + payload.text).encode()).hexdigest()
+    request_id = f"remote:{channel['credential_id']}:{payload.request_id}"
+    digest = hashlib.sha256(
+        json.dumps([channel_id, payload.session_id, payload.text]).encode()
+    ).hexdigest()
     receipt = service.receipts.get(identity)
     if receipt is not None and receipt["digest"] != digest:
         raise ApiError("Request identity already used", status_code=409)
@@ -364,6 +368,21 @@ async def send_remote_agent_message(
                 webchat_account_role.set(account.role),
             )
             try:
+                existing = await service.chat.find_session_delivery(
+                    account.account_id,
+                    channel["source"]["session_id"],
+                    request_id,
+                    digest,
+                )
+                if existing is not None:
+                    await check_admission()
+                    receipt.update(
+                        status="accepted",
+                        run_id=existing.message_id,
+                        message_id=existing.message_id,
+                        input_message_id=existing.input_message_id,
+                    )
+                    return
                 stream = await service.chat.build_chat_stream(
                     account.resource_owner,
                     {"session_id": payload.session_id, "message": payload.text},
@@ -376,6 +395,8 @@ async def send_remote_agent_message(
                         channel["chain"],
                         target_stop_revision=stop_revision,
                         remote_source=channel["source"],
+                        request_id=request_id,
+                        payload_digest=digest,
                     ),
                 )
                 run = service.chat.chat_runs.get(receipt["run_id"])

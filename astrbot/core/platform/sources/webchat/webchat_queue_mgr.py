@@ -256,6 +256,17 @@ class WebChatQueueMgr:
                 if self._listener_callback is None:
                     continue
                 try:
+                    # A reserved queue slot cannot deliver uncommitted inbox data.
+                    if (
+                        isinstance(data, tuple)
+                        and len(data) == 3
+                        and isinstance(data[2], dict)
+                    ):
+                        admission = data[2].pop("_agent_input_admission", None)
+                        if admission is not None and not await asyncio.shield(
+                            admission
+                        ):
+                            continue
                     await self._listener_callback(data)
                 except Exception as e:
                     logger.error(

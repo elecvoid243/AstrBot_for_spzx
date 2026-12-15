@@ -820,6 +820,56 @@ class PlatformMessageHistory(TimestampMixin, SQLModel, table=True):
     )
 
 
+class ChatSessionInboxMessage(TimestampMixin, SQLModel, table=True):
+    """One trusted Agent delivery. Its body lives only in platform history."""
+
+    __tablename__ = "chat_session_inbox"  # type: ignore
+
+    message_id: str = Field(primary_key=True)
+    account_id: str
+    source_id: str
+    source: dict = Field(sa_type=JSON)
+    session_id: str
+    request_id: str
+    payload_digest: str
+    input_message_id: int
+    sequence: int
+    chain_id: str = Field(index=True)
+    chain_count: int
+    chain_limit: int
+    reply_to_message_id: str | None = None
+    delivery_mode: str = "auto"
+    notify_on_completion: bool = False
+    creation: dict | None = Field(default=None, sa_type=JSON)
+    follow_up: bool
+    status: str = "claimed"
+    processing_run_id: str | None = Field(default=None, index=True)
+
+    __table_args__ = (
+        UniqueConstraint("account_id", "source_id", "request_id"),
+        UniqueConstraint("account_id", "session_id", "sequence"),
+        Index("ix_session_inbox_status", "account_id", "session_id", "status"),
+    )
+
+    def receipt(self) -> dict:
+        """Return the public delivery identity and last confirmed processing state.
+
+        Returns:
+            Compatible send receipt without private request or budget metadata.
+        """
+        return {
+            "status": "accepted_follow_up" if self.follow_up else "accepted",
+            "session_id": self.session_id,
+            "message_id": self.message_id,
+            "run_id": self.message_id,
+            "input_message_id": self.input_message_id,
+            "detail_path": f"/#/chat/{self.session_id}",
+            "sequence": self.sequence,
+            "inbox_status": self.status,
+            "processing_run_id": self.processing_run_id,
+        }
+
+
 class WebChatSubagentRun(SQLModel, table=True):
     """Durable progress of one WebChat subagent invocation."""
 

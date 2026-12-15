@@ -1,3 +1,5 @@
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from astrbot.core.db import BaseDatabase
 from astrbot.core.db.po import PlatformMessageHistory
 from astrbot.core.message.components import ComponentType
@@ -17,8 +19,40 @@ class PlatformMessageHistoryManager:
         sender_name: str | None = None,
         llm_checkpoint_id: str | None = None,
         max_messages: int | None = None,
+        transaction: AsyncSession | None = None,
     ) -> PlatformMessageHistory:
-        """Insert a new platform message history record."""
+        """Append history, optionally sharing a ChatUI inbox transaction.
+
+        Args:
+            platform_id: Platform instance ID.
+            user_id: Session ID.
+            content: Serialized message.
+            sender_id: Stable sender identifier.
+            sender_name: Visible sender name.
+            llm_checkpoint_id: Associated conversation checkpoint.
+            max_messages: Optional retention bound for standalone inserts.
+            transaction: Caller-owned session for atomic inbox admission.
+
+        Returns:
+            History entry with an assigned ID.
+
+        Raises:
+            ValueError: Retention was requested inside an inbox transaction.
+        """
+        if transaction is not None:
+            if max_messages is not None:
+                raise ValueError("Inbox admission does not prune history")
+            row = PlatformMessageHistory(
+                platform_id=platform_id,
+                user_id=user_id,
+                content=content,
+                sender_id=sender_id,
+                sender_name=sender_name,
+                llm_checkpoint_id=llm_checkpoint_id,
+            )
+            transaction.add(row)
+            await transaction.flush()
+            return row
         return await self.db.insert_platform_message_history(
             platform_id=platform_id,
             user_id=user_id,

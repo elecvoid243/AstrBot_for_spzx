@@ -2588,6 +2588,15 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 )
                 self._snapshot_invocation_id = invocation_id
                 self._snapshot_stream_chunks = 0
+                agent: T.Any = self.run_context.context
+                if (getattr(agent, "extra", None) or {}).get(
+                    "main_agent_runner"
+                ) is self:
+                    event = agent.event
+                    if event.get_extra("_pending_session_inputs"):
+                        await agent.context.session_message_service.confirm_session_inputs(
+                            event, contexts
+                        )
                 if not use_stream:
                     with (
                         self._snapshot_scope(invocation_id),

@@ -251,6 +251,10 @@ class AgentMessageSource:
     # Reject a user stop that occurs while the recipient input is being prepared.
     target_stop_revision: int = 0
     remote_source: dict | None = None
+    request_id: str = field(default_factory=lambda: str(uuid4()))
+    payload_digest: str = ""
+    reply_to_message_id: str | None = None
+    creation: dict | None = None
 
     def public_data(self, message_id: str | None = None) -> dict:
         """Return credential-free provenance for history and model input.
@@ -751,6 +755,9 @@ class SendChatMessageTool(FunctionTool[AstrAgentContext]):
                 "input_message_id": {"type": ["integer", "null"], "minimum": 1},
                 "message_id": {"type": "string"},
                 "run_id": {"type": "string"},
+                "sequence": {"type": "integer", "minimum": 1},
+                "inbox_status": {"type": "string"},
+                "processing_run_id": {"type": ["string", "null"]},
                 "detail_path": {"type": "string"},
                 "connection_id": {"type": "string"},
                 "connection_revision": {"type": "string"},
@@ -771,7 +778,9 @@ class SendChatMessageTool(FunctionTool[AstrAgentContext]):
         "To reply or forward, copy reply_to_message_id from an incoming Agent source's "
         "message_id in this execution. Required when the source is ambiguous. "
         "The receipt's input_message_id is the saved history ID of the delivered text; "
-        "compare it with read_chat_session's last_message_id to detect new saved output."
+        "compare it with read_chat_session's last_message_id to detect new saved output. "
+        "Local sequence orders deliveries. Only a consumed inbox_status identifies "
+        "the actual processing_run_id; run_id tracks the input collector."
     )
     parameters: dict = field(
         default_factory=lambda: {
@@ -1130,13 +1139,17 @@ class CreateChatSessionTool(FunctionTool[AstrAgentContext]):
                 or event.get_extra("thinking_effort")
                 or "auto",
             }
-            pending[invocation] = asyncio.create_task(
-                service.create_session_from_agent(event, kwargs, effective)
+            pending[invocation] = (
+                kwargs,
+                asyncio.create_task(
+                    service.create_session_from_agent(event, kwargs, effective)
+                ),
             )
+        original, task = pending[invocation]
+        if original != kwargs:
+            return "error: Request identity already used with different arguments"
         try:
             # A tool timeout must not abandon a partly configured conversation.
-            return json.dumps(
-                await asyncio.shield(pending[invocation]), ensure_ascii=False
-            )
+            return json.dumps(await asyncio.shield(task), ensure_ascii=False)
         except (ChatServiceError, ValueError) as exc:
             return f"error: {exc}"

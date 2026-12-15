@@ -265,6 +265,9 @@ def try_capture_follow_up(event: AstrMessageEvent) -> FollowUpCapture | None:
             if source is not None:
                 sources[message_id] = source
                 runner_event.set_extra("_session_message_sources", sources)
+                pending = runner_event.get_extra("_pending_session_inputs", {})
+                pending[message_id] = ticket.text
+                runner_event.set_extra("_pending_session_inputs", pending)
             elif human:
                 # Keep prior IDs available for explicit replies at their original limit.
                 runner_event.set_extra("_session_message_human_boundary", len(sources))

@@ -884,6 +884,12 @@ class ConfigProfileService:
         save_config(
             config, self.acm.confs[config_id], is_core=True, runtime=self.runtime
         )
+        if config_id == "default":
+            from astrbot.dashboard.services.chat_service import (
+                notify_session_wait_policy,
+            )
+
+            notify_session_wait_policy(self.core_lifecycle)
         await _invalidate_stale_local_shell_sessions(config)
         await _invalidate_local_execution_for_default_mode_change(
             {"provider_settings": {"file_access_default_mode": old_default_mode.value}},

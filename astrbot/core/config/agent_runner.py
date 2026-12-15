@@ -131,6 +131,7 @@ AGENT_RUNNER_CONFIG_DEFAULTS: dict[str, dict[str, Any]] = {
                 "orchestrate_tasks",
                 "ask_user_choice",
                 "wait_for_chat_message",
+                "wait_for_chat_sessions",
             ],
             "repeated_tool_call_notice": {
                 "enable": True,

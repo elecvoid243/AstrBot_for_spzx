@@ -232,6 +232,7 @@ def try_capture_follow_up(event: AstrMessageEvent) -> FollowUpCapture | None:
             ):
                 runner._uncaptured_user_input = True
                 runner._follow_up_event.set()
+                runner.interrupt_session_waits()
             return None
         if isinstance(component, File):
             path = component.file
@@ -242,6 +243,7 @@ def try_capture_follow_up(event: AstrMessageEvent) -> FollowUpCapture | None:
                 ):
                     runner._uncaptured_user_input = True
                     runner._follow_up_event.set()
+                    runner.interrupt_session_waits()
                 return None
             attachments.append(
                 f"[File Attachment: name {component.name or Path(path).name}, path {path}]"

@@ -478,6 +478,23 @@ read_chat_session(session_id="<session_id>", include_tool_results=True,
 
 输出有上限，不保证包含完整内容。正文、可见选择题的问题/选项及附件类型/文件名摘要会保留，不会打开文件或返回二进制数据。默认省略工具调用详情；`include_tool_results=True` 可返回已保存的名称、参数和结果文本，不返回内部思考、系统提示、请求参数或检查点。每条记录的全部消息段和工具字段共享一份文字预算：`max_chars_per_message` 默认 2,000，接受 1–8,000；消息段和选项也有固定数量上限。`truncated`、`omitted` 标明截断或省略，过长的显示名称截为 512 字符并标记 `metadata_truncated`，稳定 ID 保持不变。整份响应最多 40,000 字符；总预算使当前页提前结束时，`response_budget_limited` 为真，返回的旧页游标仍可读到未返回的记录。执行中的会话只返回当前已保存部分，可能尚不完整；`is_running` 不代表回复已完成。
 
+### 等待本地会话的委派结果
+
+Agent 可调用 `wait_for_chat_sessions` 观察 1 至 8 个不同的本地会话。从会话列表复制每个目标的稳定 `target_id`，再从发送回执复制 `message_id`。只指定会话时，`scope` 为 `session`，`idle` 仅表示会话空闲。带上投递编号后，即使目标已经换轮，仍可定位原来的处理执行。旧回执可用 `run_id` 替代 `message_id`。
+
+```python
+wait_for_chat_sessions(
+    targets=[
+        {"target_id": "local:<session_b>", "message_id": "<delivery_b>"},
+        {"target_id": "local:<session_c>", "message_id": "<delivery_c>"},
+    ],
+    wait_mode="any",
+    timeout_seconds=60,
+)
+```
+
+默认的 `any` 在任一目标有新结果时返回。改用 `all` 可等齐所有结果，失败和取消也算结束。续等时把每项返回的 `cursor` 填到该目标的 `after_cursor`，同一结果不会反复唤醒。真人待答、目标不可访问或结果待核实时会提前返回 `attention`，可以逐项核对状态和历史位置。真人输入和停止请求都能打断等待。默认等待 30 秒，最长 3600 秒，设为 0 可直接查看快照。超时会返回当前状态，目标会继续执行。
+
 ### 让 Agent 创建普通会话
 
 在 A 中要求“另开一个标题为资料整理的会话”，Agent 可调用 `create_chat_session(title)` 创建独立空会话 B。省略项目时继承 A 当前项目；传入本人已有的 `project_name` 或 `project_id` 可选择其他项目，传入 `project_id: null` 明确不放入项目。省略模型与思考参数时，继承 A 执行当时有效的模型和思考设置（包括临时单轮选择），并继承来源配置档，不改写 A 的持久偏好。也可指定可用的 `selected_provider`、该提供商允许的 `selected_model` 和 `thinking_effort`。

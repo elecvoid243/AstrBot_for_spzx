@@ -519,6 +519,23 @@ For a specific assignment, pass the `message_id` from the send receipt or the `s
 
 Output is bounded, not a guarantee of complete content. Text, visible choice questions/options and attachment type/filename summaries are included; files are never opened or returned as binary data. Tool-call details are omitted by default. `include_tool_results=True` includes saved names, arguments and results as display strings, without internal thinking, system prompts, request parameters or checkpoints. Each record shares one text budget across all parts and tool fields: `max_chars_per_message` defaults to 2,000 and accepts 1–8,000. Parts and options also have fixed count limits. `truncated` and `omitted` identify shortened or excluded content; oversized display names are shortened to 512 characters with `metadata_truncated`, while stable IDs remain intact. The entire response stays within 40,000 characters. If that budget stops a page early, `response_budget_limited` is true and its older cursor still reaches unreturned records. A running conversation returns only what has been saved so far, which may be partial; `is_running` does not mean the response is complete.
 
+### Wait for local assignments
+
+An Agent can call `wait_for_chat_sessions` for one to eight distinct local conversations. Copy each stable `target_id` from discovery and its `message_id` from the send receipt. With only a target, `scope` is `session` and `idle` means the conversation is free. A delivery reference tracks its processing run even after other turns start. An older receipt's `run_id` can replace `message_id`.
+
+```python
+wait_for_chat_sessions(
+    targets=[
+        {"target_id": "local:<session_b>", "message_id": "<delivery_b>"},
+        {"target_id": "local:<session_c>", "message_id": "<delivery_c>"},
+    ],
+    wait_mode="any",
+    timeout_seconds=60,
+)
+```
+
+The default `any` returns on the first new outcome. Use `all` for all outcomes, including failures and cancellations. Copy each result's `cursor` into that target's `after_cursor` to continue without repeating an outcome. A human choice, lost access or an uncertain result returns `attention`. Check the status and saved history position for each target. Human input and stop requests interrupt the wait. The default timeout is 30 seconds, with a maximum of 3,600. Zero returns a snapshot. A timeout returns current statuses and leaves the recipients running.
+
 ### Ask the Agent to create a conversation
 
 Ask A to open a conversation titled “Research notes”. The Agent can call `create_chat_session(title)` to create an independent, empty ordinary conversation B. Omit the project to inherit A's current project, pass an existing owned `project_name` or `project_id` to select another project, or pass `project_id: null` for no project. Omitted model and thinking settings inherit the values effective in A's execution, including one-turn overrides. The source profile is inherited without changing A's saved preferences. Optional `selected_provider`, an allowed `selected_model`, and `thinking_effort` choose available settings explicitly.

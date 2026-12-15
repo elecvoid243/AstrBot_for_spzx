@@ -202,6 +202,18 @@ class UpdateSourcesRequest(OpenModel):
     dashboard_registry_url_template: str | None = None
 
 
+class ChatWorktreeManagement(BaseModel):
+    umo: str
+    action: Literal["add", "lock", "unlock", "remove"]
+    path: str | None = None
+    branch: str | None = None
+    existing: bool = False
+    detach: bool = False
+    base: str = "HEAD"
+    force: bool = False
+    reason: str | None = None
+
+
 class ChatWorktreeActivation(BaseModel):
     umo: str
     path: str | None = Field(

@@ -14,6 +14,7 @@ from astrbot.dashboard.schemas import (
     ChatProjectRequest,
     ChatWorkspaceChange,
     ChatWorktreeActivation,
+    ChatWorktreeManagement,
 )
 from astrbot.dashboard.services.chatui_project_service import (
     ChatUIProjectService,
@@ -158,6 +159,20 @@ async def list_chat_worktrees(
 async def activate_chat_worktree(
     request: Request,
     payload: ChatWorktreeActivation,
+    username: str = Depends(require_dashboard_user),
+    service: ChatUIProjectService = Depends(get_service),
+):
+    if request.state.dashboard_account.role != "admin":
+        raise HTTPException(403, "Administrator access required")
+    return await _run(
+        lambda: service.chat_worktrees(username, payload.umo, change=payload)
+    )
+
+
+@router.post("/chat/worktrees/manage")
+async def manage_chat_worktree(
+    request: Request,
+    payload: ChatWorktreeManagement,
     username: str = Depends(require_dashboard_user),
     service: ChatUIProjectService = Depends(get_service),
 ):

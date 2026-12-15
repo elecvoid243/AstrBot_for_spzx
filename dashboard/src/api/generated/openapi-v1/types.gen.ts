@@ -4541,6 +4541,27 @@ export type ActivateChatWorktreeResponse = (SuccessEnvelope);
 
 export type ActivateChatWorktreeError = unknown;
 
+export type ManageChatWorktreeData = {
+    body: {
+        umo: string;
+        action: 'add' | 'lock' | 'unlock' | 'remove';
+        /**
+         * Existing worktree or absolute destination. Omit on add to use the suggested sibling directory.
+         */
+        path?: (string) | null;
+        branch?: (string) | null;
+        existing?: boolean;
+        detach?: boolean;
+        base?: string;
+        force?: boolean;
+        reason?: (string) | null;
+    };
+};
+
+export type ManageChatWorktreeResponse = (SuccessEnvelope);
+
+export type ManageChatWorktreeError = unknown;
+
 export type ListChatProjectsResponse = (SuccessEnvelope);
 
 export type ListChatProjectsError = unknown;

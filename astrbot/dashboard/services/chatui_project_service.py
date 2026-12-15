@@ -27,7 +27,11 @@ from astrbot.core.workspace import (
     resolve_run_workspace,
     workspace_path_to_root,
 )
-from astrbot.dashboard.schemas import ChatWorkspaceChange, ChatWorktreeActivation
+from astrbot.dashboard.schemas import (
+    ChatWorkspaceChange,
+    ChatWorktreeActivation,
+    ChatWorktreeManagement,
+)
 
 _WORKSPACE_FILE_MAX_BYTES = 512 * 1024
 
@@ -202,14 +206,18 @@ class ChatUIProjectService:
         }
 
     async def chat_worktrees(
-        self, username: str, umo: str, *, change: ChatWorktreeActivation | None = None
+        self,
+        username: str,
+        umo: str,
+        *,
+        change: ChatWorktreeActivation | ChatWorktreeManagement | None = None,
     ) -> dict:
-        """List or select checkouts for the project of one owned main session.
+        """List, manage or select checkouts for the project of one owned main session.
 
         Args:
             username: Authenticated Dashboard administrator's resource owner.
             umo: Exact main session origin.
-            change: Optional activation or explicit return to the project.
+            change: Optional management operation or activation change.
 
         Returns:
             Git checkout list for reads or confirmed workspace for changes.
@@ -227,12 +235,61 @@ class ChatUIProjectService:
             or resolve_project_workspace_root(project, fallback_umo=umo) != root
         ):
             raise ChatUIProjectServiceError("No project loaded")
-        if change is not None and change.path is None:
+        if isinstance(change, ChatWorktreeActivation) and change.path is None:
             await self.db.remove_preference("chat_workspace", sid, ACTIVE_WORKTREE_KEY)
             return await self.chat_workspace(username, umo)
         try:
             repo = await asyncio.to_thread(GitWorkspace.inspect, root)
-            if change is None:
+            if isinstance(change, ChatWorktreeManagement):
+                try:
+                    if change.action == "add":
+                        selected = await resolve_run_workspace(umo, self.db)
+                        source = await asyncio.to_thread(
+                            GitWorkspace.inspect, selected.cwd
+                        )
+                        if (
+                            source.common_dir != repo.common_dir
+                            or selected.project_id != project.project_id
+                        ):
+                            raise ChatUIProjectServiceError("worktree_invalid")
+                        await asyncio.to_thread(
+                            source.add_worktree,
+                            change.branch,
+                            Path(change.path) if change.path is not None else None,
+                            existing=change.existing,
+                            detach=change.detach,
+                            base=change.base,
+                        )
+                    else:
+                        target = Path(change.path or "")
+                        if change.action == "remove":
+                            from astrbot.core.utils.active_event_registry import (
+                                active_event_registry,
+                            )
+
+                            if active_event_registry.uses_worktree(target):
+                                raise ChatUIProjectServiceError("worktree_in_use")
+                            for pref in await self.db.get_preferences(
+                                scope="chat_workspace", key=ACTIVE_WORKTREE_KEY
+                            ):
+                                if (
+                                    Path(pref.value.get("path", "")) == target
+                                    and await self.db.get_platform_session_by_id(
+                                        pref.scope_id
+                                    )
+                                ):
+                                    raise ChatUIProjectServiceError("worktree_in_use")
+                        await asyncio.to_thread(
+                            repo.manage_worktree,
+                            change.action,
+                            target,
+                            reason=change.reason,
+                            force=change.force,
+                        )
+                except ValueError as exc:
+                    raise ChatUIProjectServiceError(str(exc)) from exc
+                repo = await asyncio.to_thread(GitWorkspace.inspect, root)
+            if not isinstance(change, ChatWorktreeActivation):
                 active = await self.db.get_preference(
                     "chat_workspace", sid, ACTIVE_WORKTREE_KEY
                 )

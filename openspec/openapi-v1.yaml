@@ -4431,6 +4431,37 @@ paths:
         "200":
           $ref: "#/components/responses/Ok"
 
+  /api/v1/chat/worktrees/manage:
+    post:
+      tags: [Chat]
+      summary: Manage Git worktrees for an administrator's project session
+      operationId: manageChatWorktree
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [umo, action]
+              properties:
+                umo: {type: string}
+                action: {type: string, enum: [add, lock, unlock, remove]}
+                path:
+                  type: string
+                  nullable: true
+                  description: Existing worktree or absolute destination. Omit on add to use the suggested sibling directory.
+                branch: {type: string, nullable: true}
+                existing: {type: boolean, default: false}
+                detach: {type: boolean, default: false}
+                base: {type: string, default: HEAD}
+                force: {type: boolean, default: false}
+                reason: {type: string, nullable: true}
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
   /api/v1/chat/projects:
     get:
       tags: [Chat]

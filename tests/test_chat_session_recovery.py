@@ -506,3 +506,74 @@ async def test_source_stop_excludes_claimed_input_before_next_model_call(messagi
     processed = await delivery(m, c, b, message_id=valid["message_id"])
     assert processed["inbox_status"] == "consumed"
     assert processed["processing_run_id"] == run_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["resume", "stop", "timeout"])
+async def test_full_queue_when_resuming_releases_collector(
+    messaging, monkeypatch, outcome
+):
+    """Keep a deferred delivery pending until a queue slot can be secured.
+
+    Args:
+        messaging: Ordinary accounts and an isolated WebChat pipeline.
+        monkeypatch: Simulate adapter saturation while releasing a human choice.
+        outcome: Reopen the queue, stop the source or time out.
+    """
+    from astrbot.core.tools.interactive_choice_registry import registry
+    from astrbot.dashboard.services.chat_service import build_webchat_unified_msg_origin
+
+    m = messaging
+    a, b = m.ids
+    umo = build_webchat_unified_msg_origin(await m.db.get_platform_session_by_id(b))
+    choice = asyncio.get_running_loop().create_future()
+    registry.add("deferred-full", umo, choice, {"prompt": "Choose"}, 0, 99999999999)
+    attempted = asyncio.Event()
+    release = asyncio.Event()
+
+    async def respond(kwargs):
+        return LLMResponse(role="assistant", completion_text="received")
+
+    provider = ControlledProvider("gpt-mini", respond)
+    m.providers["gpt-mini"] = provider
+    m.core.provider_manager.inst_map.update(m.providers)
+    queue = webchat_queue_mgr.get_or_create_queue(b)
+    enqueue = queue.put_nowait
+
+    def full(item):
+        attempted.set()
+        raise asyncio.QueueFull
+
+    async def wait_for_space(item):
+        attempted.set()
+        await release.wait()
+        if outcome == "timeout":
+            raise asyncio.TimeoutError
+        enqueue(item)
+
+    try:
+        receipt = await delivery(m, a, b)
+        assert receipt["inbox_status"] == "pending"
+        monkeypatch.setattr(queue, "put_nowait", full)
+        monkeypatch.setattr(queue, "put", wait_for_space)
+        registry.resolve("deferred-full", {"choice_id": "yes"})
+        await asyncio.wait_for(attempted.wait(), 10)
+        pending = await delivery(m, a, b, message_id=receipt["message_id"])
+        assert pending["inbox_status"] == "pending"
+        if outcome == "stop":
+            response = await m.client.post(
+                f"/api/v1/chat/sessions/{a}/stop", headers=m.headers
+            )
+            assert response.status_code == 200
+        release.set()
+        await wait_until(lambda: not m.service.chat_runs_by_session)
+        observed = await delivery(m, a, b, message_id=receipt["message_id"])
+        expected = {"resume": "completed", "stop": "cancelled", "timeout": "failed"}
+        assert observed["processing_status"] == expected[outcome]
+        assert len(provider.calls) == (1 if outcome == "resume" else 0)
+        assert [row["id"] for row in await incoming_messages(m, b)] == [
+            receipt["input_message_id"]
+        ]
+    finally:
+        release.set()
+        registry.remove("deferred-full")

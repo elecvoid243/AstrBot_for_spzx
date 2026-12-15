@@ -12,6 +12,7 @@ from astrbot.core import file_token_service, sp
 from astrbot.core.db.po import (
     Attachment,
     ChatSessionCreation,
+    ChatSessionInboxMessage,
     ChatSessionRemoteReservation,
     ChatUIProject,
     ConversationV2,
@@ -326,6 +327,8 @@ async def delete_account_data(app, account: DashboardAccount) -> None:
     for run in list(chat.chat_runs.values()):
         if run.username == owner:
             ids.add(run.session_id)
+            chat.pending_session_chains.pop(run.run_id, None)
+            chat._pending_grant_checks.pop(run.run_id, None)
             if run.task and not run.task.done():
                 run.task.cancel()
                 tasks.add(run.task)
@@ -551,6 +554,10 @@ async def delete_account_data(app, account: DashboardAccount) -> None:
             (ProjectTodo, col(ProjectTodo.project_id).in_(project_ids)),
             (ChatUIProject, ChatUIProject.creator == owner),
             (ChatSessionCreation, ChatSessionCreation.owner == owner),
+            (
+                ChatSessionInboxMessage,
+                ChatSessionInboxMessage.account_id == account.account_id,
+            ),
             (
                 ChatSessionRemoteReservation,
                 ChatSessionRemoteReservation.account_id == account.account_id,

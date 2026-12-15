@@ -273,7 +273,12 @@ class WebChatQueueMgr:
                     logger.error(
                         f"Error processing message from conversation {conversation_id}: {e}"
                     )
-                    if admission is not None:
+                    if admission is not None or (
+                        isinstance(data, tuple)
+                        and len(data) == 3
+                        and isinstance(data[2], dict)
+                        and data[2].get("_agent_message_source")
+                    ):
                         request_id = data[2]["message_id"]
                         await self.put_back_queue(
                             request_id,

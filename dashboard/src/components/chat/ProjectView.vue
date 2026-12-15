@@ -155,10 +155,7 @@ const confirmDialog = useConfirmDialog();
 const workspaceSummary = computed(() => {
   const project = props.project;
   if (!project) return "";
-  const workspaceType = project.workspace_type || "session";
-  if (workspaceType === "session") {
-    return tm("project.workspace.session");
-  }
+  const workspaceType = project.workspace_type || "project";
   const path = project.resolved_workspace_path || project.workspace_path || "";
   if (workspaceType === "project") {
     return path

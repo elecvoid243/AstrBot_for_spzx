@@ -6,7 +6,7 @@ import {
 import { chatApi } from "@/api/v1";
 import type { Project } from "@/components/chat/ProjectList.vue";
 
-type WorkspaceType = "session" | "project" | "custom";
+type WorkspaceType = "project" | "custom";
 
 function projectErrorMessage(error: unknown, fallback: string) {
   const responseMessage = (error as any)?.response?.data?.message;

@@ -567,7 +567,7 @@ export interface Project {
   title: string;
   emoji?: string;
   description?: string;
-  workspace_type?: "session" | "project" | "custom";
+  workspace_type?: "project" | "custom";
   workspace_path?: string | null;
   resolved_workspace_path?: string | null;
   /** Legacy silent-load switch; always on since 2026-09-09 (not read). */

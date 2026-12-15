@@ -114,6 +114,20 @@ async function fillAndSave(
 }
 
 describe("ProjectDialog workspace path", () => {
+  it("offers only shared modes and clears custom paths for managed projects", async () => {
+    const wrapper = await mountDialog();
+    expect(wrapper.findAll("option").map(option => option.attributes("value"))).toEqual(["project", "custom"]);
+    await wrapper.get('[data-testid="项目名称"]').setValue("demo");
+    await wrapper.get('[data-testid="工作区路径"]').setValue("C:/unused");
+    await wrapper.get("select").setValue("project");
+    expect(wrapper.find('[data-testid="工作区路径"]').exists()).toBe(false);
+    await wrapper.findAll("button").find(button => button.text().trim() === "保存")!.trigger("click");
+    expect(wrapper.emitted("save")![0][0]).toMatchObject({
+      workspace_type: "project",
+      workspace_path: "",
+    });
+  });
+
   it("submits only the workspace fields (no legacy load-step flags)", async () => {
     const wrapper = await mountDialog();
 

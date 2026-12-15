@@ -61,6 +61,7 @@ function isAllowedDocFile(name: string): boolean {
 const props = defineProps<{
   currentDir: string;
   rootPath: string | null;
+  worktree?: string | null;
   isDark: boolean;
   selectedFile: string | null;
 }>();
@@ -89,6 +90,9 @@ const fileBrowser = useSpcodeFileBrowser(
     if (!dir || isProjectRootDocs(dir)) return root;
     return `${root.replace(/[\\/]+$/, "")}/${dir.replace(/^[\\/]+/, "")}`;
   }),
+  false,
+  0,
+  computed(() => props.worktree ?? null),
 );
 
 const newName = ref("");
@@ -215,6 +219,7 @@ function onSubmitNew() {
       :state="fileBrowser.state.value"
       :selected-path="selectedAbsolutePath"
       :root-path="rootPath"
+      :worktree="worktree"
       :preview-path="null"
       :is-dark="isDark"
       :allowed-extensions="ALLOWED_DOC_EXTENSIONS"

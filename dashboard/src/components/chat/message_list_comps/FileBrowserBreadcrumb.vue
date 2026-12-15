@@ -10,6 +10,7 @@ import { buildBreadcrumbs } from "@/composables/useDirectoryBrowser";
 const props = defineProps<{
   currentPath: string;
   hostBrowsing?: boolean;
+  worktree?: string | null;
   /** Root path; null when project not loaded. */
   rootPath: string | null;
   /**
@@ -360,7 +361,13 @@ async function commitEdit(): Promise<void> {
   try {
     const resp = await pluginExtensionApi.get<SpcodeFileBrowserRawResponse>(
       "spcode/file-browser",
-      { params: { path: resolved }, signal: resolveAbort.signal },
+      {
+        params: {
+          path: resolved,
+          ...(props.worktree && !props.hostBrowsing ? { worktree: props.worktree } : {}),
+        },
+        signal: resolveAbort.signal,
+      },
     );
     const data = resp.data?.data;
     if (data?.type === "file") {

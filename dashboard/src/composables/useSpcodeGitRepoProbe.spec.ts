@@ -115,14 +115,14 @@ describe("useSpcodeGitRepoProbe", () => {
     unmount();
   });
 
-  it("refresh() sends path param (not umo) to git-repo-check", async () => {
+  it("refresh() sends session and path to git-repo-check", async () => {
     getMock.mockResolvedValueOnce(okEnvelope(GIT_REPO_CHECK_OK));
     const { result, unmount } = withSetup(() => useSpcodeGitRepoProbe());
     await result.refresh();
     expect(getMock).toHaveBeenCalledWith(
       "spcode/git-repo-check",
       expect.objectContaining({
-        params: { path: "D:/tmp" },
+        params: { path: "D:/tmp", umo: "session:test" },
       }),
     );
     unmount();
@@ -161,12 +161,12 @@ describe("useSpcodeGitRepoProbe", () => {
   it("gitInit({ force: true }) forwards force in the request body (v2.17.1)", async () => {
     postMock.mockResolvedValueOnce(okEnvelope(GIT_INIT_OK));
     getMock.mockResolvedValueOnce(okEnvelope(GIT_REPO_CHECK_OK));
-    const { result, unmount } = withSetup(() => useSpcodeGitRepoProbe());
-    await result.gitInit({ path: "D:/tmp", force: true });
+    const { result, unmount } = withSetup(() => useSpcodeGitRepoProbe("D:/repo", "D:/repo/app"));
+    await result.gitInit({ path: "D:/repo/app", force: true });
     expect(postMock).toHaveBeenCalledWith(
       "spcode/git-init",
-      expect.objectContaining({ force: true }),
-      expect.any(Object),
+      expect.objectContaining({ path: "D:/repo/app", force: true }),
+      expect.objectContaining({ params: { umo: "session:test", worktree: "D:/repo" } }),
     );
     unmount();
   });

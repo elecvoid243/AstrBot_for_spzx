@@ -785,3 +785,41 @@ describe("host citation retry", () => {
     },
   );
 });
+
+it.each(["C:/repo", "D:/review"])("browses only the corresponding project module in %s", async (root) => {
+  const status = useSpcodeProjectStatus().status;
+  status.value = { ...status.value, directory: "C:/repo/ui", activeWorktree: "D:/review", cwd: "D:/review/ui" };
+  localStorage.setItem(VIEW_MODE_STORAGE_KEY, "files");
+  const selectionKey="astrbot.spcode.gitDiffSidebar.selectedWorktree";
+  localStorage.setItem(selectionKey, root === "C:/repo" ? "null" : root);
+  const getDefault = getMock.getMockImplementation()!;
+  getMock.mockImplementation(async (route: string, config?: { params?: { path?: string } }) => {
+    if (route === "chat/worktrees") return okEnvelope({
+      loaded:true, umo: "session:test", directory: "C:/repo/ui", active_worktree:"D:/review",
+      worktrees:[
+        { path: "C:/repo", branch:"main", is_main:true },
+        { path: "D:/review", branch:"review", is_main:false },
+      ],
+    });
+    if (route === "spcode/file-browser") return okEnvelope({type:"directory",path:config?.params?.path,entries:[]});
+    return getDefault(route,config);
+  });
+  const wrapper = mount(GitDiffSidebar, {
+    props: { modelValue: true },
+    global: { stubs: { ...STUBS, FileBrowserView: false } },
+  });
+  try {
+    await flushPromises();
+    expect(wrapper.get(".git-diff-sidebar-path-text").text()).toBe(root+"/ui");
+    expect(getMock).toHaveBeenCalledWith("spcode/file-browser",expect.objectContaining({
+      params: expect.objectContaining({path:root+"/ui",worktree:root}),
+    }));
+    expect(getMock).toHaveBeenCalledWith("spcode/git-repo-check",expect.objectContaining({
+      params: expect.objectContaining({path:root+"/ui",worktree:root,umo:"session:test"}),
+    }));
+  } finally {
+    wrapper.unmount();
+    localStorage.removeItem(selectionKey);
+    localStorage.removeItem(VIEW_MODE_STORAGE_KEY);
+  }
+});

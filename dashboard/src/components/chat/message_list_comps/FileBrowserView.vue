@@ -131,6 +131,7 @@ const dirComposable = useSpcodeFileBrowser(
   ),
   computed(() => !!props.hostReference),
   computed(() => props.hostReference?.requestId ?? 0),
+  computed(() => props.worktree ?? null),
 );
 const directoryState = computed(() =>
   props.hostReference && props.hostState?.kind === "directory"
@@ -139,6 +140,9 @@ const directoryState = computed(() =>
 );
 const previewComposable = useSpcodeFileBrowser(
   computed(() => (props.hostReference ? "" : props.previewPath ?? "")),
+  false,
+  0,
+  computed(() => props.worktree ?? null),
 );
 const previewState = computed(() =>
   props.hostReference ? props.hostState! : previewComposable.state.value,
@@ -424,10 +428,10 @@ watch(
 // `useSpcodeGitFile` instances don't share state, but git-show is
 // global anyway, and the document manager's cache lives across
 // file selections in a way we don't need here.)
-const gitFile = useSpcodeGitFile(computed(() => props.rootPath));
+const gitFile = useSpcodeGitFile(computed(() => props.worktree ?? null));
 
 // 2026-10-06 range-compare:任意两版本比较(git-file-diff 数据层)
-const gitFileDiff = useSpcodeGitFileDiff(computed(() => props.rootPath));
+const gitFileDiff = useSpcodeGitFileDiff(computed(() => props.worktree ?? null));
 /** 基准 SHA(第一次点选);第二次点选 = to。不做时间序纠正 */
 const rangeBase = ref<string | null>(null);
 const compareRange = ref<{ from: string; to: string } | null>(null);
@@ -1183,7 +1187,7 @@ onBeforeUnmount(() => {
             :range-active="!!compareRange"
             :range-pending="rangePending"
             :file-relative-path="gitLogPath"
-            :worktree="props.rootPath"
+            :worktree="props.worktree ?? null"
             @navigate-target="onPreviewTargetNavigate"
             @retry="
               hostReference ? emit('retry-host') : previewComposable.refresh()

@@ -98,6 +98,7 @@ const RETRYABLE_REASONS: readonly string[] = [
 
 export function useSpcodeGitBranches(
   enabled: MaybeRef<boolean> = true,
+  worktreeRef: MaybeRef<string | null> = null,
 ): UseSpcodeGitBranches {
   const state = ref<BranchesFetchState>({ kind: "idle" });
   const session = useSpcodeSession({ requireScoped: true });
@@ -116,7 +117,7 @@ export function useSpcodeGitBranches(
     umo: string | null;
     directory: string | null;
   }): string {
-    return `branches|${d.umo ?? "null"}|${d.directory ?? "null"}`;
+    return `branches|${d.umo ?? "null"}|${d.directory ?? "null"}|${toValue(worktreeRef) ?? ""}`;
   }
 
   function clearRetry(): void {
@@ -175,7 +176,8 @@ export function useSpcodeGitBranches(
       return;
     }
     abortController?.abort();
-    abortController = new AbortController();
+    const request = new AbortController();
+    abortController = request;
     const isFirst = state.value.kind !== "ok";
     if (isFirst) state.value = { kind: "loading" };
     const etag = etagMap.get(key);
@@ -183,13 +185,13 @@ export function useSpcodeGitBranches(
       const resp = await pluginExtensionApi.get<unknown>(
         "spcode/git-branches",
         {
-          params: { umo },
+          params: { umo, worktree: toValue(worktreeRef) ?? undefined },
           headers: etag ? { "If-None-Match": etag } : {},
           validateStatus: (s) => (s >= 200 && s < 300) || s === 304,
-          signal: abortController.signal,
+          signal: request.signal,
         },
       );
-      if (!isMounted) return;
+      if (!isMounted || request.signal.aborted) return;
       if (resp.status === 304) {
         const cached = prevSnapshotMap.get(key);
         if (cached) {
@@ -242,6 +244,12 @@ export function useSpcodeGitBranches(
       state.value = { kind: "error", reason, previousSnapshot: prev };
     }
   }
+
+  watch(() => toValue(worktreeRef), () => {
+    abortController?.abort();
+    mutationAbort?.abort();
+    if (isMounted && toValue(enabled)) void refresh();
+  });
 
   watch(
     () => session.umo.value,
@@ -327,7 +335,7 @@ export function useSpcodeGitBranches(
       const resp = await pluginExtensionApi.post<unknown>(
         endpoint,
         body,
-        { signal: ctrl.signal, params: { umo } },
+        { signal: ctrl.signal, params: { umo, worktree: toValue(worktreeRef) ?? undefined } },
       );
       if (!isMounted || ctrl.signal.aborted) {
         return { ok: false, reason: "aborted" };

@@ -6,14 +6,7 @@
 // and the rest are owned by other composables. This one only knows about
 // `ok` / `not_a_git_repo` / `error`.
 //
-// v2.18.0: switched from `GET /spcode/git-branches` (umo-dependent) to
-// `GET /spcode/git-repo-check` (path-dependent). The new endpoint is a
-// pure function of `path` - no umo, no project-load state, no ETag. This
-// eliminates the timing gap where `setLoaded()` flips `loaded=true` but
-// `umo` is still null (the backend's `git-branches` preflight required
-// umo, so the probe short-circuited and `isGitRepo` stayed false).
-
-import { ref, watch, type Ref } from "vue";
+import { ref, watch, toValue, type MaybeRef, type Ref } from "vue";
 import { pluginExtensionApi } from "@/api/v1";
 import { useSpcodeSession } from "@/composables/useSpcodeSession";
 import { parseSpcodeGitRepoProbe, type GitRepoProbeParseResult } from "./parseSpcodeGitRepoProbe";
@@ -51,7 +44,10 @@ export interface UseSpcodeGitRepoProbe {
 }
 
 /** Composable for the "is this a Git repo?" probe + init mutation. */
-export function useSpcodeGitRepoProbe(): UseSpcodeGitRepoProbe {
+export function useSpcodeGitRepoProbe(
+  worktreeRef: MaybeRef<string | null> = null,
+  root?: MaybeRef<string | null>,
+): UseSpcodeGitRepoProbe {
   const state = ref<GitRepoProbeState>({ kind: "idle" });
   const session = useSpcodeSession();
   let abortController: AbortController | null = null;
@@ -60,29 +56,32 @@ export function useSpcodeGitRepoProbe(): UseSpcodeGitRepoProbe {
 
   async function refresh(): Promise<void> {
     if (!isMounted) return;
-    const directory = session.directory.value;
-    if (!directory) {
+    const directory = toValue(root) ?? session.directory.value;
+    const umo = session.umo.value;
+    const worktree = toValue(worktreeRef);
+    if (!directory || !umo) {
       state.value = { kind: "idle" };
       return;
     }
 
     abortController?.abort();
-    abortController = new AbortController();
+    const request = new AbortController();
+    abortController = request;
     state.value = { kind: "loading" };
     try {
       const resp = await pluginExtensionApi.get<unknown>(
         "spcode/git-repo-check",
         {
-          params: { path: directory },
-          signal: abortController.signal,
+          params: { path: directory, umo, ...(worktree ? { worktree } : {}) },
+          signal: request.signal,
         },
       );
-      if (!isMounted) return;
+      if (!isMounted || request.signal.aborted) return;
       const inner = (resp as { data?: { data?: unknown } }).data?.data;
       const parsed: GitRepoProbeParseResult = parseSpcodeGitRepoProbe(inner);
       applyParsed(parsed);
     } catch (err) {
-      if (!isMounted) return;
+      if (!isMounted || request.signal.aborted) return;
       if ((err as { name?: string })?.name === "CanceledError") return;
       state.value = {
         kind: "error",
@@ -121,7 +120,7 @@ export function useSpcodeGitRepoProbe(): UseSpcodeGitRepoProbe {
           bare: false,
           force: params.force ?? false,
         },
-        { signal: myAbort.signal },
+        { signal: myAbort.signal, params: { umo: session.umo.value, worktree: toValue(worktreeRef) ?? undefined } },
       );
       if (!isMounted || myAbort.signal.aborted) {
         return { ok: false, reason: "aborted" };
@@ -161,16 +160,10 @@ export function useSpcodeGitRepoProbe(): UseSpcodeGitRepoProbe {
     initAbort = null;
   }
 
-  // Re-probe when the loaded directory changes. The new endpoint is a
-  // pure function of `path`, so we only need to watch `directory` (not
-  // `umo`). This covers both initial project load and project switches.
   watch(
-    () => session.directory.value,
-    (newDir, oldDir) => {
-      if (!isMounted) return;
-      if (newDir && newDir !== oldDir) {
-        void refresh();
-      }
+    [session.umo, () => toValue(root) ?? session.directory.value, () => toValue(worktreeRef)],
+    ([umo, directory]) => {
+      if (isMounted && umo && directory) void refresh();
     },
   );
 

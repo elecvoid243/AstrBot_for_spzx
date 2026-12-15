@@ -4411,109 +4411,150 @@ class ChatService:
                 chain = self.pending_session_chains.get(message_id)
                 if chain is None:
                     continue
-                async with self.db.get_db() as connection:
-                    owner = await connection.get(DashboardAccount, entry.account_id)
-                if (
-                    not owner
-                    or owner.resource_owner != target.creator
-                    or not owner.enabled
-                ):
-                    await self.cancel_session_inbox(session_id)
-                    return
-                account = DashboardPrincipal(
-                    owner.account_id, owner.resource_owner, owner.role, owner.username
-                )
-                if (
-                    event is not None
-                    and event.get_extra("_dashboard_account") != account
-                ):
-                    return
                 status = "claimed"
-                selection = {}
+                admission = None
+                payload = {}
                 try:
-                    self.require_session_message_limit()
-                    if entry.source.get("remote"):
-                        check = self._pending_grant_checks.get(message_id)
-                        if check is None:
-                            raise ChatServiceError("Remote grant unavailable")
-                        await check()
-                    else:
-                        sender = await self.require_owned_chat_session(
-                            target.creator, entry.source_id
-                        )
-                        if (
-                            not isinstance(sender, PlatformSession)
-                            or sender.archived
-                            or sender.is_group
-                        ):
-                            raise ChatServiceError("Source session is unavailable")
-                except Exception:
-                    status = "cancelled"
-                if runner is None and status == "claimed":
+                    if runner is None:
+                        # Reserve a slot before claiming, without a SQLite write
+                        # lock. The listener waits for authorization and commit.
+                        admission = asyncio.get_running_loop().create_future()
+                        payload["_agent_input_admission"] = admission
+                        queue = webchat_queue_mgr.get_or_create_queue(session_id)
+                        item = (target.creator, session_id, payload)
+                        try:
+                            queue.put_nowait(item)
+                        except asyncio.QueueFull:
+                            try:
+                                await asyncio.wait_for(queue.put(item), timeout=30)
+                            except (asyncio.TimeoutError, asyncio.QueueFull):
+                                status = "failed"
+                            else:
+                                live = await self.db.get_platform_session_by_id(
+                                    session_id
+                                )
+                                if (
+                                    not live
+                                    or live.creator != target.creator
+                                    or live.archived
+                                    or live.is_group
+                                    or live.platform_id != "webchat"
+                                ):
+                                    await self.cancel_session_inbox(session_id)
+                                    return
+                                if registry.find_pending_by_umo(umo):
+                                    # Re-enter after releasing this slot and lock
+                                    # to subscribe to the new human choice.
+                                    asyncio.create_task(
+                                        self.resume_session_inbox(session_id)
+                                    )
+                                    return
+                                if umo in _ACTIVE_AGENT_RUNNERS:
+                                    return
+                    async with self.db.get_db() as connection:
+                        owner = await connection.get(DashboardAccount, entry.account_id)
+                    if (
+                        not owner
+                        or owner.resource_owner != target.creator
+                        or not owner.enabled
+                    ):
+                        await self.cancel_session_inbox(session_id)
+                        return
+                    account = DashboardPrincipal(
+                        owner.account_id,
+                        owner.resource_owner,
+                        owner.role,
+                        owner.username,
+                    )
+                    if (
+                        event is not None
+                        and event.get_extra("_dashboard_account") != account
+                    ):
+                        return
+                    selection = {}
                     try:
-                        selection = await self.validate_chat_selection(
-                            target.creator, session_id, {}
-                        )
-                    except ChatServiceError:
-                        status = "failed"
-                if chain.is_stopped_for(session_id) or (
-                    event and event.get_extra("agent_stop_requested")
-                ):
-                    status = "cancelled"
-                source = AgentMessageSource(
-                    account,
-                    entry.source_id,
-                    entry.source["display_name"],
-                    chain,
-                    remote_source=entry.source if entry.source.get("remote") else None,
-                )
-                async with self.db.get_db() as connection, connection.begin():
-                    result: Any = await connection.execute(
-                        update(ChatSessionInboxMessage)
-                        .where(
-                            col(ChatSessionInboxMessage.message_id) == message_id,
-                            col(ChatSessionInboxMessage.status) == "pending",
-                        )
-                        .values(status=status)
+                        self.require_session_message_limit()
+                        if entry.source.get("remote"):
+                            check = self._pending_grant_checks.get(message_id)
+                            if check is None:
+                                raise ChatServiceError("Remote grant unavailable")
+                            await check()
+                        else:
+                            sender = await self.require_owned_chat_session(
+                                target.creator, entry.source_id
+                            )
+                            if (
+                                not isinstance(sender, PlatformSession)
+                                or sender.archived
+                                or sender.is_group
+                            ):
+                                raise ChatServiceError("Source session is unavailable")
+                    except Exception:
+                        status = "cancelled"
+                    if runner is None and status == "claimed":
+                        try:
+                            selection = await self.validate_chat_selection(
+                                target.creator, session_id, {}
+                            )
+                        except ChatServiceError:
+                            status = "failed"
+                    if chain.is_stopped_for(session_id) or (
+                        event and event.get_extra("agent_stop_requested")
+                    ):
+                        status = "cancelled"
+                    source = AgentMessageSource(
+                        account,
+                        entry.source_id,
+                        entry.source["display_name"],
+                        chain,
+                        remote_source=entry.source
+                        if entry.source.get("remote")
+                        else None,
                     )
-                if not result.rowcount:
-                    continue
-                self.pending_session_chains.pop(message_id, None)
-                self._pending_grant_checks.pop(message_id, None)
-                if status != "claimed" or chain.is_stopped_for(session_id):
-                    await webchat_queue_mgr.put_back_queue(
-                        message_id, {"type": "end", "message_id": message_id}
-                    )
-                    continue
-                if runner is None:
-                    # Start only the oldest auto input. Its first provider boundary
-                    # takes the remainder into this same main execution.
-                    checkpoint = history.llm_checkpoint_id or str(uuid.uuid4())
-                    if message_id not in self.chat_runs:
-                        run = ChatRunState(
-                            run_id=message_id,
-                            username=target.creator,
-                            session_id=session_id,
-                            llm_checkpoint_id=checkpoint,
-                            platform_history_id="webchat",
-                            back_queue=webchat_queue_mgr.get_or_create_back_queue(
-                                message_id, session_id
-                            ),
-                            input_message=serialize_history_entry(history),
-                            unified_input_message=serialize_history_entry(history),
-                            user_message_id=history.id,
+                    async with self.db.get_db() as connection, connection.begin():
+                        result: Any = await connection.execute(
+                            update(ChatSessionInboxMessage)
+                            .where(
+                                col(ChatSessionInboxMessage.message_id) == message_id,
+                                col(ChatSessionInboxMessage.status) == "pending",
+                            )
+                            .values(status=status)
                         )
-                        self.chat_runs[message_id] = run
-                        self.chat_runs_by_session.setdefault(session_id, set()).add(
-                            message_id
+                    if not result.rowcount:
+                        continue
+                    self.pending_session_chains.pop(message_id, None)
+                    self._pending_grant_checks.pop(message_id, None)
+                    if status != "claimed" or chain.is_stopped_for(session_id):
+                        await webchat_queue_mgr.put_back_queue(
+                            message_id, {"type": "end", "message_id": message_id}
                         )
-                        run.task = asyncio.create_task(self._consume_chat_run(run))
-                        self._start_unified_run_forwarder(run)
-                        self._publish_unified_run_started(run)
-                    webchat_queue_mgr.get_or_create_queue(session_id).put_nowait(
-                        (
-                            target.creator,
-                            session_id,
+                        continue
+                    if runner is None:
+                        # Start only the oldest auto input. Its first provider boundary
+                        # takes the remainder into this same main execution.
+                        checkpoint = history.llm_checkpoint_id or str(uuid.uuid4())
+                        if message_id not in self.chat_runs:
+                            run = ChatRunState(
+                                run_id=message_id,
+                                username=target.creator,
+                                session_id=session_id,
+                                llm_checkpoint_id=checkpoint,
+                                platform_history_id="webchat",
+                                back_queue=webchat_queue_mgr.get_or_create_back_queue(
+                                    message_id, session_id
+                                ),
+                                input_message=serialize_history_entry(history),
+                                unified_input_message=serialize_history_entry(history),
+                                user_message_id=history.id,
+                            )
+                            self.chat_runs[message_id] = run
+                            self.chat_runs_by_session.setdefault(session_id, set()).add(
+                                message_id
+                            )
+                            run.task = asyncio.create_task(self._consume_chat_run(run))
+                            self._start_unified_run_forwarder(run)
+                            self._publish_unified_run_started(run)
+                        payload.update(
                             {
                                 "message": history.content["message"],
                                 "message_id": message_id,
@@ -4528,10 +4569,14 @@ class ChatService:
                                 "_api_key_allow_admin_role": False
                                 if owner.role == "user"
                                 else None,
-                            },
+                            }
                         )
-                    )
-                    return
+                        assert admission is not None
+                        admission.set_result(True)
+                        return
+                finally:
+                    if admission is not None and not admission.done():
+                        admission.set_result(False)
                 assert event is not None
                 body = source.input_prefix(message_id) + "".join(
                     part["text"]

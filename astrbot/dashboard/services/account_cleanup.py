@@ -13,6 +13,7 @@ from astrbot.core.db.po import (
     Attachment,
     ChatSessionCreation,
     ChatSessionInboxMessage,
+    ChatSessionRemoteReservation,
     ChatUIProject,
     ConversationV2,
     CronJob,
@@ -556,6 +557,10 @@ async def delete_account_data(app, account: DashboardAccount) -> None:
             (
                 ChatSessionInboxMessage,
                 ChatSessionInboxMessage.account_id == account.account_id,
+            ),
+            (
+                ChatSessionRemoteReservation,
+                ChatSessionRemoteReservation.account_id == account.account_id,
             ),
             (
                 PlatformSession,

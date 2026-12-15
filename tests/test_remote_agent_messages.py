@@ -11,6 +11,8 @@ import pytest
 import pytest_asyncio
 
 from astrbot.builtin_stars.session_messages.tools import (
+    ListChatSessionsTool,
+    ReadChatSessionTool,
     SendChatMessageTool,
 )
 from astrbot.core.agent.tool import current_tool_invocation
@@ -117,7 +119,7 @@ async def test_local_and_bound_remote_inputs_share_a_running_recipient(
     m.providers["gpt-mini"] = ControlledProvider("gpt-mini", respond)
     m.core.provider_manager.inst_map.update(m.providers)
     try:
-        await start_chat(m, a, "MIXED_RECEIVER")
+        main_run = await start_chat(m, a, "MIXED_RECEIVER")
         await asyncio.wait_for(started.wait(), 10)
         await start_chat(m, b, "SEND_LOCAL")
         await asyncio.wait_for(local_sent.wait(), 10)
@@ -147,6 +149,30 @@ async def test_local_and_bound_remote_inputs_share_a_running_recipient(
         assert statuses[0]["matches"] == [
             {"message_id": local_receipts[0]["message_id"], "target_id": "local:" + b}
         ]
+        assert receipt["processing_run_id"] is None
+        assert receipt["processing_status"] == "queued"
+        query = {
+            "connection_id": bindings[0]["connection_id"],
+            "connection_revision": bindings[0]["revision"],
+            "session_id": a,
+            "message_id": receipt["message_id"],
+        }
+        history = await ReadChatSessionTool().call(context, **query)
+        assert isinstance(history, str) and credential["key"] not in history
+        tracked = json.loads(history)["receipt"]
+        assert tracked["processing_run_id"] == main_run
+        assert tracked["processing_status"] == "completed"
+        assert tracked["input_message_id"] == receipt["input_message_id"]
+        assert tracked["run_id"] == receipt["run_id"] != main_run
+        listed = await ListChatSessionsTool().call(context)
+        assert isinstance(listed, str)
+        assert any(
+            row["session_id"] == a and row["session_status"] == "idle"
+            for row in json.loads(listed)["sessions"]
+        )
+        wrong = await ReadChatSessionTool().call(context, **{**query, "session_id": b})
+        assert isinstance(wrong, str)
+        assert json.loads(wrong)["receipt"] == {"processing_status": "unavailable"}
         rows = (
             await m.client.get(f"/api/v1/chat/sessions/{a}", headers=m.headers)
         ).json()["data"]["history"]

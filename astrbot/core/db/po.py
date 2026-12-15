@@ -820,6 +820,17 @@ class PlatformMessageHistory(TimestampMixin, SQLModel, table=True):
     )
 
 
+class ChatSessionRemoteReservation(SQLModel, table=True):
+    """Origin decision recorded before a peer may spend a chain reservation."""
+
+    __tablename__: str = "chat_session_remote_reservations"  # pyright: ignore[reportIncompatibleVariableOverride]
+
+    account_id: str = Field(primary_key=True)
+    chain_id: str = Field(primary_key=True)
+    request_id: str = Field(primary_key=True)
+    decision: dict = Field(sa_type=JSON)
+
+
 class ChatSessionInboxMessage(TimestampMixin, SQLModel, table=True):
     """One trusted Agent delivery. Its body lives only in platform history."""
 
@@ -844,6 +855,9 @@ class ChatSessionInboxMessage(TimestampMixin, SQLModel, table=True):
     follow_up: bool
     status: str = "claimed"
     processing_run_id: str | None = Field(default=None, index=True)
+    # Only terminal evidence survives restart. Live state belongs to the runner.
+    processing_status: str | None = None
+    result_message_id: int | None = None
 
     __table_args__ = (
         UniqueConstraint("account_id", "source_id", "request_id"),
@@ -867,6 +881,9 @@ class ChatSessionInboxMessage(TimestampMixin, SQLModel, table=True):
             "sequence": self.sequence,
             "inbox_status": self.status,
             "processing_run_id": self.processing_run_id,
+            "processing_status": self.processing_status
+            or ("queued" if self.status in ("pending", "claimed") else self.status),
+            "result_message_id": self.result_message_id,
         }
 
 

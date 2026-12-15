@@ -15,13 +15,16 @@ from weakref import WeakValueDictionary
 import anyio
 import httpx
 from cryptography.fernet import Fernet, InvalidToken
+from pydantic import ValidationError
 from sqlmodel import col, delete, select
 
 from astrbot import logger
+from astrbot.builtin_stars.session_messages.tools import SessionDeliveryProgress
 from astrbot.core.config.astrbot_config import AstrBotConfig
 from astrbot.core.db import BaseDatabase
 from astrbot.core.db.po import (
     ChatSessionCreation,
+    ChatSessionRemoteReservation,
     DashboardAccount,
     RemoteChatAttachment,
     RemoteChatConnection,
@@ -203,6 +206,14 @@ class RemoteChatService:
             and result["input_message_id"] > 0
         ):
             receipt["input_message_id"] = result["input_message_id"]
+        if "processing_status" in result:
+            try:
+                progress = SessionDeliveryProgress.model_validate(result, strict=True)
+            except ValidationError:
+                # Preserve a verified admission even if optional progress is unusable.
+                receipt["processing_status"] = "unavailable"
+            else:
+                receipt.update(progress.model_dump())
         return receipt
 
     async def open_agent_control(
@@ -257,8 +268,33 @@ class RemoteChatService:
                 "Remote instance does not support shared chain control"
             )
         channel_id = opened["channel_id"]
+
+        async def reserve(limit: int, request_id: str, consume: bool) -> dict:
+            """Persist the origin's decision before releasing it to a peer.
+
+            Args:
+                limit: Tightest current participant limit.
+                request_id: Private identity from the control channel.
+                consume: Whether to reserve a send or only tighten the limit.
+
+            Returns:
+                The original decision, including on a repeated poll.
+            """
+            result = await chain.reserve(limit, request_id, consume)
+            if chain.control is None and request_id in chain.decisions:
+                async with self.db.get_db() as connection, connection.begin():
+                    await connection.merge(
+                        ChatSessionRemoteReservation(
+                            account_id=principal.account_id,
+                            chain_id=chain.chain_id,
+                            request_id=request_id,
+                            decision=result,
+                        )
+                    )
+            return result
+
         # Joining a stricter participant tightens the authority before delivering.
-        decision = await chain.reserve(
+        decision = await reserve(
             min(self.chat.require_session_message_limit(), opened["limit"]),
             str(uuid4()),
             False,
@@ -305,7 +341,7 @@ class RemoteChatService:
                             raise ChatServiceError(
                                 "Source execution was stopped by the user"
                             )
-                        result = await chain.reserve(
+                        result = await reserve(
                             min(
                                 self.chat.require_session_message_limit(),
                                 item["limit"],
@@ -671,6 +707,10 @@ class RemoteChatService:
                                 "project_name",
                             )
                         },
+                        "session_status": row.get("session_status")
+                        if row.get("session_status")
+                        in ("idle", "running", "waiting_for_user")
+                        else "unavailable",
                         "connection_id": binding["connection_id"],
                         "connection_name": binding["name"],
                         "connection_revision": binding["revision"],
@@ -850,6 +890,7 @@ class RemoteChatService:
                         "session_id": session.session_id,
                         "display_name": session.display_name,
                         "archived": bool(session.archived),
+                        "session_status": self.chat.message_session_status(session),
                         # The existing query joins projects with the same owner,
                         # without the project-list endpoint's default page cap.
                         "project_id": row["project_id"],

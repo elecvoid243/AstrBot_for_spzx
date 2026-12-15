@@ -45,7 +45,9 @@ AstrBot 的指令通过插件机制注册。为了保持主程序轻量，当前
 - 配置白名单：在 `配置文件` 中选择机器人使用的配置文件，再在 `访问控制 -> 白名单 -> 白名单 ID 列表` 中添加 `UMO` 或群 ID，控制哪些会话可以使用机器人。
 - 配置路由规则：使用 `UMO` 区分不同平台、群聊或私聊来源。
 
-### `/project`
+### `/project` {#project}
+
+原 SPCode 的三条 `/project` 指令已内置，无需安装插件。ChatUI 中请使用[项目菜单](./webui.md#project-workspaces)。原 `/agentsmd` 指令组已移除，已有 `AGENTS.md` 由 AstrBot 自动读取。
 
 在 ChatUI 以外的消息平台，AstrBot 管理员可以指定运行 AstrBot 的主机上的目录。
 

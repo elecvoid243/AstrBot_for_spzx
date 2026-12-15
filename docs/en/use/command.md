@@ -51,7 +51,9 @@ Common uses:
 - Configure allowlists: select the profile used by your bot in `Config`, then add the `UMO` or group ID under `Access Control -> Whitelist -> Whitelist ID List` to control which sessions can use the bot.
 - Configure routing rules: use `UMO` to distinguish different platforms, groups, or private chats.
 
-### `/project`
+### `/project` {#project}
+
+AstrBot now includes the three former SPCode `/project` commands. In ChatUI, use the [project menu](./webui.md#project-workspaces). The `/agentsmd` command group has been removed. AstrBot reads existing `AGENTS.md` files automatically.
 
 On messaging platforms outside ChatUI, AstrBot administrators can select an existing directory on the host running AstrBot.
 

@@ -177,9 +177,7 @@ The previous basic Chat entry now exposes **Select conversations**, **Search mes
 
 ### Personal projects, branches and side chats
 
-Use **Projects → +** to create a project, edit its existing workspace settings, or start a conversation with the project's **Create new session** button. Drag your conversations into or out of your projects. Project lists, workspace previews and downloads belong to the current account. Project workspace modes and administrator-provided tool capabilities retain their existing meaning; this does not create a separate server filesystem or execution sandbox for each account.
-
-For administrators using spcode, **Projects → +** opens the same project-path loader as the composer project chip. The former **Custom path** choice maps to this loader; **Project shared workspace** and **Separate by session** are no longer offered for new projects. A successful load groups the current conversation under that project. Choose **Work without a project** in the chip menu to unload it and remove the current conversation from the project. Existing workspaces remain available.
+Choose **Projects → +** in the sidebar to create a project. Drag your conversations into or out of your projects. Administrators can use the project menu above the composer to move the current conversation into a project by directory. See [Project workspaces](#project-workspaces). Project lists, workspace previews and downloads are scoped to your account. Accounts still share the server filesystem and execution environment.
 
 Use **Branch** below one of your assistant replies to copy the history through that reply into a new conversation in the same project. The branch starts with the source profile and keeps references to your attachments. Deleting a parent, branch or side chat preserves files still referenced by another surviving conversation. Select reply text to **Ask in side chat**, retaining the quote and context through that reply, or use **New side chat** at the upper right to start with empty context. Both entries share the side-chat panel, full composer and saved-chat menu, and inherit the parent profile when created; a side chat's configuration chip can then select another administrator profile independently. Closing a side panel keeps it saved; reopen it from the side-chat menu. Stop or delete affects only that owned thread. Reloading an active side chat reconnects to its running reply.
 
@@ -416,7 +414,95 @@ Consecutive directories with no direct changed files and exactly one child stay 
 
 ![A compact Git change list with combined directory paths](./images/git-diff-compact-tree.png)
 
+## Project workspaces {#project-workspaces}
+
+AstrBot includes project loading, a directory picker and Git worktree management. The examples below use paths on the host running AstrBot. Only administrators can browse host directories.
+
+### Create a project or move the current conversation
+
+- **Create a project.** In the sidebar, choose **Projects → +** and enter a name. Under **Workspace**, select **Shared project workspace** for a directory managed by AstrBot or **Custom path** for a directory you can access. Save, then use **Create new session** on the project row. Creating a project leaves your current conversation in place.
+
+![Create Project with a custom path and a directory picker](./images/workspace-create.png)
+
+- **Move the current conversation.** As an administrator, select **No project loaded → Load project…** above the composer. If a project is already loaded, click its name and choose **Switch or reload project…**. Enter an absolute path or browse with the folder icon, then choose **Load**. Loading the same directory again reuses your existing project. A failed switch keeps your previous selection.
+
+![Load an existing directory into the current conversation](./images/workspace-load.png)
+
+In the picker, double-click to enter a directory. Single-click a row and choose **Select This Folder** to fill in the path. Use **This PC** to see available drives.
+
+![Selecting the dashboard subdirectory of Atlas](./images/workspace-picker.png)
+
+All conversations in a project share a file root. **Work without a project** returns just this conversation to its own workspace. The project, files and other conversations stay in place. AstrBot restores saved selections after a restart, even before you reopen ChatUI.
+
+Ordinary directories work immediately. Loading one leaves Git and CodeGraph uninitialized. To start version control yourself, run `git init` in the directory. If **Git not found** appears, install Git on the host or in the container running AstrBot, or check the service's `PATH`. AstrBot checks when loading or restoring a project and shows the warning once per browser tab session. Ordinary workspaces remain usable.
+
+![Missing Git warning with instructions for the AstrBot host](./images/workspace-missing.png)
+
 ## Switch Git worktrees
+
+As an administrator, open the project menu above the composer and select a name under **Session worktree**. A check mark identifies the active worktree. **Use project directory** clears the selection. Each conversation remembers its own choice. Open **…** beside a linked worktree to lock, unlock or remove it. Switch away before removing it.
+
+![The project menu shows login selected and management actions for search](./images/workspace-menu.png)
+
+Select **New worktree** to create a branch, check out an existing branch or use a detached HEAD. Verify the path, create the worktree, then click its name to switch. The suggested location is beside the main repository. For example, `feature/login` maps to `/work/Atlas.worktrees/feature-login`. Browse or type an authorized path. Once you set it manually, renaming the branch leaves the path intact.
+
+![Creating a worktree for feature/login with a hyphen replacing the slash in the path](./images/workspace-new.png)
+
+| Directory loaded | Project and working directory |
+| --- | --- |
+| Repository subdirectory `/work/Atlas/dashboard` | A separate project. Switching to `login` uses `/work/Atlas.worktrees/login/dashboard`. If the module is missing there, the original directory stays selected. |
+| Linked worktree root `/work/Atlas.worktrees/login` | After checking access to both paths, AstrBot creates or reuses your project for the main root `/work/Atlas` and activates `login` only for this conversation. |
+
+In workspace write mode, both the project directory and its counterpart in the active worktree are writable. A subdirectory project adds access only to the matching subdirectory. Extra grants remain in effect. Tighter permissions apply immediately.
+
+### Switch during a run
+
+When you switch projects or worktrees during a task, **Current run** and **Next run** above the composer show the two directories. Local commands, Python and relative file paths stay in the original directory for the whole run. A follow-up accepted by that run also uses the original directory. Queued messages, messages resent after interrupting the task and follow-ups deferred to the next run use the new directory.
+
+Switching preserves history. The next run receives a directory change notice and reloads project context. Each side-chat request follows the main conversation's latest directory, context and permissions. Subagents inherit the main agent's working directory at task start unless given an authorized `workdir`. They keep that directory throughout the task.
+
+### Branch from a reply
+
+Select **Branch** below an assistant reply. The new conversation keeps the project and the history through that reply. Files reflect the checkout at branch creation. Selecting an earlier reply does not roll back files. Outside Git, both conversations share the project directory. In Git projects, administrators get two choices.
+
+- **Share the current worktree** to work on the same files. Each conversation can switch independently later.
+- **Create a separate worktree** to check out the current `HEAD` in a new worktree active only in the new conversation. You can edit the suggested Git branch and path. **Choose parent directory…** suggests a new subdirectory named after the branch under the selected folder. **Include uncommitted changes** is checked by default. It copies staged and unstaged changes and untracked files within the project. For a `dashboard` project, other modules contain only committed files. Clear the box to start from the clean commit. Either choice leaves the source changes intact.
+
+![Branch conversation with a separate worktree and copying enabled by default](./images/workspace-branch.png)
+
+When deleting a branched conversation, **Also remove the worktree** starts unchecked. Only a worktree created for this branch is eligible. Inherited worktrees and later selections stay intact. Archiving always keeps the worktree.
+
+**Cleanup deletes every file in the entire worktree and keeps the Git branch.** The check covers the full worktree even for a subdirectory project. If another conversation uses it, it has uncommitted changes or it is locked, clear the box to delete only the conversation.
+
+![Deletion warning visible with worktree cleanup unchecked](./images/workspace-delete.png)
+
+### Restore access
+
+If **Project directory unavailable** appears, you can still chat while directory operations are paused. Select **Retry** after reconnecting a drive. If the directory moved, **Relocate** updates all conversations in the project and leaves the files in place. **Leave project for this session** affects only the current conversation.
+
+![Options for a missing project directory](./images/workspace-recover.png)
+
+If **Active worktree unavailable** appears, select **Choose worktree** or **Return to project directory**. AstrBot remembers the selection and pauses directory operations until you choose, preventing accidental writes to the main workspace. Restore missing Git before trying to verify a worktree again.
+
+![Choose a valid worktree or return to the project directory](./images/workspace-tree.png)
+
+### Project instructions and upgrades
+
+Write project rules in `AGENTS.md` at the project root. AstrBot uses the corresponding file in the active worktree first and falls back to the project copy only if that file is absent. Shared instructions in `EXTRA_PROMPT.md` always come from the project directory. AstrBot combines skills from the project and working directories, preferring the working directory for matching names.
+
+Built-in file tools load `AGENTS.md` along each target path starting at the selected project root. Parent rules still apply, with the closest rule winning each conflict. Reads return newly discovered instructions alongside the file. A write, edit or deletion pauses when new instructions appear so the agent can review and resubmit. A multi-file patch pauses as a unit. After context compression, missing instructions reload on demand. Changes refresh the instructions and confirmed deletion retires them. A temporary read failure triggers a warning and uses a cached copy if available. Otherwise AstrBot skips that file and retries on next access. Shell and Python skip these subdirectory checks.
+
+If you use SPCode, upgrade AstrBot and SPCode together. SPCode still provides file previews and editing, the terminal, Git commits, merges and remote synchronization. Mixing the old plugin with the new core may cause compatibility problems.
+
+| Previous entry or setting | Current action |
+| --- | --- |
+| SPCode project loading, unloading and status | Open the project menu above the composer. **Projects → +** in the sidebar only creates a project. |
+| **Separate by session** in a project | Migrates to **Shared project workspace**. Existing session files stay in place without automatic merging, overwriting or deletion. Existing shared and custom bindings remain. |
+| SPCode Git sidebar worktree management | **Project menu → Session worktree**. The updated plugin sidebar shares the same operations. |
+| SPCode `/project load`, `/project status` and `/project unload` | On other platforms use the [built-in commands with the same names](./command.md#project). Only AstrBot administrators can use the workspace. Group replies are public. Other members cannot access the administrator's workspace or its conversation history through this binding. |
+| `/agentsmd init`, `update`, `load` and `unload` | All removed. Write and maintain `AGENTS.md` yourself. AstrBot reads existing files automatically. |
+
+### SPCode sidebar
 
 In the **Files / Git Diff / History** tabs of **Project Workbench**, the **Worktree** controls adapt to the sidebar width. Buttons remain visible when they fit within two rows. If they need more rows, the worktree dropdown appears alongside **Current branch** in the same row. Open it to choose another worktree. Widening the sidebar or removing worktrees automatically restores the buttons when they fit. Narrow sidebars hide the text labels and refresh description while keeping both selectors and the action icons.
 

@@ -1579,3 +1579,79 @@ async def test_project_binding_is_fixed_for_each_run(monkeypatch, tmp_path):
         assert not (second / "lost.txt").exists()
     finally:
         await db.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_read_returns_only_visible_targets_nested_instructions(
+    monkeypatch, tmp_path
+):
+    """Read the target and only its newly applicable ancestor instructions.
+
+    Args:
+        monkeypatch: Redirect local storage and tool runtime.
+        tmp_path: Isolated session and unrelated directories.
+    """
+    from astrbot.core.agent.message import Message, TextPart
+
+    root = _setup_local_fs_tools(monkeypatch, tmp_path)
+    nested = root / "ui" / "buttons"
+    nested.mkdir(parents=True)
+    sibling = root / "ui" / "cards"
+    sibling.mkdir()
+    for folder, text in (
+        (root.parent, "outside workspace"),
+        (root, "repository conventions"),
+        (root / "ui", "共享规则"),
+        (nested, "  # Button rules\r\n  Keep format.\r\n"),
+        (sibling, "card rules"),
+    ):
+        (folder / "AGENTS.md").write_bytes(text.encode())
+    (nested / "a.txt").write_text("button content", encoding="utf-8")
+    (sibling / "b.txt").write_text("card content", encoding="utf-8")
+
+    context = _make_context(role="member")
+    tool = fs_tools.FileReadTool()
+    first = await tool.call(context, path="ui/buttons/a.txt")
+    assert "button content" in first
+    assert "repository conventions" in first
+    assert "共享规则" in first
+    assert "  # Button rules\r\n  Keep format.\r\n" in first
+    assert str(nested / "AGENTS.md") in first
+    assert "card rules" not in first
+    assert "outside workspace" not in first
+
+    context.messages.append(
+        Message(role="tool", content=[TextPart(text=first)], tool_call_id="read-1")
+    )
+    assert await tool.call(context, path="ui/buttons/a.txt") == "button content"
+    second = await tool.call(context, path="ui/cards/b.txt")
+    assert "card content" in second and "card rules" in second
+    assert "共享规则" not in second
+    assert "Button rules" not in second
+
+    other = tmp_path / "outside"
+    other.mkdir()
+    (other / "AGENTS.md").write_text("unrelated rules", encoding="utf-8")
+    (other / "a.txt").write_text("private data", encoding="utf-8")
+    blocked = await tool.call(context, path=str(other / "a.txt"))
+    assert "restricted" in blocked
+    assert "unrelated rules" not in blocked
+
+
+@pytest.mark.asyncio
+async def test_image_read_preserves_content_with_directory_instructions(
+    monkeypatch, tmp_path
+):
+    """Keep local image data when providing new scope text alongside it.
+
+    Args:
+        monkeypatch: Redirect local storage and tool runtime.
+        tmp_path: Isolated session workspace.
+    """
+    root = _setup_local_fs_tools(monkeypatch, tmp_path)
+    (root / "AGENTS.md").write_text("Preserve dimensions.", encoding="utf-8")
+    Image.new("RGB", (32, 16)).save(root / "sample.png")
+    result = await fs_tools.FileReadTool().call(_make_context(), path="sample.png")
+    assert isinstance(result, CallToolResult)
+    assert isinstance(result.content[0], ImageContent)
+    assert "Preserve dimensions." in result.content[1].text

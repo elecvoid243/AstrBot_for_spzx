@@ -504,7 +504,13 @@ def _apply_workspace_instructions(
     if not isinstance(selected, RunWorkspace):
         return
 
-    if runtime == "local":
+    if runtime == "local" or selected.project_id is not None:
+        req.system_prompt = (
+            f"{req.system_prompt or ''}\n"
+            "Evaluate directory instructions separately for each target file. "
+            "Apply all applicable ancestor instructions together. Only when rules conflict, "
+            "the closest applicable directory takes precedence, regardless of delivery order.\n"
+        )
         source = selected.cwd / "AGENTS.md"
         try:
             text = read_workspace_text(selected.cwd, source)

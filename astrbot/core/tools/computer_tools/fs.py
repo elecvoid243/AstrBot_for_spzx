@@ -53,6 +53,8 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from mcp.types import TextContent
+
 from astrbot.api import FunctionTool, logger
 from astrbot.api.event import MessageChain
 from astrbot.core.agent.run_context import ContextWrapper
@@ -61,6 +63,7 @@ from astrbot.core.agent_team_execution import current_team_execution
 from astrbot.core.astr_agent_context import AstrAgentContext
 from astrbot.core.computer.computer_client import get_booter
 from astrbot.core.computer.file_read_utils import read_file_tool_result
+from astrbot.core.directory_instructions import collect_directory_instructions
 from astrbot.core.message.components import File, Image
 from astrbot.core.tools import fs_access
 from astrbot.core.utils.astrbot_path import (
@@ -536,7 +539,7 @@ class FileReadTool(FunctionTool):
                 context.context.context,
                 context.context.event.unified_msg_origin,
             )
-            return await read_file_tool_result(
+            result = await read_file_tool_result(
                 sb,
                 local_mode=local_env,
                 path=normalized_path,
@@ -551,6 +554,15 @@ class FileReadTool(FunctionTool):
                     else None
                 ),
             )
+            if current_workspace_root is not None:
+                instructions = collect_directory_instructions(
+                    context, current_workspace_root, [Path(normalized_path)]
+                )
+                if instructions:
+                    if isinstance(result, str):
+                        return f"{instructions}\n\n{result}"
+                    result.content.append(TextContent(type="text", text=instructions))
+            return result
         except PermissionError as exc:
             return f"Error: {exc}"
         except Exception as exc:

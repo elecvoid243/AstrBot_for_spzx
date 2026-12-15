@@ -212,11 +212,13 @@ def test_workspace_reminder_persists_into_history():
 
 
 @pytest.mark.asyncio
-async def test_project_instructions_follow_selected_directory(tmp_path):
+@pytest.mark.parametrize("runtime", ["local", "none"])
+async def test_project_instructions_follow_selected_directory(tmp_path, runtime):
     """Only expose the selected project's existing root instructions.
 
     Args:
         tmp_path: Isolated database and project roots.
+        runtime: Local tools enabled or disabled.
     """
     from astrbot.core.db.sqlite import SQLiteDatabase
 
@@ -254,18 +256,24 @@ async def test_project_instructions_follow_selected_directory(tmp_path):
                 provider=provider,
                 config=MainAgentBuildConfig(
                     tool_call_timeout=120,
-                    computer_use_runtime="local",
+                    computer_use_runtime=runtime,
                     kb_agentic_mode=True,
-                    provider_settings={**CONFIG["provider_settings"]},
+                    provider_settings={
+                        **CONFIG["provider_settings"],
+                        "computer_use_runtime": runtime,
+                    },
                 ),
                 apply_reset=False,
             )
             result.reset_coro.close()
             req = result.provider_request
-            assert any(
-                f"Current workspace: `{root}`" in part.text
-                for part in req.extra_user_content_parts
-            )
+            if runtime == "local":
+                assert any(
+                    f"Current workspace: `{root}`" in part.text
+                    for part in req.extra_user_content_parts
+                )
+            assert "separately for each target file" in req.system_prompt
+            assert "closest applicable directory" in req.system_prompt
             assert "outside rules" not in req.system_prompt
             if root == first:
                 assert req.system_prompt.count(text) == 1

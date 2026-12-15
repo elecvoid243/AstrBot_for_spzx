@@ -17,6 +17,7 @@ const { getMock, postMock } = vi.hoisted(() => ({
 }));
 
 vi.mock("@/api/v1", () => ({
+  chatApi: { getWorktrees: (umo: string) => getMock("chat/worktrees", { params: { umo } }) },
   pluginExtensionApi: { get: getMock, post: postMock },
 }));
 
@@ -118,7 +119,7 @@ describe("GitDiffSidebar repo-init prompt", () => {
       if (path === "spcode/git-repo-check") {
         return GIT_REPO_CHECK_NOT_A_REPO;
       }
-      if (path === "spcode/git-worktrees") {
+      if (path === "chat/worktrees") {
         return okEnvelope({ worktrees: [] });
       }
       // Generic empty envelope for every other probe the sidebar fires.
@@ -217,7 +218,7 @@ describe("GitDiffSidebar repo-init prompt", () => {
     const getDefault = getMock.getMockImplementation()!;
     getMock.mockImplementation(
       async (route: string, config?: { params?: { path?: string } }) => {
-        if (route === "spcode/git-worktrees") {
+        if (route === "chat/worktrees") {
           const directory = status.value.directory;
           return okEnvelope({
             loaded: false,
@@ -246,9 +247,7 @@ describe("GitDiffSidebar repo-init prompt", () => {
     });
     try {
       await flushPromises();
-      expect(getMock).toHaveBeenCalledWith("spcode/git-worktrees", {
-        params: { umo: "session:test" },
-      });
+      expect(getMock).not.toHaveBeenCalledWith("chat/worktrees", expect.anything());
 
       status.value = { ...status.value, loaded: true, directory: project };
       await flushPromises();

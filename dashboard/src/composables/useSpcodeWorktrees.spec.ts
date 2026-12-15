@@ -14,15 +14,16 @@ import { mount } from "@vue/test-utils";
 
 vi.mock("@/api/v1", () => ({
   pluginExtensionApi: { get: vi.fn(), post: vi.fn() },
+  chatApi: { getWorktrees: vi.fn(), activateWorktree: vi.fn() },
 }));
 
-import { pluginExtensionApi } from "@/api/v1";
+import { chatApi, pluginExtensionApi } from "@/api/v1";
 import { useSpcodeProjectStatus } from "./useSpcodeProjectStatus";
 import { provideSpcodeSession } from "./useSpcodeSession";
 import { useSpcodeWorktrees } from "./useSpcodeWorktrees";
 
 const postMock = vi.mocked(pluginExtensionApi.post);
-const getMock = vi.mocked(pluginExtensionApi.get);
+const getMock = vi.mocked(chatApi.getWorktrees);
 
 const UMO = "webchat:FriendMessage:webchat!astrbot!cid-123";
 const UMO_A = "webchat:FriendMessage:webchat!astrbot!cid-A";
@@ -144,6 +145,23 @@ describe("useSpcodeWorktrees POST umo contract", () => {
     expect(bodyOf()).toMatchObject({ umo: UMO, path: `${ROOT}/.worktrees/x` });
   });
 
+  it("ignores a late activation after the session loads a different project", async () => {
+    const status = useSpcodeProjectStatus();
+    status.setLoaded(UMO, ROOT);
+    const api = useSpcodeWorktrees();
+    try {
+      vi.mocked(chatApi.activateWorktree).mockResolvedValue(
+        okEnvelope({ cwd: "C:/old-tree", active_worktree: "C:/old-tree" }),
+      );
+      const pending = api.activate({ path: "C:/old-tree" });
+      status.setLoaded(UMO, "C:/next");
+      await pending;
+      expect(status.status.value.directory).toBe("C:/next");
+    } finally {
+      api.dispose();
+    }
+  });
+
   // Every repository-writing mutation must carry the caller's session umo,
   // not the shared status'. Session B owns the shared status below while
   // the component tree belongs to session A.
@@ -154,7 +172,7 @@ describe("useSpcodeWorktrees POST umo contract", () => {
     ["remove", "spcode/git-worktree-remove", (api) => api.remove({ path: WT_PATH, force: true })],
     ["lock", "spcode/git-worktree-lock", (api) => api.lock({ path: WT_PATH, reason: "busy" })],
     ["unlock", "spcode/git-worktree-unlock", (api) => api.unlock({ path: WT_PATH })],
-    ["activate", "spcode/worktree-activate", (api) => api.activate({ path: WT_PATH })],
+    ["activate", "activateWorktree", (api) => api.activate({ path: WT_PATH })],
   ])(
     "%s() carries the session umo even when the shared status holds another session",
     async (_name, endpoint, invoke) => {
@@ -190,6 +208,17 @@ describe("useSpcodeWorktrees POST umo contract", () => {
         okEnvelope({ created: { path: "C:/proj/a/.worktrees/feat-x" } }),
       );
 
+      if (_name === "activate") {
+        vi.mocked(chatApi.activateWorktree).mockResolvedValue(
+          okEnvelope({ umo: UMO_A, directory: "C:/proj/a", cwd: WT_PATH, active_worktree: WT_PATH }),
+        );
+        await invoke(api);
+        expect(chatApi.activateWorktree).toHaveBeenCalledWith(UMO_A, WT_PATH);
+        expect(spcodeStatus.statusFor(UMO_A).value.cwd).toBe(WT_PATH);
+        expect(spcodeStatus.status.value.directory).toBe("C:/proj/b");
+        expect(postMock).not.toHaveBeenCalled();
+        return;
+      }
       await invoke(api);
 
       expect(postMock.mock.calls[0][0]).toBe(endpoint);

@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/api/v1", () => ({
   pluginExtensionApi: { get: vi.fn(), post: vi.fn() },
+  chatApi: { getWorktrees: vi.fn(), activateWorktree: vi.fn() },
 }));
 
 import { useSpcodeOperationProgress } from "@/composables/useSpcodeOperationProgress";
@@ -18,7 +19,7 @@ import { useSpcodeCodegraphStatus } from "@/composables/useSpcodeCodegraphStatus
 import { useSpcodeVivadoStatus } from "@/composables/useSpcodeVivadoStatus";
 import { useTcMemoryStatus } from "@/composables/useTcMemoryStatus";
 import SpcodeProjectIndicator from "./SpcodeProjectIndicator.vue";
-import { pluginExtensionApi } from "@/api/v1";
+import { chatApi, pluginExtensionApi } from "@/api/v1";
 
 enableAutoUnmount(afterEach);
 
@@ -496,6 +497,8 @@ describe("SpcodeProjectIndicator worktree activation", () => {
     useSpcodeProjectStatus().reset();
     useSpcodeCodegraphStatus().reset();
     useSpcodeVivadoStatus().reset();
+    vi.mocked(chatApi.getWorktrees).mockReset();
+    vi.mocked(chatApi.activateWorktree).mockReset();
     vi.mocked(pluginExtensionApi.get).mockReset();
     vi.mocked(pluginExtensionApi.post).mockReset();
   });
@@ -503,6 +506,7 @@ describe("SpcodeProjectIndicator worktree activation", () => {
   function setProjectLoaded() {
     useSpcodeProjectStatus().status.value = {
       loaded: true,
+      gitStatus: "repository",
       directory: "F:/proj",
       loadedAt: 1,
       umo: "webchat-1",
@@ -513,7 +517,7 @@ describe("SpcodeProjectIndicator worktree activation", () => {
   }
 
   function mockWorktreesFetch(active: string | null = null) {
-    vi.mocked(pluginExtensionApi.get).mockResolvedValue({
+    vi.mocked(chatApi.getWorktrees).mockResolvedValue({
       data: {
         status: "ok",
         data: {
@@ -548,11 +552,13 @@ describe("SpcodeProjectIndicator worktree activation", () => {
   }
 
   function mockActivatePost(active: string | null) {
-    vi.mocked(pluginExtensionApi.post).mockResolvedValue({
+    vi.mocked(chatApi.activateWorktree).mockResolvedValue({
       data: {
         status: "ok",
         data: {
-          success: true,
+          git_status: "repository",
+          cwd: active ? active + "/module" : "F:/proj",
+          running_cwd: "F:/proj",
           loaded: true,
           directory: "F:/proj",
           umo: "webchat-1",
@@ -568,21 +574,32 @@ describe("SpcodeProjectIndicator worktree activation", () => {
   }
 
   it("hides the worktree section when no project is loaded", async () => {
-    const wrapper = mount(SpcodeProjectIndicator, { global: { stubs } });
+    const wrapper = mount(SpcodeProjectIndicator, { props: { pluginEnabled: false }, global: { stubs } });
     await wrapper.find(".sp-capsule").trigger("click");
     await flushPromises();
     expect(wrapper.findAll(".sp-wt-row").length).toBe(0);
   });
 
+  it("does not offer administrator worktree controls to consumers", async () => {
+    setProjectLoaded();
+    const wrapper = mount(SpcodeProjectIndicator, { props:{ consumerOnly: true }, global: { stubs } });
+    await wrapper.find(".sp-capsule").trigger("click");
+    await flushPromises();
+    expect(wrapper.findAll(".sp-wt-row")).toHaveLength(0);
+    expect(chatApi.getWorktrees).not.toHaveBeenCalled();
+  });
+
   it("lists worktrees in the capsule dropdown", async () => {
     mockWorktreesFetch();
     setProjectLoaded();
-    const wrapper = mount(SpcodeProjectIndicator, { global: { stubs } });
+    const wrapper = mount(SpcodeProjectIndicator, { props: { pluginEnabled: false }, global: { stubs } });
     // Menu content only renders once opened (v-menu stub gates on modelValue).
     expect(wrapper.findAll(".sp-wt-row").length).toBe(0);
     await wrapper.find(".sp-capsule").trigger("click");
     await flushPromises();
-    // "not specified" option + 2 worktrees
+    expect(chatApi.getWorktrees).toHaveBeenCalledWith("webchat-1");
+    expect(pluginExtensionApi.get).not.toHaveBeenCalled();
+    // Project directory plus two worktrees
     expect(wrapper.findAll(".sp-wt-row").length).toBe(3);
     expect(wrapper.text()).toContain("main");
     expect(wrapper.text()).toContain("feat");
@@ -590,7 +607,7 @@ describe("SpcodeProjectIndicator worktree activation", () => {
 
   it("marks the active worktree with a check and pins its branch on the capsule", async () => {
     mockWorktreesFetch("F:/proj/.worktrees/feat");
-    const wrapper = mount(SpcodeProjectIndicator, { global: { stubs } });
+    const wrapper = mount(SpcodeProjectIndicator, { props: { pluginEnabled: false }, global: { stubs } });
     // Project status arrives AFTER mount (Chat.vue refresh) — that change
     // is what drives the composable's directory watcher to first fetch.
     setProjectLoaded();
@@ -610,7 +627,7 @@ describe("SpcodeProjectIndicator worktree activation", () => {
     mockWorktreesFetch();
     setProjectLoaded();
     mockActivatePost("F:/proj/.worktrees/feat");
-    const wrapper = mount(SpcodeProjectIndicator, { global: { stubs } });
+    const wrapper = mount(SpcodeProjectIndicator, { props: { pluginEnabled: false }, global: { stubs } });
     await wrapper.find(".sp-capsule").trigger("click");
     await flushPromises();
     const featRow = wrapper
@@ -618,34 +635,46 @@ describe("SpcodeProjectIndicator worktree activation", () => {
       .find((r) => r.text().includes("feat"))!;
     await featRow.trigger("click");
     await flushPromises();
-    expect(pluginExtensionApi.post).toHaveBeenCalledWith(
-      "spcode/worktree-activate",
-      expect.objectContaining({
-        path: "F:/proj/.worktrees/feat",
-        umo: "webchat-1",
-      }),
-      expect.anything(),
-    );
+    expect(chatApi.activateWorktree).toHaveBeenCalledWith("webchat-1", "F:/proj/.worktrees/feat");
+    expect(pluginExtensionApi.post).not.toHaveBeenCalled();
+    expect(useSpcodeProjectStatus().status.value).toMatchObject({
+      cwd: "F:/proj/.worktrees/feat/module",
+      runningCwd: "F:/proj",
+      activeWorktree: "F:/proj/.worktrees/feat",
+    });
     expect(wrapper.find(".sp-bubble").exists()).toBe(true);
     expect(wrapper.find(".sp-bubble").text()).toContain("feat");
     // Menu closed after a successful selection.
     expect(wrapper.findAll(".sp-wt-row").length).toBe(0);
   });
 
+  it("keeps the previous selection and displays a rejected switch", async () => {
+    mockWorktreesFetch();
+    setProjectLoaded();
+    vi.mocked(chatApi.activateWorktree).mockResolvedValue({
+      data: { status: "error", message: "Missing module directory" },
+    } as never);
+    const wrapper = mount(SpcodeProjectIndicator, { props: { pluginEnabled: false }, global: { stubs } });
+    await wrapper.get(".sp-capsule").trigger("click");
+    await flushPromises();
+    await wrapper.findAll(".sp-wt-row")[2].trigger("click");
+    await flushPromises();
+    expect(wrapper.get(".sp-bubble").text()).toContain("Missing module directory");
+    expect(wrapper.findAll(".sp-wt-row")[0].classes()).toContain("sp-wt-row--selected");
+    expect(useSpcodeProjectStatus().status.value.directory).toBe("F:/proj");
+  });
+
   it("the not-specified option deactivates (path null)", async () => {
     mockWorktreesFetch("F:/proj/.worktrees/feat");
     setProjectLoaded();
     mockActivatePost(null);
-    const wrapper = mount(SpcodeProjectIndicator, { global: { stubs } });
+    const wrapper = mount(SpcodeProjectIndicator, { props: { pluginEnabled: false }, global: { stubs } });
     await wrapper.find(".sp-capsule").trigger("click");
     await flushPromises();
     await wrapper.findAll(".sp-wt-row")[0].trigger("click");
     await flushPromises();
-    expect(pluginExtensionApi.post).toHaveBeenCalledWith(
-      "spcode/worktree-activate",
-      expect.objectContaining({ path: null, umo: "webchat-1" }),
-      expect.anything(),
-    );
+    expect(chatApi.activateWorktree).toHaveBeenCalledWith("webchat-1", null);
+    expect(useSpcodeProjectStatus().status.value.cwd).toBe("F:/proj");
     expect(wrapper.find(".sp-bubble").exists()).toBe(true);
   });
 });
@@ -653,7 +682,7 @@ describe("SpcodeProjectIndicator worktree activation", () => {
 it("warns once for missing Git, independently of optional plugin state", async () => {
   const {status, setLoaded, reset} = useSpcodeProjectStatus();
   reset();
-  const wrapper = mount(SpcodeProjectIndicator, {props:{pluginEnabled:false}, global:{stubs}});
+  const wrapper = mount(SpcodeProjectIndicator, {props:{pluginEnabled: false}, global:{stubs}});
   expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
   setLoaded("test:one", "C:/documents");
   status.value.gitStatus = "not_repository";

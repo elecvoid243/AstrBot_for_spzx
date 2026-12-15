@@ -3,14 +3,8 @@
   Spec: docs/superpowers/specs/2026-07-09-chat-input-chips-beautify-design.md §5.1, §5.2
   Updated: elecvoid243, 2026-10-03 — single-capsule redesign.
 
-  SpcodeProjectIndicator — ghost capsule for the loaded/unloaded spcode
-  project. The 2026-10-03 redesign folds the two side buttons (services
-  popover trigger + worktree activation trigger) into ONE capsule whose
-  dropdown has three sections:
-    1. 项目       — current project (static) + switch/reload entry
-    2. LLM 工作树 — which worktree the LLM works in (prompt injection,
-                    backend applies it via extra_user_content_parts)
-    3. 服务       — codegraph / vivado / tc-memory MCP status + manage
+  Native workspace and worktree selection share a single menu.
+  Optional developer services appear only when SPCode is enabled.
   The active worktree renders directly on the capsule label
   ("project · ⎇ branch") so the pinned state is visible without opening
   anything.
@@ -293,15 +287,9 @@ function openCodegraphManager(): void {
   if (!props.consumerOnly) emit("open-codegraph-dialog");
 }
 
-// ── Worktree 激活 (2026-08-20) ────────────────────────────────────────
-// worktree 激活(指定 LLM 工作在哪个 worktree,后端以
-// extra_user_content_parts 注入每次 LLM 请求)。2026-10-03 起并入胶囊
-// 下拉;激活的分支直接渲染在胶囊标签上。
-// 数据与操作复用 useSpcodeWorktrees(GET /spcode/git-worktrees +
-// POST /spcode/worktree-activate)。
+// Native worktree controls remain available without the developer plugin.
 const canListWorktrees = computed(() =>
-  props.pluginEnabled && status.value.loaded &&
-  (!status.value.gitStatus || status.value.gitStatus === "repository"),
+  !props.consumerOnly && status.value.loaded && status.value.gitStatus === "repository",
 );
 const worktrees = useSpcodeWorktrees(() => canListWorktrees.value);
 const isSelectingWorktree = ref(false);
@@ -312,6 +300,7 @@ const worktreeList = computed(() => {
 });
 const activeWorktree = computed(() => {
   const s = worktrees.state.value;
+  if (status.value.activeWorktree !== undefined) return status.value.activeWorktree;
   return s.kind === "ok" ? s.snapshot.meta.activeWorktree : null;
 });
 // idle counts as loading so the menu never flashes its empty hint before
@@ -671,8 +660,7 @@ function handleManageProject(): void {
               <div class="sp-wt-hint">
                 {{ tm("spcodeProjectLoad.indicator.worktreeMenuHint") }}
               </div>
-              <!-- "Not specified" option: clears the activation so the LLM
-                   follows the project path guidance (default behavior). -->
+              <!-- Null restores the bound project directory on the next run. -->
               <button
                 type="button"
                 class="sp-wt-row"
@@ -707,7 +695,7 @@ function handleManageProject(): void {
                     'sp-wt-row--selected': activeWorktree === wt.path,
                   }"
                   :title="wt.path"
-                  :disabled="isSelectingWorktree"
+                  :disabled="isSelectingWorktree || wt.prunable"
                   @click="selectWorktree(wt.path)"
                 >
                   <v-icon size="14" class="sp-wt-row__icon">{{

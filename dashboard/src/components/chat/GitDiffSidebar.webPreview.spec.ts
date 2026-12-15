@@ -16,7 +16,7 @@ const { getMock, postMock, prepareWorkspace } = vi.hoisted(() => ({
 
 vi.mock("@/api/v1", () => ({
   pluginExtensionApi: { get: getMock, post: postMock },
-  chatApi: { prepareWorkspace },
+  chatApi: { prepareWorkspace, getWorktrees: (umo: string) => getMock("chat/worktrees", { params: { umo } }) },
 }));
 
 vi.mock("vuetify", async (importOriginal) => {
@@ -112,7 +112,7 @@ beforeEach(() => {
         elapsed_ms: 1,
       });
     }
-    if (path === "spcode/git-worktrees") {
+    if (path === "chat/worktrees") {
       return okEnvelope({ worktrees: [] });
     }
     return okEnvelope({});
@@ -133,10 +133,11 @@ describe("GitDiffSidebar web preview tab", () => {
   it("hides branch and worktree controls in both browser modes and restores them in Files", async () => {
     const getDefault = getMock.getMockImplementation()!;
     getMock.mockImplementation(async (path: string, ...args: unknown[]) => {
-      if (path === "spcode/git-worktrees") {
+      if (path === "chat/worktrees") {
         return okEnvelope({
           loaded: true,
           directory: "F:/github/testproj",
+          umo: "session:test",
           worktrees: [{ path: "F:/github/testproj", branch: "all", is_main: true }],
         });
       }
@@ -442,7 +443,7 @@ describe("GitDiffSidebar web preview tab", () => {
               reason: null,
             });
           }
-          if (path === "spcode/git-worktrees")
+          if (path === "chat/worktrees")
             return okEnvelope({ worktrees: [] });
           if (path === "spcode/git-diff")
             return okEnvelope({

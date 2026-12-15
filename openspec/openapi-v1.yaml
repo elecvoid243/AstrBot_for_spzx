@@ -4391,6 +4391,46 @@ paths:
         "200":
           $ref: "#/components/responses/Ok"
 
+  /api/v1/chat/worktrees:
+    get:
+      tags: [Chat]
+      summary: List Git worktrees for an administrator's project session
+      operationId: getChatWorktrees
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: umo
+          in: query
+          required: true
+          schema: {type: string}
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/worktrees/activate:
+    post:
+      tags: [Chat]
+      summary: Select a worktree for the next run of this project session
+      operationId: activateChatWorktree
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [umo, path]
+              properties:
+                umo: {type: string}
+                path:
+                  type: string
+                  nullable: true
+                  description: Absolute worktree root. Null restores the project directory.
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
   /api/v1/chat/projects:
     get:
       tags: [Chat]

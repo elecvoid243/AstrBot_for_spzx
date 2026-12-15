@@ -79,6 +79,7 @@ export function useSpcodeProjectStatus() {
       loaded: data.loaded,
       directory: data.directory,
       cwd: data.cwd,
+      activeWorktree: data.active_worktree ?? null,
       project: data.project,
       unavailable: data.unavailable,
       runningCwd: data.running_cwd,
@@ -87,6 +88,8 @@ export function useSpcodeProjectStatus() {
       fetchedAt: Date.now(),
       agentsMd: Boolean(data.agents_md),
     };
+    // Discard any older GET that could overwrite the confirmed selection.
+    inflightRefresh.delete(data.umo);
     entries.set(data.umo, next);
     if (shouldMirror(data.umo)) status.value = { ...next };
     return next;
@@ -100,8 +103,6 @@ export function useSpcodeProjectStatus() {
     if (res.data.status !== "ok" || data?.umo !== umo) {
       throw new Error(res.data.message || "Workspace unavailable");
     }
-    // Invalidate pending reads before publishing the confirmed selection.
-    inflightRefresh.delete(umo);
     applyWorkspace(data);
     return data.project;
   }
@@ -185,6 +186,7 @@ export function useSpcodeProjectStatus() {
     status,
     refresh,
     change,
+    applyWorkspace,
     setLoaded,
     setUnloaded,
     reset,

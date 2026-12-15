@@ -4517,6 +4517,30 @@ export type ChangeChatWorkspaceResponse = (SuccessEnvelope);
 
 export type ChangeChatWorkspaceError = unknown;
 
+export type GetChatWorktreesData = {
+    query: {
+        umo: string;
+    };
+};
+
+export type GetChatWorktreesResponse = (SuccessEnvelope);
+
+export type GetChatWorktreesError = unknown;
+
+export type ActivateChatWorktreeData = {
+    body: {
+        umo: string;
+        /**
+         * Absolute worktree root. Null restores the project directory.
+         */
+        path: (string) | null;
+    };
+};
+
+export type ActivateChatWorktreeResponse = (SuccessEnvelope);
+
+export type ActivateChatWorktreeError = unknown;
+
 export type ListChatProjectsResponse = (SuccessEnvelope);
 
 export type ListChatProjectsError = unknown;

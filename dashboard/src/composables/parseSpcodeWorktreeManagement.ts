@@ -243,24 +243,6 @@ export function parseSpcodeWorktreeUnlock(
   };
 }
 
-/** Parse the envelope from POST /spcode/worktree-activate (2026-08-20).
- *
- * `active_worktree` is the authoritative post-mutation activation state
- * (the activated path, or null after deactivate); the consumer uses it to
- * update the snapshot's meta.activeWorktree. */
-export function parseSpcodeWorktreeActivate(
-  raw: unknown,
-): ParseResult<SpcodeWorktreeMgmtSnapshot> {
-  const d = unwrapEnvelope(raw) as SpcodeWorktreeMgmtRawData;
-  if (d.reason) {
-    return { kind: "error", reason: d.reason, stderr: asString(d.stderr) };
-  }
-  return {
-    kind: "ok",
-    snapshot: buildSnapshot(d),
-  };
-}
-
 // ── Reason classification (spec §4) ──────────────────────
 
 export interface ReasonMeta {

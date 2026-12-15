@@ -11,6 +11,7 @@ export interface SpcodeProjectStatus {
   gitStatus?: ChatWorkspace["git_status"];
   loaded: boolean;
   cwd?: string | null;
+  activeWorktree?: string | null;
   project?: ChatWorkspace["project"];
   unavailable?: ChatWorkspace["unavailable"];
   runningCwd?: string | null;

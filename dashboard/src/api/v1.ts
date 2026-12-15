@@ -937,9 +937,25 @@ export interface ChatWorkspace {
   loaded: boolean;
   directory: string | null;
   cwd: string | null;
+  active_worktree: string | null;
   running_cwd: string | null;
   git_status: "repository" | "not_repository" | "missing" | "unavailable" | null;
   agents_md: boolean;
+}
+
+export interface ChatWorktrees {
+  umo: string;
+  loaded: boolean;
+  directory: string | null;
+  active_worktree: string | null;
+  worktrees: Array<{
+    path: string;
+    head_sha: string;
+    branch: string | null;
+    is_main: boolean;
+    prunable: boolean;
+    locked: string | null;
+  }>;
 }
 
 export const chatApi = {
@@ -1322,6 +1338,12 @@ export const chatApi = {
   },
   sendThreadMessageUrl(threadId: string) {
     return `/api/v1/chat/threads/${encodeURIComponent(threadId)}/messages`;
+  },
+  getWorktrees(umo: string) {
+    return typed<ChatWorktrees>(openApiV1.getChatWorktrees({ query: { umo } }));
+  },
+  activateWorktree(umo: string, path: string | null) {
+    return typed<ChatWorkspace>(openApiV1.activateChatWorktree({ body: { umo, path } }));
   },
   getWorkspace(umo: string) {
     return typed<ChatWorkspace>(openApiV1.getChatWorkspace({ query: { umo } }));

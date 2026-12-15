@@ -54,6 +54,44 @@ from .auth import AuthContext, require_dashboard_user
 from .multipart import single_upload
 
 router = APIRouter(tags=["Remote Chat"])
+MAX_ADMISSION_RECEIPTS = 1024
+
+
+def _admission_receipt(
+    receipts: dict[tuple[str, str, str], dict],
+    identity: tuple[str, str, str],
+    digest: str,
+) -> dict | None:
+    """Reuse a remote request or make room for its immediate admission.
+
+    Args:
+        receipts: Shared local cache for ordinary and Agent requests.
+        identity: Authenticated scope and request ID.
+        digest: Fingerprint of the original delivery arguments.
+
+    Returns:
+        The existing receipt, or None if the caller can insert without awaiting.
+
+    Raises:
+        ApiError: Arguments conflict or all cached writes remain unresolved.
+    """
+    receipt = receipts.get(identity)
+    if receipt is not None and receipt["digest"] != digest:
+        raise ApiError("Request identity already used", status_code=409)
+    if receipt is None and len(receipts) >= MAX_ADMISSION_RECEIPTS:
+        # Either origin can make space. Never discard an unresolved write.
+        completed = next(
+            (
+                key
+                for key, value in receipts.items()
+                if value["status"] in ("accepted", "rejected")
+            ),
+            None,
+        )
+        if completed is None:
+            raise ApiError("Admission is busy", status_code=400)
+        del receipts[completed]
+    return receipt
 
 
 class RemoteTextRequest(BaseModel):
@@ -345,25 +383,8 @@ async def send_remote_agent_message(
             ]
         ).encode()
     ).hexdigest()
-    receipt = service.receipts.get(identity)
-    if receipt is not None and receipt["digest"] != digest:
-        raise ApiError("Request identity already used", status_code=409)
+    receipt = _admission_receipt(service.receipts, identity, digest)
     if receipt is None:
-        if len(service.receipts) >= 1024:
-            # Accepted Agent admissions can be reconstructed from the inbox.
-            # Never evict in-flight writes or uncertain decisions.
-            completed = next(
-                (
-                    key
-                    for key, value in service.receipts.items()
-                    if key[1].startswith("agent:")
-                    and value["status"] in ("accepted", "rejected")
-                ),
-                None,
-            )
-            if completed is None:
-                raise ApiError("Admission is busy", status_code=400)
-            del service.receipts[completed]
         receipt = {
             "status": "processing",
             "digest": digest,
@@ -648,18 +669,28 @@ async def read_remote_agent_history(
         )
         admission = service.receipts.get(identity)
         async with service.db.get_db() as connection:
-            message_id = await connection.scalar(
-                select(ChatSessionInboxMessage.message_id).where(
-                    ChatSessionInboxMessage.account_id == account.account_id,
-                    ChatSessionInboxMessage.session_id == session_id,
-                    ChatSessionInboxMessage.request_id
-                    == f"remote:{credential.credential_id}:{request_id}",
+            matches = (
+                await connection.execute(
+                    select(
+                        ChatSessionInboxMessage.message_id,
+                        ChatSessionInboxMessage.session_id,
+                    )
+                    .where(
+                        ChatSessionInboxMessage.account_id == account.account_id,
+                        ChatSessionInboxMessage.request_id
+                        == f"remote:{credential.credential_id}:{request_id}",
+                    )
+                    .limit(2)
                 )
-            )
+            ).all()
+        # An ambiguous pre-upgrade request is not proof of delivery.
+        if len(matches) == 1 and matches[0].session_id == session_id:
+            message_id = matches[0].message_id
         if not message_id:
             state = "unknown"
             if (
-                admission
+                not matches
+                and admission
                 and admission.get("session_id") == session_id
                 and admission["status"] in ("processing", "rejected")
             ):
@@ -1316,22 +1347,8 @@ async def send_remote_text(
     digest = hashlib.sha256(
         json.dumps([payload.text, payload.attachment_ids]).encode()
     ).hexdigest()
-    receipt = service.receipts.get(identity)
-    if receipt is not None and receipt["digest"] != digest:
-        raise ApiError("Request identity already used", status_code=409)
+    receipt = _admission_receipt(service.receipts, identity, digest)
     if receipt is None:
-        if len(service.receipts) >= 1024:
-            completed = next(
-                (
-                    key
-                    for key, value in service.receipts.items()
-                    if value["status"] != "processing"
-                ),
-                None,
-            )
-            if completed is None:
-                raise ApiError("Admission is busy", status_code=400)
-            del service.receipts[completed]
         receipt = {
             "status": "processing",
             "digest": digest,

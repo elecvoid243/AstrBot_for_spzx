@@ -615,6 +615,10 @@ async def test_unknown_acceptance_is_never_refunded_or_retried(
         "rejected",
         "disabled-before-send",
         "channel-failed",
+        "legacy-run-only",
+        "wrong-target",
+        "wrong-message",
+        "invalid-input",
         "accepted",
     ],
 )
@@ -690,12 +694,27 @@ async def test_debug_remote_agent_write_needs_verified_receipt(
                 else "accepted",
                 "run_id": "private-remote-run",
             }
+            if boundary != "legacy-run-only":
+                data.update(
+                    session_id="other"
+                    if boundary == "wrong-target"
+                    else "remote-recipient",
+                    message_id="other"
+                    if boundary == "wrong-message"
+                    else "private-remote-run",
+                    input_message_id=True if boundary == "invalid-input" else 1,
+                    sequence=1,
+                    inbox_status="pending",
+                    processing_run_id=None,
+                    processing_status="queued",
+                    result_message_id=None,
+                )
         else:
             assert path.endswith("/history"), path
             history.append(path)
             if boundary == "history-revoked":
                 return httpx.Response(403)
-            if boundary != "accepted":
+            if boundary == "history":
                 raise httpx.ReadError("private history details", request=request)
             data = []
         return httpx.Response(200, json={"status": "ok", "data": data})

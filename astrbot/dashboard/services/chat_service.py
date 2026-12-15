@@ -5107,17 +5107,19 @@ class ChatService:
         Raises:
             ChatServiceError: The request identity belongs to a different payload.
         """
+        query = select(ChatSessionInboxMessage).where(
+            ChatSessionInboxMessage.account_id == account_id,
+            ChatSessionInboxMessage.request_id == request_id,
+        )
+        # Remote request IDs already include the authenticated credential.
+        # Changing the source must not create a second request under that key.
+        if not request_id.startswith("remote:"):
+            query = query.where(ChatSessionInboxMessage.source_id == source_id)
         async with self.db.get_db() as connection:
-            message = (
-                await connection.execute(
-                    select(ChatSessionInboxMessage).where(
-                        ChatSessionInboxMessage.account_id == account_id,
-                        ChatSessionInboxMessage.source_id == source_id,
-                        ChatSessionInboxMessage.request_id == request_id,
-                    )
-                )
-            ).scalar_one_or_none()
-        if message is not None and message.payload_digest != payload_digest:
+            message = (await connection.execute(query)).scalar_one_or_none()
+        if message is not None and (
+            message.source_id != source_id or message.payload_digest != payload_digest
+        ):
             raise ChatServiceError(
                 "Request identity already used with different arguments"
             )

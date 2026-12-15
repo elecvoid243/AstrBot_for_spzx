@@ -489,7 +489,7 @@ The tool returns a receipt once the inbox entry and history are saved together. 
 
 For progress updates, use `send_chat_message(session_id, text, delivery_mode="queue")`. An idle local conversation saves the message immediately and reports `inbox_status="pending"` and `processing_status="queued"`. The message stays queued through restarts until a user message or an automatic delivery starts a run. That run reads the updates in order. A queued update can wake an Agent waiting for messages. A pending human choice still needs a human answer. Each queued delivery uses one send from the chain budget. Directly bound peers can also accept `queue`. The sender checks support before sending. If the peer lacks this capability, the tool returns an explicit error without switching to `auto`.
 
-A remote send receipt includes a `request_id` for that request. If acceptance is `processing` or `unknown`, have the Agent in the original conversation check the same request using the original binding, revision and target. Avoid sending another copy. The check can find a saved delivery even after both instances restart.
+A remote send receipt includes a `request_id` for that request. Another source conversation using the same credential cannot reuse this ID for a new message. If the peer reports `accepted` without verifiable target, message and history input IDs, acceptance stays `unknown`. If acceptance is `processing` or `unknown`, have the Agent in the original conversation check the same request using the original binding, revision and target. Avoid sending another copy. The check can find a saved delivery even after both instances restart.
 
 ```python
 read_chat_session(connection_id="<connection_id>", connection_revision="<revision>",

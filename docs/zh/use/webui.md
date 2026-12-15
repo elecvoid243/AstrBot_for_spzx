@@ -447,7 +447,7 @@ AstrBot WebUI支持基于 TOTP（Time-based One-Time Password）的双因素认�
 
 只想汇报进度时，可调用 `send_chat_message(session_id, text, delivery_mode="queue")`。本地空闲会话会立即保存消息，回执显示 `inbox_status="pending"` 和 `processing_status="queued"`。消息在重启后仍会静默等待，直到用户发言或有自动投递的消息启动执行，再按顺序一起处理。正在等待来信的 Agent 可以被静默消息唤醒，等待真人选择时仍须由真人回答。静默投递照常占用一次通信额度。直接绑定的远端也可使用 `queue`。发送前会确认对端支持静默投递，旧端不支持时会明确拒绝，不会改用 `auto`。
 
-远端发送回执中的 `request_id` 标识本次请求。若接收状态为 `processing` 或 `unknown`，请让原会话的 Agent 用原来的连接、连接版本和目标核实，不要另发一条相同消息。即使两端重启过，仍可用同一请求查询已保存的收件记录。
+远端发送回执中的 `request_id` 标识本次请求。同一连接凭据下，换用另一个来源会话也不能复用该标识发送新消息。若对端只返回 `accepted`，缺少可核对的目标、消息或历史输入标识，接收状态仍为 `unknown`。若接收状态为 `processing` 或 `unknown`，请让原会话的 Agent 用原来的连接、连接版本和目标核实，不要另发一条相同消息。即使两端重启过，仍可用同一请求查询已保存的收件记录。
 
 ```python
 read_chat_session(connection_id="<connection_id>", connection_revision="<revision>",

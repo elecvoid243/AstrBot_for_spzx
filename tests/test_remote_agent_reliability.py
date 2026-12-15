@@ -92,6 +92,7 @@ async def test_request_reconciliation_after_both_instances_restart(
 
     from astrbot.builtin_stars.session_messages.tools import ReadChatSessionTool
     from astrbot.core.agent.tool import current_tool_invocation
+    from astrbot.core.platform.sources.webchat.webchat_adapter import WebChatAdapter
     from astrbot.dashboard.responses import ApiError
     from astrbot.dashboard.server import AstrBotDashboard
     from astrbot.dashboard.services import remote_chat_service
@@ -150,6 +151,17 @@ async def test_request_reconciliation_after_both_instances_restart(
 
             async def observe(request):
                 methods.append(request.method)
+                # Exercise a conflicting wire replay from a second source after
+                # both peers have lost their in-memory admission state.
+                if request.url.path.endswith("/messages"):
+                    body = json.loads(request.content)
+                    body["request_id"] = request_id
+                    request = httpx.Request(
+                        "POST",
+                        request.url,
+                        headers={"Authorization": request.headers["Authorization"]},
+                        json=body,
+                    )
                 return await transport.handle_async_request(request)
 
             proxy = SimpleNamespace(**vars(httpx))
@@ -184,6 +196,43 @@ async def test_request_reconciliation_after_both_instances_restart(
                 )
                 assert isinstance(denied, str) and denied.startswith("error:"), denied
             assert set(methods) == {"GET"}
+            original_event = context.context.event
+            principal = original_event.get_extra("_dashboard_account")
+            source = await local[3].create_platform_session(
+                creator=principal.resource_owner
+            )
+            adapter = WebChatAdapter({}, {}, asyncio.Queue())
+            context.context.event = adapter.create_event(
+                await adapter.convert_message(
+                    (
+                        principal.resource_owner,
+                        source.session_id,
+                        {
+                            "message": [{"type": "plain", "text": "Send a report"}],
+                            "message_id": "second-source",
+                            "_dashboard_account": principal,
+                        },
+                    )
+                )
+            )
+            fresh = current_tool_invocation.set("second-source-invocation")
+            try:
+                conflict = await SendChatMessageTool().call(context, **args)
+                assert isinstance(conflict, str) and conflict.startswith("{"), conflict
+                assert json.loads(conflict)["status"] == "rejected", conflict
+                context.context.event = original_event
+                checked = await tool.call(context, request_id=request_id, **selector)
+                assert (
+                    json.loads(checked)["receipt"]["message_id"] == saved["message_id"]
+                )
+                assert checked.count("once across restarts") == 1
+            finally:
+                context.context.event = original_event
+                current_tool_invocation.reset(fresh)
+                tasks = list(apps[0].state.services.remote_chat.control_tasks)
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
     finally:
         current_tool_invocation.reset(token)
 
@@ -241,6 +290,118 @@ async def test_legacy_history_cannot_prove_a_lost_admission(remote_tools, monkey
         assert writes == 1
     finally:
         tasks = list(service.control_tasks)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_remote_agent_can_follow_completed_human_admissions(
+    remote_tools, monkeypatch
+):
+    """Completed remote human requests cannot permanently block Agent delivery.
+
+    Args:
+        remote_tools: Ordinary tools with a working direct binding.
+        monkeypatch: Exercise capacity with one completed admission.
+    """
+    from uuid import uuid4
+
+    from astrbot.dashboard.api import remote_chat
+
+    monkeypatch.setattr(remote_chat, "MAX_ADMISSION_RECEIPTS", 1)
+    (local, remote, _), context, bindings, headers = remote_tools
+    client = local[0]
+    binding = bindings[0]
+    session = await remote[3].create_platform_session(remote[4]["resource_owner"])
+    path = f"/api/v1/chat/remote-connections/{binding['connection_id']}/sessions/{session.session_id}"
+    response = await client.post(
+        path + "/messages",
+        headers=headers,
+        json={
+            "request_id": str(uuid4()),
+            "revision": binding["revision"],
+            "attachment_ids": ["missing-attachment"],
+        },
+    )
+    assert response.json()["data"]["status"] == "rejected", response.text
+    try:
+        raw = await SendChatMessageTool().call(
+            context,
+            session_id=session.session_id,
+            connection_id=binding["connection_id"],
+            connection_revision=binding["revision"],
+            text="after ordinary traffic",
+            delivery_mode="queue",
+        )
+        assert isinstance(raw, str) and raw.startswith("{"), raw
+        assert json.loads(raw)["status"] == "accepted", raw
+        history = await client.get(path + "/history", headers=headers)
+        assert history.text.count("after ordinary traffic") == 1
+    finally:
+        tasks = list(local[1].asgi_app.state.services.remote_chat.control_tasks)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_human_traffic_cannot_evict_uncertain_agent_request(
+    remote_tools, monkeypatch
+):
+    """A storage failure must not turn into a second delivery under cache pressure.
+
+    Args:
+        remote_tools: Two directly bound ChatUI instances with observed HTTP traffic.
+        monkeypatch: Exercise mixed admission pressure with two receipt slots.
+    """
+    from uuid import uuid4
+
+    from sqlalchemy import event
+
+    from astrbot.dashboard.api import remote_chat
+
+    monkeypatch.setattr(remote_chat, "MAX_ADMISSION_RECEIPTS", 2)
+    (local, remote, observed), context, bindings, _ = remote_tools
+    client, _, _, db, admin, credential = remote
+    session = await db.create_platform_session(admin["resource_owner"])
+    headers = {"Authorization": "RemoteSession " + credential["key"]}
+
+    def interrupt_commit(connection):
+        raise OSError("Interrupted storage commit")
+
+    event.listen(db.engine.sync_engine, "commit", interrupt_commit, once=True)
+    try:
+        raw = await SendChatMessageTool().call(
+            context,
+            session_id=session.session_id,
+            connection_id=bindings[0]["connection_id"],
+            connection_revision=bindings[0]["revision"],
+            text="uncertain update",
+            delivery_mode="queue",
+        )
+        assert isinstance(raw, str) and raw.startswith("{"), raw
+        assert json.loads(raw)["status"] == "unknown", raw
+        (write,) = [
+            request for request in observed if request.url.path.endswith("/messages")
+        ]
+        for _ in range(2):
+            ordinary = await client.post(
+                f"/api/v1/remote-chat/sessions/{session.session_id}/messages",
+                headers=headers,
+                json={
+                    "request_id": str(uuid4()),
+                    "attachment_ids": ["missing-attachment"],
+                },
+            )
+            assert ordinary.json()["data"]["status"] == "rejected", ordinary.text
+        replay = await client.post(
+            write.url.path, headers=headers, json=json.loads(write.content)
+        )
+        assert replay.json()["data"]["status"] == "unknown", replay.text
+    finally:
+        event.remove(db.engine.sync_engine, "commit", interrupt_commit)
+        tasks = list(local[1].asgi_app.state.services.remote_chat.control_tasks)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

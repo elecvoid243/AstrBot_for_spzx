@@ -49,6 +49,44 @@ from astrbot.dashboard.services.chatui_project_service import (
 )
 
 
+def _verified_agent_receipt(raw: dict, session_id: str) -> dict:
+    """Apply the same admission checks on initial delivery and later lookup.
+
+    Args:
+        raw: Peer response for the authenticated request.
+        session_id: Expected remote target.
+
+    Returns:
+        Public receipt fields, or unknown when the response cannot prove admission.
+    """
+    if raw.get("status") in ("rejected", "processing"):
+        return {"status": raw["status"]}
+    if (
+        raw.get("status") not in ("accepted", "accepted_follow_up")
+        or raw.get("session_id") != session_id
+        or not isinstance(raw.get("message_id"), str)
+        or not raw["message_id"].strip()
+        or raw["message_id"] != raw.get("run_id")
+        or type(raw.get("input_message_id")) is not int
+        or raw["input_message_id"] <= 0
+    ):
+        return {"status": "unknown"}
+    try:
+        progress = SessionDeliveryProgress.model_validate(raw, strict=True)
+    except ValidationError:
+        return {"status": "unknown"}
+    verified = {
+        "status": "accepted",
+        "message_id": raw["message_id"],
+        "run_id": raw["run_id"],
+        "input_message_id": raw["input_message_id"],
+        **progress.model_dump(),
+    }
+    if raw.get("delivery_mode") in ("auto", "queue"):
+        verified["delivery_mode"] = raw["delivery_mode"]
+    return verified
+
+
 class RemoteChatService:
     """Keep remote credentials separate from global API keys and login secrets."""
 
@@ -135,34 +173,7 @@ class RemoteChatService:
             if not isinstance(raw, dict) or raw.get("request_id") != request_id:
                 verified["request_receipts_supported"] = False
             else:
-                if raw.get("status") in ("rejected", "processing"):
-                    verified["status"] = raw["status"]
-                elif (
-                    raw.get("status") in ("accepted", "accepted_follow_up")
-                    and raw.get("session_id") == session_id
-                    and isinstance(raw.get("message_id"), str)
-                    and raw["message_id"]
-                    and raw["message_id"] == raw.get("run_id")
-                    and type(raw.get("input_message_id")) is int
-                    and raw["input_message_id"] > 0
-                ):
-                    try:
-                        progress = SessionDeliveryProgress.model_validate(
-                            raw, strict=True
-                        )
-                    except ValidationError:
-                        raise ChatServiceError(
-                            "Invalid remote delivery receipt"
-                        ) from None
-                    verified.update(
-                        status="accepted",
-                        message_id=raw["message_id"],
-                        run_id=raw["run_id"],
-                        input_message_id=raw["input_message_id"],
-                        **progress.model_dump(),
-                    )
-                    if raw.get("delivery_mode") in ("auto", "queue"):
-                        verified["delivery_mode"] = raw["delivery_mode"]
+                verified.update(_verified_agent_receipt(raw, session_id))
             page["receipt"] = verified
         return page
 
@@ -339,35 +350,16 @@ class RemoteChatService:
                 )
             except RemoteChatAcceptanceUnknown:
                 return {**receipt, "status": "unknown"}
-        if not isinstance(result, dict) or result.get("status") not in (
-            "accepted",
-            "rejected",
-            "processing",
+        if (
+            not isinstance(result, dict)
+            or result.get("request_id", request.request_id) != request.request_id
         ):
             return {**receipt, "status": "unknown"}
-        receipt.update(
-            {
-                key: result[key]
-                for key in ("status", "message_id", "run_id", "error")
-                if key in result and isinstance(result[key], str)
-            }
-        )
-        if result.get("delivery_mode") in ("auto", "queue"):
-            receipt["delivery_mode"] = result["delivery_mode"]
-        # Older peers omit the saved input ID; a wrong type is not a baseline.
-        if (
-            type(result.get("input_message_id")) is int
-            and result["input_message_id"] > 0
-        ):
-            receipt["input_message_id"] = result["input_message_id"]
-        if "processing_status" in result:
-            try:
-                progress = SessionDeliveryProgress.model_validate(result, strict=True)
-            except ValidationError:
-                # Preserve a verified admission even if optional progress is unusable.
-                receipt["processing_status"] = "unavailable"
-            else:
-                receipt.update(progress.model_dump())
+        receipt.update(_verified_agent_receipt(result, session_id))
+        if receipt["status"] in ("processing", "rejected"):
+            for field in ("error", "run_id"):
+                if isinstance(result.get(field), str):
+                    receipt[field] = result[field]
         return receipt
 
     async def open_agent_control(

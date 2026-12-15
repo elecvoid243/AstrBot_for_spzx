@@ -3027,14 +3027,24 @@ export function useMessages(options: UseMessagesOptions) {
                 candidate.messageId === targetRunId),
           )
         : undefined;
+      const input = userRecord || connection.userRecord;
+      const savedId = data.user_message_id ?? input?.id;
+      const row = records.find(
+        (record) =>
+          isUserMessage(record) && String(record.id) === String(savedId),
+      );
+      // Work-only turns have no segment boundary. Move just the continuing
+      // reply past confirmed Agent inputs, preserving their arrival order.
+      if (row?.content.agent_source && target?.botRecord) {
+        const replyIndex = records.indexOf(target.botRecord);
+        const inputIndex = records.indexOf(row);
+        if (replyIndex >= 0 && replyIndex < inputIndex) {
+          records.splice(replyIndex, 1);
+          records.splice(inputIndex, 0, target.botRecord);
+        }
+      }
       const checkpointId = data?.target_checkpoint_id;
       if (typeof checkpointId === "string" && checkpointId) {
-        const input = userRecord || connection.userRecord;
-        const savedId = data.user_message_id ?? input?.id;
-        const row = records.find(
-          (record) =>
-            isUserMessage(record) && String(record.id) === String(savedId),
-        );
         if (input) input.content.follow_up_checkpoint_id = checkpointId;
         if (row) row.content.follow_up_checkpoint_id = checkpointId;
         if (target?.botRecord) target.botRecord.llm_checkpoint_id = checkpointId;

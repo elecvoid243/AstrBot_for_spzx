@@ -51,6 +51,133 @@ beforeEach(() => {
 });
 
 describe("unified chat stream", () => {
+  it.each([false, true])(
+    "keeps overlapping Agent inputs before the continuing reply after replay (visible reply=%s)",
+    async (visibleReply) => {
+      localStorage.setItem("chat.streamMode", "unified");
+      let stream!: ReadableStreamDefaultController<Uint8Array>;
+      vi.mocked(fetchWithAuth).mockResolvedValueOnce(
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              stream = controller;
+            },
+          }),
+        ),
+      );
+      const messages = useMessages({ currentSessionId: ref("s1") });
+      messages.messagesBySession.s1 = [];
+      messages.startUnifiedStream();
+      const original = { session_id: "s1", message_id: "main" };
+      const receipt = { session_id: "s1", message_id: "receipt" };
+      const input = {
+        id: 3,
+        content: {
+          type: "user",
+          message: [{ type: "plain", text: "report from C" }],
+          agent_source: {
+            kind: "agent",
+            account_id: "owner",
+            session_id: "C",
+            display_name: "C",
+          },
+        },
+      };
+      try {
+        pushSse(stream, { type: "stream_ready", epoch: "e1" });
+        pushSse(stream, {
+          ...original,
+          type: "run_started",
+          data: { input_message: null },
+        });
+        pushSse(stream, {
+          ...original,
+          type: "plain",
+          chain_type: "tool_call",
+          data: JSON.stringify({
+            id: "tool",
+            name: "hold_recipient",
+            args: {},
+          }),
+        });
+        const announcement = {
+          ...receipt,
+          type: "run_started",
+          data: { input_message: input },
+        };
+        pushSse(stream, announcement);
+        if (visibleReply) {
+          pushSse(stream, {
+            ...original,
+            type: "message_segment",
+            data: {
+              segment_id: "after-report",
+              user: input,
+              previous: {
+                id: 2,
+                content: {
+                  type: "bot",
+                  message: [{ type: "plain", text: "progress" }],
+                },
+              },
+              content: { type: "bot", message: [] },
+            },
+          });
+        }
+        const second = { session_id: "s1", message_id: "second" };
+        pushSse(stream, {
+          ...second,
+          type: "run_started",
+          data: {
+            input_message: {
+              id: 4,
+              content: {
+                ...input.content,
+                message: [{ type: "plain", text: "more from C" }],
+              },
+            },
+          },
+        });
+        pushSse(stream, announcement);
+        // Confirm the newer input first. The timeline still follows admission.
+        pushSse(stream, {
+          ...second,
+          type: "follow_up_captured",
+          data: { target_run_id: "main", user_message_id: 4 },
+        });
+        pushSse(stream, { ...second, type: "end" });
+        pushSse(stream, {
+          ...receipt,
+          type: "follow_up_captured",
+          data: { target_run_id: "main", user_message_id: 3 },
+        });
+        pushSse(stream, { ...receipt, type: "end" });
+        pushSse(stream, {
+          ...original,
+          type: "plain",
+          data: "received",
+          streaming: true,
+        });
+        await vi.waitFor(() =>
+          expect(messages.activeMessages.value.map(plainText)).toContain(
+            "received",
+          ),
+        );
+        expect(messages.activeMessages.value.map(plainText)).toEqual(
+          visibleReply
+            ? ["progress", "report from C", "more from C", "received"]
+            : ["report from C", "more from C", "received"],
+        );
+        expect(
+          messages.activeMessages.value.at(-2)?.content.agent_source,
+        ).toEqual(input.content.agent_source);
+      } finally {
+        stream.close();
+        messages.cleanupConnections();
+      }
+    },
+  );
+
   it("sends a plain POST and renders the run from the unified stream", async () => {
     localStorage.setItem("chat.streamMode", "unified");
     let streamController!: ReadableStreamDefaultController<Uint8Array>;

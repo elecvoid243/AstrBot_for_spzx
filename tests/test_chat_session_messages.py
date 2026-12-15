@@ -268,7 +268,191 @@ async def wait_until(predicate):
     raise AssertionError("Timed out waiting for chat execution")
 
 
+async def start_chat(messaging, sid, text):
+    """Submit an ordinary user's message on the unified ChatUI route.
+
+    Args:
+        messaging: Isolated ChatUI fixture.
+        sid: Owned session ID.
+        text: Human request.
+
+    Returns:
+        Admitted run ID.
+    """
+    response = await messaging.client.post(
+        "/api/v1/chat/send",
+        headers=messaging.headers,
+        json={"session_id": sid, "content": [{"type": "plain", "text": text}]},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["data"]["run_id"]
+
+
+async def read_run_timeline(stream, sid, run_id):
+    """Read unified frames for one session including all overlapping inputs.
+
+    Args:
+        stream: Live or resumed unified event stream.
+        sid: Session under observation.
+        run_id: Main run whose end closes the observation window.
+
+    Returns:
+        Session frames up to and including the main run's end.
+    """
+    timeline = []
+    while True:
+        frame = json.loads((await asyncio.wait_for(anext(stream), 12))[6:])
+        if frame.get("session_id") != sid:
+            continue
+        timeline.append(frame)
+        if frame["type"] == "end" and frame["message_id"] == run_id:
+            return timeline
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize("delegated", [3, 0, 1], ids=["shared", "independent", "mixed"])
+async def test_concurrent_worker_reports_to_waiting_commander(
+    messaging, monkeypatch, delegated
+):
+    """Match simultaneous reports to real receipts, model input and saved messages.
+
+    Args:
+        messaging: Isolated ChatUI with real Agent tools and storage.
+        monkeypatch: Observe the start of the real wait without changing its result.
+        delegated: Number of workers started by A instead of the user.
+    """
+    m = messaging
+    for label in "CD":
+        sid = (
+            await m.client.get("/api/v1/chat/sessions/new", headers=m.headers)
+        ).json()["data"]["session_id"]
+        await m.db.update_platform_session(sid, display_name=label)
+        m.ids.append(sid)
+    a, *workers = m.ids
+    labels = dict(zip(workers, "BCD", strict=True))
+    m.core.astrbot_config["session_messages"]["max_chain_sends"] = 6
+    ready = set()
+    waiting = asyncio.Event()
+    release = asyncio.Event()
+    receipts = {}
+    reported = asyncio.Event()
+    final_inputs = []
+    wait = WaitForChatMessageTool.call
+
+    async def observe_wait(tool, context, **kwargs):
+        waiting.set()
+        return await wait(tool, context, **kwargs)
+
+    monkeypatch.setattr(WaitForChatMessageTool, "call", observe_wait)
+
+    async def respond(kwargs):
+        contexts = kwargs.get("contexts", [])
+        text = json.dumps([kwargs.get("prompt"), contexts], ensure_ascii=False)
+        results = [item["content"] for item in contexts if item["role"] == "tool"]
+        if "COMMANDER_START" in text:
+            if len(results) < delegated:
+                sid = workers[len(results)]
+                return tool_call(
+                    "send_chat_message",
+                    {"session_id": sid, "text": "TASK_" + labels[sid]},
+                )
+            # Keep A busy until every sender has received its tool result.
+            if len(results) > delegated:
+                await asyncio.wait_for(reported.wait(), 10)
+            expected = sum(not r.startswith("error:") for r in receipts.values())
+            if len(results) == delegated or (
+                text.count("REPORT_") < expected and len(results) < delegated + 3
+            ):
+                return tool_call("wait_for_chat_message", {"timeout_seconds": 5})
+            if delegated == 3 and "over budget" not in text:
+                return tool_call(
+                    "send_chat_message",
+                    {"session_id": workers[0], "text": "over budget"},
+                )
+            final_inputs.append(results)
+            return LLMResponse(role="assistant", completion_text="reports received")
+        sid = next(sid for sid, label in labels.items() if "TASK_" + label in text)
+        if not results:
+            ready.add(sid)
+            if len(ready) == 3:
+                release.set()
+            await asyncio.wait_for(release.wait(), 10)
+            await asyncio.wait_for(waiting.wait(), 10)
+            return tool_call(
+                "send_chat_message", {"session_id": a, "text": "REPORT_" + labels[sid]}
+            )
+        receipts[sid] = results[-1]
+        if len(receipts) == 3:
+            reported.set()
+        return LLMResponse(role="assistant", completion_text="report attempted")
+
+    m.providers["gpt-mini"] = ControlledProvider("gpt-mini", respond)
+    m.core.provider_manager.inst_map.update(m.providers)
+    owner = m.user["resource_owner"]
+    hub = m.service.unified_stream_hub
+    live = hub.stream(hub.connect(owner))
+    try:
+        commander = await start_chat(m, a, "COMMANDER_START")
+        await asyncio.gather(
+            *(start_chat(m, sid, "TASK_" + labels[sid]) for sid in workers[delegated:])
+        )
+        frames = await read_run_timeline(live, a, commander)
+        await wait_until(lambda: not m.service.chat_runs_by_session)
+    finally:
+        await live.aclose()
+    history = (
+        await m.client.get(f"/api/v1/chat/sessions/{a}", headers=m.headers)
+    ).json()["data"]["history"]
+    assert receipts.keys() == labels.keys()
+    busy = "error: Target is busy with another automatic message chain"
+    accepted = {sid: json.loads(r) for sid, r in receipts.items() if r != busy}
+    # Pre-inbox exclusivity baseline. Replace when independent chains may coexist.
+    if delegated:
+        assert set(accepted) == set(workers[:delegated])
+    else:
+        assert len(accepted) == 1
+    (results,) = final_inputs
+    for index in range(delegated):
+        dispatch = json.loads(results[index])
+        assert dispatch["status"] == "accepted"
+        assert dispatch["session_id"] == workers[index]
+    if delegated == 3:
+        assert results[-1] == "error: Automatic message chain limit reached (6 sends)"
+    model_input = "\n".join(results)
+    assert model_input.count("REPORT_") == len(accepted)
+    reports = model_input.split("[Agent message; server-verified source: ")[1:]
+    assert len(reports) == len(accepted)
+    for report in reports:
+        source, body = report.split("]\n", 1)
+        identity = json.loads(source)
+        assert identity["account_id"] == m.user["account_id"]
+        sid = identity["session_id"]
+        assert sid in accepted
+        assert "REPORT_" + labels[sid] in body
+    incoming = [row for row in history if row["content"].get("agent_source")]
+    announced = [
+        frame["data"]["input_message"]
+        for frame in frames
+        if frame["type"] == "run_started" and frame["message_id"] != commander
+    ]
+    for rows in (incoming, announced):
+        assert len(rows) == len(accepted)
+        assert {row["content"]["agent_source"]["session_id"] for row in rows} == set(
+            accepted
+        )
+        for row in rows:
+            sid = row["content"]["agent_source"]["session_id"]
+            assert accepted[sid]["status"] == "accepted_follow_up"
+            assert accepted[sid]["session_id"] == a
+            assert accepted[sid]["input_message_id"] == row["id"]
+            assert row["content"]["message"] == [
+                {"type": "plain", "text": "REPORT_" + labels[sid]}
+            ]
+            assert model_input.count("REPORT_" + labels[sid]) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("visible_reply", [False, True], ids=["work-only", "reply"])
 @pytest.mark.parametrize(
     "failure_mode",
     [
@@ -281,7 +465,7 @@ async def wait_until(predicate):
     ],
 )
 async def test_failed_delivery_does_not_claim_a_running_recipient(
-    messaging, monkeypatch, failure_mode
+    messaging, monkeypatch, failure_mode, visible_reply
 ):
     """A failed A send must leave B available for an independent C chain.
 
@@ -290,6 +474,7 @@ async def test_failed_delivery_does_not_claim_a_running_recipient(
         monkeypatch: Injects an exception before queue acceptance.
         failure_mode: Configuration rejection, queue saturation, enqueue failure,
             or delayed rejection overlapping a different successful chain.
+        visible_reply: Whether the tool sends a visible reply before the follow-up.
     """
     m = messaging
     a, b = m.ids
@@ -303,9 +488,12 @@ async def test_failed_delivery_does_not_claim_a_running_recipient(
 
     class HoldRecipient(FunctionTool):
         async def call(self, context, **kwargs):
+            if visible_reply:
+                event = context.context.event
+                await event.send(event.plain_result("Progress before C"))
             entered.set()
             await release.wait()
-            return "recipient released"
+            return await WaitForChatMessageTool().call(context, timeout_seconds=3)
 
     m.context.add_llm_tools(
         HoldRecipient(
@@ -332,18 +520,13 @@ async def test_failed_delivery_does_not_claim_a_running_recipient(
         json={"selected_provider": "gpt-mini", "selected_model": "gpt-4o-mini"},
     )
     assert selected.json()["status"] == "ok"
-    human = asyncio.create_task(
-        m.client.post(
-            "/api/v1/chat",
-            headers=m.headers,
-            json={"session_id": b, "message": "human starts B"},
-        )
-    )
+    owner = m.user["resource_owner"]
+    hub = m.service.unified_stream_hub
+    live = hub.stream(hub.connect(owner))
+    human = await start_chat(m, b, "human starts B")
     try:
         await asyncio.wait_for(entered.wait(), 5)
         recipient = m.events[0]
-        observed = asyncio.Queue()
-        m.service.chat_runs[recipient.message_obj.message_id].subscribers.add(observed)
         account = DashboardPrincipal(
             m.user["account_id"],
             m.user["resource_owner"],
@@ -503,30 +686,53 @@ async def test_failed_delivery_does_not_claim_a_running_recipient(
         )
         assert committed.count == 1
         assert recipient.get_extra("_session_message_chain") is committed
-        from astrbot.core.pipeline.process_stage.follow_up import _ACTIVE_AGENT_RUNNERS
-
-        runner = _ACTIVE_AGENT_RUNNERS[recipient.unified_msg_origin]
-        await wait_until(lambda: bool(runner._pending_follow_ups))
         release.set()
-        assert "C message received" in (await asyncio.wait_for(human, 5)).text
+        frames = await read_run_timeline(live, b, human)
         history = (
             await m.client.get(f"/api/v1/chat/sessions/{b}", headers=m.headers)
         ).json()["data"]["history"]
         incoming = [row for row in history if row["content"].get("agent_source")]
         assert len(incoming) == 1
         assert incoming[0]["content"]["agent_source"]["session_id"] == c
-        boundaries = []
-        while not observed.empty():
-            item = observed.get_nowait()
-            if item is not None and item[1].get("type") == "message_segment":
-                boundaries.append(item[1]["data"]["user"])
-        assert len(boundaries) == 1
-        assert boundaries[0]["content"]["agent_source"]["session_id"] == c
+        assert incoming[0]["id"] == accepted["input_message_id"]
+        assert [row["content"]["type"] for row in history] == (
+            ["user", "bot", "user", "bot"] if visible_reply else ["user", "user", "bot"]
+        )
+        assert "C message received" in json.dumps(history[-1])
+        assert "hold_recipient" in json.dumps(history[-1])
+        assert "independent C message" in json.dumps(provider.calls[-1])
+        cursor = next(
+            frame["seq"] for frame in frames if frame["type"] == "run_started"
+        )
+        replay = hub.stream(hub.connect(owner, hub.epoch, {b: cursor}))
+        try:
+            replayed = await read_run_timeline(replay, b, human)
+        finally:
+            await replay.aclose()
+        for timeline in (frames, replayed):
+            for rejected in ("failed A message", "second C send fails"):
+                assert rejected not in json.dumps([timeline, history, provider.calls])
+            inputs = [
+                frame["data"]["input_message"]
+                for frame in timeline
+                if frame["type"] == "run_started" and frame["message_id"] != human
+            ]
+            assert [item["id"] for item in inputs] == [incoming[0]["id"]]
+            assert inputs[0]["content"]["agent_source"]["session_id"] == c
+            segments = [
+                frame["data"]
+                for frame in timeline
+                if frame["type"] == "message_segment"
+            ]
+            assert len(segments) == int(visible_reply)
+            if visible_reply:
+                assert segments[0]["user"]["id"] == incoming[0]["id"]
+                assert segments[0]["previous"]["id"] == history[1]["id"]
+                assert "Progress before C" in json.dumps(history[1])
     finally:
         m.core.provider_manager.inst_map["gpt-mini"] = provider
         release.set()
-        if not human.done():
-            await asyncio.wait_for(asyncio.shield(human), 5)
+        await live.aclose()
         await asyncio.gather(*m.tasks, return_exceptions=True)
 
 

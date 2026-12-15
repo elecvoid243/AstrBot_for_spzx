@@ -20,7 +20,7 @@ import {
   type FileBrowserFetchState,
 } from "@/composables/useSpcodeFileBrowser";
 import type { FileReferenceNavigation } from "@/composables/fileReference";
-import { parentOf } from "@/composables/useSpcodeDirectoryBrowser";
+import { parentOf } from "@/composables/useDirectoryBrowser";
 import { useSpcodeFileSearch } from "@/composables/useSpcodeFileSearch";
 import type { SpcodeFileBrowserEntry } from "@/composables/parseSpcodeFileBrowser";
 import type { UseSpcodeGitLog } from "@/composables/useSpcodeGitLog";

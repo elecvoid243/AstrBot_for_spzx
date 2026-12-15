@@ -4333,6 +4333,26 @@ paths:
         "200":
           $ref: "#/components/responses/Ok"
 
+  /api/v1/chat/host-directories:
+    get:
+      tags: [Chat]
+      summary: Browse host directories as a signed-in Dashboard administrator
+      operationId: browseHostDirectories
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: path
+          in: query
+          description: Absolute directory path. Defaults to the host account's home.
+          schema: {type: string}
+        - name: drives
+          in: query
+          description: Return mounted roots instead of listing directory entries.
+          schema: {type: boolean, default: false}
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
   /api/v1/chat/projects:
     get:
       tags: [Chat]
@@ -12954,8 +12974,8 @@ components:
           type: string
         workspace_type:
           type: string
-          enum: [session, project, custom]
-          description: Workspace mode. API key callers may use only session or project; project is the default.
+          enum: [project, custom]
+          description: Shared workspace mode. API keys support only the default project mode.
         workspace_path:
           type: string
           description: Dashboard-only custom workspace path. API key callers cannot set this field.

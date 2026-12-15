@@ -527,9 +527,9 @@ export type ChatProjectRequest = {
     emoji?: string;
     description?: string;
     /**
-     * Workspace mode. API key callers may use only session or project; project is the default.
+     * Shared workspace mode. API keys support only the default project mode.
      */
-    workspace_type?: 'session' | 'project' | 'custom';
+    workspace_type?: 'project' | 'custom';
     /**
      * Dashboard-only custom workspace path. API key callers cannot set this field.
      */
@@ -545,9 +545,9 @@ export type ChatProjectRequest = {
 };
 
 /**
- * Workspace mode. API key callers may use only session or project; project is the default.
+ * Shared workspace mode. API keys support only the default project mode.
  */
-export type workspace_type = 'session' | 'project' | 'custom';
+export type workspace_type = 'project' | 'custom';
 
 export type ChatRequest = {
     /**
@@ -4475,6 +4475,23 @@ export type ListChatSideThreadsData = {
 export type ListChatSideThreadsResponse = (SuccessEnvelope);
 
 export type ListChatSideThreadsError = unknown;
+
+export type BrowseHostDirectoriesData = {
+    query?: {
+        /**
+         * Return mounted roots instead of listing directory entries.
+         */
+        drives?: boolean;
+        /**
+         * Absolute directory path. Defaults to the host account's home.
+         */
+        path?: string;
+    };
+};
+
+export type BrowseHostDirectoriesResponse = (SuccessEnvelope);
+
+export type BrowseHostDirectoriesError = unknown;
 
 export type ListChatProjectsResponse = (SuccessEnvelope);
 

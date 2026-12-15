@@ -1,29 +1,10 @@
-<!--
-  Author: elecvoid243, 2026-08-15
-  Spec: D:\AstrbotWorkSpace\spcode-目录选择器设计方案.md §4.2 / §4.3
-
-  ProjectDirectoryBrowser — 应用内目录选择对话框（spcode "打开文件浏览器"）。
-
-  浏览器只列目录，所选路径一律来自后端 file-browser / home-directory 端点
-  返回的绝对路径，前端不拼接、不规范化。双击进入目录、单击选中；底部
-  "选择此文件夹" 把 selectedPath ?? currentPath 通过 `select` 事件回传父级。
-
-  交互细节约定（spec §4.3）：
-    - 打开时 goHome() 定位宿主 home；失败保持空列表 + 错误提示
-    - 盘根 / POSIX 根 "/" 时禁用"上级"按钮
-    - 空目录显示"此文件夹为空"；truncated 显示截断提示
-    - 后端 reason（path_not_found / permission_denied）映射为中文提示，
-      不崩溃、可返回上级
--->
 <script setup lang="ts">
 import { computed, ref, watch, onBeforeUnmount } from "vue";
 import { useModuleI18n } from "@/i18n/composables";
-import type { SpcodeFileBrowserEntry } from "@/composables/parseSpcodeFileBrowser";
-import { useSpcodeDirectoryBrowser } from "@/composables/useSpcodeDirectoryBrowser";
+import { useDirectoryBrowser } from "@/composables/useDirectoryBrowser";
 
 const props = defineProps<{
   modelValue: boolean;
-  hostBrowsing?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -34,7 +15,7 @@ const emit = defineEmits<{
 
 const { tm } = useModuleI18n("features/chat");
 
-const browser = useSpcodeDirectoryBrowser(computed(() => !!props.hostBrowsing));
+const browser = useDirectoryBrowser();
 /** Currently clicked directory (null = the browsed folder itself is the pick). */
 const selectedPath = ref<string | null>(null);
 /** Manual jump input (absolute path, Enter or button triggers). */
@@ -66,6 +47,8 @@ watch(
   () => props.modelValue,
   (open) => {
     if (open) {
+      pathInput.value = "";
+      pathInputError.value = false;
       selectedPath.value = null;
       void browser.goHome();
     } else browser.cancel();
@@ -86,14 +69,6 @@ function close(): void {
   emit("update:modelValue", false);
 }
 
-function onSelectEntry(entry: SpcodeFileBrowserEntry): void {
-  selectedPath.value = entry.path;
-}
-
-function onEnterEntry(entry: SpcodeFileBrowserEntry): void {
-  void browser.openEntry(entry);
-}
-
 function onConfirm(): void {
   const pick = selectedPath.value ?? browser.currentPath.value;
   if (!pick) return;
@@ -103,8 +78,6 @@ function onConfirm(): void {
 
 const errorText = computed<string>(() => {
   switch (browser.error.value) {
-    case "spcode_unavailable":
-      return tm("spcodeProjectLoad.fileBrowser.reference.pluginUnavailable");
     case "path_not_found":
       return tm("spcodeProjectLoad.directoryBrowser.errorPathNotFound");
     case "permission_denied":
@@ -150,7 +123,7 @@ const errorText = computed<string>(() => {
             @click="browser.goUp"
           />
           <div class="breadcrumb d-flex align-center overflow-hidden">
-            <template v-if="browser.computerMode.value">
+            <template v-if="browser.computerMode.value && !browser.error.value">
               <span class="breadcrumb-seg breadcrumb-seg--static">
                 {{ tm("spcodeProjectLoad.directoryBrowser.computer") }}
               </span>
@@ -172,7 +145,7 @@ const errorText = computed<string>(() => {
                 <button
                   type="button"
                   class="breadcrumb-seg"
-                  @click="browser.openSegment(seg)"
+                  @click="browser.list(seg.path)"
                 >
                   {{ seg.label }}
                 </button>
@@ -297,8 +270,8 @@ const errorText = computed<string>(() => {
             rounded="md"
             class="dir-item"
             :class="{ 'dir-item--selected': selectedPath === entry.path }"
-            @click="onSelectEntry(entry)"
-            @dblclick="onEnterEntry(entry)"
+            @click="selectedPath = entry.path"
+            @dblclick="browser.list(entry.path)"
           >
             <template #prepend>
               <v-icon icon="mdi-folder-outline" size="small" class="mr-2" />
@@ -326,6 +299,7 @@ const errorText = computed<string>(() => {
           variant="tonal"
           data-testid="dir-confirm"
           :disabled="
+            !!browser.error.value ||
             browser.loading.value ||
             (!browser.currentPath.value && !selectedPath)
           "

@@ -5,7 +5,7 @@ import { computed, nextTick, ref, watch } from "vue";
 import { useModuleI18n } from "@/i18n/composables";
 import { pluginExtensionApi } from "@/api/v1";
 import type { SpcodeFileBrowserRawResponse } from "@/composables/parseSpcodeFileBrowser";
-import { buildBreadcrumbs } from "@/composables/useSpcodeDirectoryBrowser";
+import { buildBreadcrumbs } from "@/composables/useDirectoryBrowser";
 
 const props = defineProps<{
   currentPath: string;

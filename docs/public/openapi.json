@@ -9986,11 +9986,10 @@
           "workspace_type": {
             "type": "string",
             "enum": [
-              "session",
               "project",
               "custom"
             ],
-            "description": "Workspace mode. API key callers may use only session or project; project is the default."
+            "description": "Shared workspace mode. API keys support only the default project mode."
           },
           "workspace_path": {
             "type": "string",

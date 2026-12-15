@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import os
+from contextlib import suppress
+from pathlib import Path
 
+import psutil
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
@@ -48,6 +51,65 @@ async def _run(operation):
         return ok(result)
     except ChatUIProjectServiceError as exc:
         return error(str(exc))
+
+
+@router.get("/chat/host-directories")
+def browse_host_directories(
+    request: Request,
+    path: str | None = None,
+    drives: bool = False,
+    _username: str = Depends(require_dashboard_user),
+):
+    """List immediate directories for the administrator's workspace picker.
+
+    Args:
+        request: Authenticated Dashboard request.
+        path: Absolute host path. Defaults to the host account's home.
+        drives: List mounted roots instead of browsing a path.
+        _username: Authenticated Dashboard identity.
+
+    Returns:
+        Directory names and absolute paths, or a picker error code.
+
+    Raises:
+        HTTPException: If the caller is not a signed-in administrator.
+    """
+    if request.state.dashboard_account.role != "admin":
+        raise HTTPException(403, "Administrator access required")
+
+    try:
+        if drives:
+            roots = set()
+            for part in psutil.disk_partitions():
+                # An empty optical drive can raise OSError on Windows.
+                with suppress(OSError):
+                    if Path(part.mountpoint).is_dir():
+                        roots.add(part.mountpoint)
+            if os.name != "nt":
+                roots.add("/")
+            return ok({"drives": sorted(roots)})
+        directory = Path.home() if path is None else Path(path)
+        if not directory.is_absolute():
+            return error("path_not_found")
+        directory = directory.resolve(strict=True)
+        entries = []
+        truncated = False
+        for child in directory.iterdir():
+            try:
+                if child.is_symlink() or not child.is_dir():
+                    continue
+            except OSError:
+                continue
+            if len(entries) == 1000:
+                truncated = True
+                break
+            entries.append({"name": child.name, "path": str(child)})
+        entries.sort(key=lambda entry: entry["name"].casefold())
+        return ok({"path": str(directory), "entries": entries, "truncated": truncated})
+    except PermissionError:
+        return error("permission_denied")
+    except (OSError, RuntimeError, ValueError):
+        return error("path_not_found")
 
 
 @router.get("/chat/projects")

@@ -8,7 +8,7 @@
 
 import { mount, type VueWrapper } from "@vue/test-utils";
 import { computed, defineComponent, nextTick } from "vue";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
 import ProjectLoadDialog from "./ProjectLoadDialog.vue";
 import { SPCODE_SESSION_KEY } from "@/composables/useSpcodeSession";
@@ -146,6 +146,18 @@ describe("ProjectLoadDialog project mode", () => {
 });
 
 describe("ProjectLoadDialog in-app file browser", () => {
+  beforeEach(() => {
+    localStorage.setItem("role", "admin");
+    return () => localStorage.removeItem("role");
+  });
+
+  it("hides host browsing for ordinary accounts", async () => {
+    localStorage.setItem("role", "user");
+    const wrapper = mountDialog();
+    await openDialog(wrapper);
+    expect(wrapper.find('[data-testid="browse-directory"]').exists()).toBe(false);
+  });
+
   it("browse button opens the browser and a picked path fills the field", async () => {
     const wrapper = mountDialog();
     await openDialog(wrapper);

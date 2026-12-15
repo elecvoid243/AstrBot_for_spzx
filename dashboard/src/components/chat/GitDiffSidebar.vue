@@ -119,7 +119,7 @@ import GitDiffBodyContent from "@/components/chat/message_list_comps/GitDiffBody
 import FileBrowserView from "@/components/chat/message_list_comps/FileBrowserView.vue";
 import { useSpcodeFileBrowser } from "@/composables/useSpcodeFileBrowser";
 import type { FileReferenceNavigation } from "@/composables/fileReference";
-import { parentOf } from "@/composables/useSpcodeDirectoryBrowser";
+import { parentOf } from "@/composables/useDirectoryBrowser";
 import ProjectDirectoryBrowser from "./ProjectDirectoryBrowser.vue";
 import { useRecentFiles } from "@/composables/useRecentFiles";
 import { useOpenOnDisk } from "@/composables/useOpenOnDisk";
@@ -6754,7 +6754,6 @@ watch(
   </Teleport>
   <ProjectDirectoryBrowser
     v-model="hostDirectoryPickerOpen"
-    host-browsing
     @select="openHostPath"
   />
 </template>

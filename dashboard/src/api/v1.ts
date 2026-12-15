@@ -1305,6 +1305,12 @@ export const chatApi = {
   sendThreadMessageUrl(threadId: string) {
     return `/api/v1/chat/threads/${encodeURIComponent(threadId)}/messages`;
   },
+  browseHostDirectories(query: { path?: string; drives?: boolean } = {}) {
+    return typed<
+      | { drives: string[] }
+      | { path: string; entries: { name: string; path: string }[]; truncated: boolean }
+    >(openApiV1.browseHostDirectories({ query }));
+  },
   listProjects() {
     return typed<any>(openApiV1.listChatProjects());
   },

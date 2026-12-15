@@ -119,6 +119,7 @@ const submitLabel = computed(() => {
 const dialogOpen = ref(false);
 const path = ref("");
 // 应用内目录选择器开关(2026-08-15):"浏览…"按钮打开它,选中绝对路径回填 path。
+const canBrowse = localStorage.getItem("role") === "admin";
 const browserOpen = ref(false);
 
 // Shared recent-path history (localStorage-backed singleton); also fed
@@ -289,6 +290,7 @@ async function onConfirm(): Promise<void> {
           >
             <template #append-inner>
               <v-btn
+                v-if="canBrowse"
                 icon="mdi-folder-search-outline"
                 variant="text"
                 size="small"

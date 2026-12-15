@@ -207,12 +207,9 @@ class ChatProjectRequest(OpenModel):
     title: str | None = None
     emoji: str | None = None
     description: str | None = None
-    workspace_type: str | None = Field(
+    workspace_type: Literal["project", "custom"] | None = Field(
         default=None,
-        description=(
-            "Workspace mode. API key callers may use only session or project; "
-            "project is the default."
-        ),
+        description="Shared workspace mode. API keys support only the default project mode.",
     )
     workspace_path: str | None = Field(
         default=None,

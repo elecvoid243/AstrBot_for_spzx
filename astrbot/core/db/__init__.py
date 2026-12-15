@@ -68,6 +68,7 @@ class BaseDatabase(abc.ABC):
         )
         # Account bootstrap must not race replacement of the restored identities.
         self.dashboard_account_lock = asyncio.Lock()
+        self._initialize_lock = asyncio.Lock()
 
     async def initialize(self) -> None:
         """初始化数据库连接"""
@@ -76,8 +77,10 @@ class BaseDatabase(abc.ABC):
     async def get_db(self) -> T.AsyncGenerator[AsyncSession, None]:
         """Get a database session."""
         if not self.inited:
-            await self.initialize()
-            self.inited = True
+            async with self._initialize_lock:
+                if not self.inited:
+                    await self.initialize()
+                    self.inited = True
         async with self.AsyncSessionLocal() as session:
             yield session
 
@@ -1142,7 +1145,7 @@ class BaseDatabase(abc.ABC):
         title: str,
         emoji: str | None = "📁",
         description: str | None = None,
-        workspace_type: str = "session",
+        workspace_type: str = "project",
         workspace_path: str | None = None,
     ) -> ChatUIProject:
         """Create a new ChatUI project."""

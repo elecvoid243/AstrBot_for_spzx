@@ -13,7 +13,6 @@ from astrbot.core.workspace import (
     API_KEY_USERNAME_PREFIX,
     WORKSPACE_TYPE_CUSTOM,
     WORKSPACE_TYPE_PROJECT,
-    WORKSPACE_TYPE_SESSION,
     normalize_project_workspace_type,
     normalize_workspace_path,
     parse_webchat_umo,
@@ -45,7 +44,6 @@ class ChatUIProjectService:
                 raise ChatUIProjectServiceError(
                     "API key projects cannot use custom workspaces"
                 )
-            payload = {**payload, "workspace_type": requested_workspace_type}
         title = payload.get("title")
         emoji = payload.get("emoji", "📁")
         description = payload.get("description")
@@ -58,18 +56,21 @@ class ChatUIProjectService:
         if not title:
             raise ChatUIProjectServiceError("Missing key: title")
 
-        project = await self.db.create_chatui_project(
-            creator=username,
-            title=title,
-            emoji=emoji,
-            description=description,
-            workspace_type=workspace_type,
-            workspace_path=workspace_path,
-            spcode_auto_load=spcode_auto_load,
-            spcode_force=spcode_force,
-            spcode_no_agentsmd=spcode_no_agentsmd,
-            spcode_no_codegraph=spcode_no_codegraph,
-        )
+        try:
+            project = await self.db.create_chatui_project(
+                creator=username,
+                title=title,
+                emoji=emoji,
+                description=description,
+                workspace_type=workspace_type,
+                workspace_path=workspace_path,
+                spcode_auto_load=spcode_auto_load,
+                spcode_force=spcode_force,
+                spcode_no_agentsmd=spcode_no_agentsmd,
+                spcode_no_codegraph=spcode_no_codegraph,
+            )
+        except (OSError, ValueError) as exc:
+            raise ChatUIProjectServiceError(str(exc)) from exc
         return self._serialize_project(project)
 
     async def list_projects(self, username: str) -> list[dict]:
@@ -120,18 +121,21 @@ class ChatUIProjectService:
                 fallback_type=project.workspace_type,
                 fallback_path=project.workspace_path,
             )
-        await self.db.update_chatui_project(
-            project_id=project_id,
-            title=payload.get("title"),
-            emoji=payload.get("emoji"),
-            description=payload.get("description"),
-            workspace_type=workspace_type,
-            workspace_path=workspace_path,
-            spcode_auto_load=payload.get("spcode_auto_load"),
-            spcode_force=payload.get("spcode_force"),
-            spcode_no_agentsmd=payload.get("spcode_no_agentsmd"),
-            spcode_no_codegraph=payload.get("spcode_no_codegraph"),
-        )
+        try:
+            await self.db.update_chatui_project(
+                project_id=project_id,
+                title=payload.get("title"),
+                emoji=payload.get("emoji"),
+                description=payload.get("description"),
+                workspace_type=workspace_type,
+                workspace_path=workspace_path,
+                spcode_auto_load=payload.get("spcode_auto_load"),
+                spcode_force=payload.get("spcode_force"),
+                spcode_no_agentsmd=payload.get("spcode_no_agentsmd"),
+                spcode_no_codegraph=payload.get("spcode_no_codegraph"),
+            )
+        except (OSError, ValueError) as exc:
+            raise ChatUIProjectServiceError(str(exc)) from exc
 
     async def delete_project(self, username: str, project_id: str | None) -> None:
         if not project_id:
@@ -650,23 +654,17 @@ class ChatUIProjectService:
     @staticmethod
     def _serialize_project(project) -> dict:
         workspace_type = normalize_project_workspace_type(
-            getattr(project, "workspace_type", WORKSPACE_TYPE_SESSION)
+            getattr(project, "workspace_type", WORKSPACE_TYPE_PROJECT)
         )
         workspace_path = normalize_workspace_path(
             getattr(project, "workspace_path", None)
         )
-        resolved_workspace_path = None
-        if workspace_type != WORKSPACE_TYPE_SESSION:
-            fallback_umo = f"webchat:FriendMessage:webchat!{project.creator}!default"
-            try:
-                resolved_workspace_path = str(
-                    resolve_project_workspace_root(
-                        project,
-                        fallback_umo=fallback_umo,
-                    )
-                )
-            except ValueError:
-                resolved_workspace_path = None
+        try:
+            resolved_workspace_path = str(
+                resolve_project_workspace_root(project, fallback_umo="")
+            )
+        except (ValueError, OSError, RuntimeError):
+            resolved_workspace_path = None
         return {
             "project_id": project.project_id,
             "title": project.title,
@@ -721,46 +719,31 @@ class ChatUIProjectService:
             Normalized workspace type and path.
 
         Raises:
-            ChatUIProjectServiceError: If a custom or project workspace has no
-                usable path, or the project path does not exist / is not a
-                directory.
+            ChatUIProjectServiceError: If the mode or custom directory is invalid.
         """
-        workspace_type = normalize_project_workspace_type(
-            payload.get("workspace_type", fallback_type or WORKSPACE_TYPE_SESSION)
+        workspace_type = payload.get(
+            "workspace_type", fallback_type or WORKSPACE_TYPE_PROJECT
         )
-        raw_path = payload.get("workspace_path", fallback_path)
+        if workspace_type not in (WORKSPACE_TYPE_PROJECT, WORKSPACE_TYPE_CUSTOM):
+            raise ChatUIProjectServiceError("Invalid project workspace type")
+        raw_path = payload.get(
+            "workspace_path",
+            fallback_path if workspace_type == WORKSPACE_TYPE_CUSTOM else None,
+        )
         workspace_path = normalize_workspace_path(raw_path)
 
-        if workspace_type == WORKSPACE_TYPE_SESSION:
-            workspace_path = None
-            return workspace_type, workspace_path
-
         if workspace_type == WORKSPACE_TYPE_PROJECT:
-            # spcode 集成:显式提供的路径必须存在且为目录;完全未提供路径时
-            # 使用托管 project 工作区(API key 调用方禁止自定义路径,只能走这里)。
-            if workspace_path is None:
-                if raw_path is not None:
-                    # Provided explicitly but blank / unusable.
-                    raise ChatUIProjectServiceError("Project workspace requires a path")
-                return workspace_type, None
-            try:
-                workspace_root = workspace_path_to_root(workspace_path)
-            except ValueError as exc:
-                raise ChatUIProjectServiceError(str(exc)) from exc
-            if not workspace_root.exists():
-                raise ChatUIProjectServiceError("Project workspace path does not exist")
-            if not workspace_root.is_dir():
+            if raw_path is not None:
                 raise ChatUIProjectServiceError(
-                    "Project workspace path must be a directory"
+                    "Select custom mode to specify a workspace path"
                 )
-            return workspace_type, workspace_path
+            return workspace_type, None
 
-        # workspace_type == WORKSPACE_TYPE_CUSTOM
         if not workspace_path:
             raise ChatUIProjectServiceError("Custom workspace requires a path")
         try:
             workspace_root = workspace_path_to_root(workspace_path)
-        except ValueError as exc:
+        except (ValueError, OSError, RuntimeError) as exc:
             raise ChatUIProjectServiceError(str(exc)) from exc
         if not workspace_root.exists():
             raise ChatUIProjectServiceError("Custom workspace path does not exist")

@@ -196,6 +196,10 @@ class WorkspaceUnavailable(PermissionError):
     """The selected directory cannot be used by this run."""
 
 
+class PlatformWorkspaceDenied(WorkspaceUnavailable):
+    """The sender cannot access a bound group's local runtime."""
+
+
 @dataclass(frozen=True)
 class RunWorkspace:
     """Directory selection for a run. Access policy is evaluated separately."""
@@ -326,6 +330,42 @@ def can_use_platform_workspace(event: Any, plugin_context: Any) -> bool:
     )
 
 
+def history_origin(event: Any) -> str:
+    """Return the key for private model history without changing message routing.
+
+    Args:
+        event: The event whose workspace has already been selected.
+
+    Returns:
+        A non-UMO key for an administrator's bound group turn, otherwise the UMO.
+    """
+    if getattr(event, "platform_workspace_history", False) is True:
+        return f"platform-workspace/{event.unified_msg_origin}"
+    return event.unified_msg_origin
+
+
+async def command_history_origin(event: Any, plugin_context: Any) -> str:
+    """Select the same history as a model turn for a conversation command.
+
+    Args:
+        event: The command sender and message source.
+        plugin_context: Current services and profile.
+
+    Returns:
+        The history key, including when a bound directory is offline.
+    """
+    if can_use_platform_workspace(
+        event, plugin_context
+    ) and event.unified_msg_origin.partition(":")[2].startswith("GroupMessage:"):
+        try:
+            await workspace_for_event(
+                event, plugin_context.get_db(), plugin_context=plugin_context
+            )
+        except WorkspaceUnavailable:
+            pass
+    return history_origin(event)
+
+
 async def workspace_for_event(
     event: Any, db: BaseDatabase | None = None, *, plugin_context: Any = None
 ) -> RunWorkspace:
@@ -346,14 +386,23 @@ async def workspace_for_event(
     if not isinstance(selected, RunWorkspace | WorkspaceUnavailable):
         try:
             umo = event.unified_msg_origin
+            event.platform_workspace_history = False
+            admin = db is not None and can_use_platform_workspace(event, plugin_context)
+            group = not umo.startswith("webchat:") and umo.partition(":")[2].startswith(
+                "GroupMessage:"
+            )
             binding = (
                 await db.get_preference("umo", umo, PLATFORM_WORKSPACE_KEY)
-                if db is not None and can_use_platform_workspace(event, plugin_context)
+                if db is not None and (admin or group)
                 else None
             )
             if binding is None:
                 selected = await resolve_run_workspace(umo, db)
+            elif not admin:
+                # A different default cwd cannot confine absolute paths or shell commands.
+                selected = PlatformWorkspaceDenied("Platform workspace access denied")
             else:
+                event.platform_workspace_history = group
                 root = Path(binding.value["val"])
                 selected = RunWorkspace(root, root, platform_bound=True)
                 selected.validate()
@@ -361,6 +410,8 @@ async def workspace_for_event(
             event.run_workspace = WorkspaceUnavailable("Workspace unavailable")
             raise WorkspaceUnavailable("Workspace unavailable") from exc
         event.run_workspace = selected
+    if isinstance(selected, PlatformWorkspaceDenied):
+        raise PlatformWorkspaceDenied("Platform workspace access denied")
     if isinstance(selected, WorkspaceUnavailable):
         raise WorkspaceUnavailable("Workspace unavailable")
     selected.validate()

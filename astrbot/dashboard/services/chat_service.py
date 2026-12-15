@@ -6411,6 +6411,9 @@ class ChatService:
         await self.db.remove_preference(
             "webchat_session", session_id, "model_selection"
         )
+        await self.db.remove_preference(
+            "webchat_session", session_id, "last_run_workspace"
+        )
         await self.db.delete_platform_session(session_id)
 
     async def delete_webchat_session(self, username: str, session_id: str) -> None:

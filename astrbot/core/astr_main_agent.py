@@ -165,6 +165,7 @@ from astrbot.core.utils.webchat_access import DashboardPrincipal
 from astrbot.core.workspace import (
     RunWorkspace,
     WorkspaceUnavailable,
+    parse_webchat_umo,
     resolve_workspace_root_for_umo,
     workspace_for_event,
 )
@@ -2495,6 +2496,35 @@ async def build_main_agent(
         )
         req.extra_user_content_parts.append(TextPart(text=workspace_reminder))
         _record_prompt_provenance(req, "environment", workspace_reminder)
+
+    # Only a newly built main turn advances the directory remembered for a
+    # session. Consumed follow-ups stay on their existing runner and side
+    # chats cannot consume the main session's one-time notice.
+    selected = event.run_workspace
+    origin = parse_webchat_umo(event.unified_msg_origin)
+    if (
+        isinstance(selected, RunWorkspace)
+        and isinstance(db, BaseDatabase)
+        and origin
+        and selected.session_id == origin[1]
+    ):
+        key = ("webchat_session", origin[1], "last_run_workspace")
+        previous = await db.get_preference(*key)
+        identity = {"owner": origin[0], "cwd": str(selected.cwd)}
+        if previous is None or previous.value != identity:
+            if previous and previous.value.get("owner") == origin[0]:
+                notice = (
+                    "<system_reminder>Workspace changed for this run. "
+                    f"Previous working directory: `{previous.value['cwd']}`. "
+                    f"Current working directory: `{selected.cwd}`. "
+                    "Earlier paths and file contents may be stale. Recheck them "
+                    "against the current workspace before use.</system_reminder>"
+                )
+                req.extra_user_content_parts.append(
+                    TextPart(text=notice).mark_as_temp()
+                )
+                _record_prompt_provenance(req, "environment", notice)
+            await db.insert_preference_or_update(*key, identity)
 
     action_type = event.get_extra("action_type")
     if action_type == "live":

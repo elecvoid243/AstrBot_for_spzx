@@ -347,6 +347,8 @@
     "remote": "远端",
     "local": "本地",
     "finished": "{count}/{total} 已结束",
+    "idleSessions": "{count}/{total} 会话空闲",
+    "endedOrIdle": "{count}/{total} 已结束或空闲",
     "target": "目标 {index}",
     "completed": "执行完成",
     "failed": "执行失败",

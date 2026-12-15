@@ -8172,7 +8172,7 @@ class ChatService:
             parent_cfg = self.core_lifecycle.astrbot_config_mgr.get_conf(parent_umo)
             default_mode = resolve_file_access_default(parent_cfg)
         except Exception:
-            default_mode = FileAccessMode.FULL
+            default_mode = FileAccessMode.READONLY
         await load_mode_for_umo(parent_umo)
         previous_mode = get_mode_for_umo(thread_umo, default=default_mode)
         new_mode = get_mode_for_umo(parent_umo, default=default_mode)
@@ -8191,8 +8191,7 @@ class ChatService:
                 )
         try:
             roots = await get_custom_roots(parent_umo)
-            if roots:
-                await set_custom_roots(thread_umo, roots)
+            await set_custom_roots(thread_umo, roots)
         except Exception as exc:
             logger.warning(
                 "Failed to inherit file-access roots for side thread %s: %s",

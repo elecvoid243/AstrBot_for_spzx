@@ -12,6 +12,7 @@ from astrbot.core import file_token_service, sp
 from astrbot.core.db.po import (
     Attachment,
     ChatSessionCreation,
+    ChatSessionRemoteReservation,
     ChatUIProject,
     ConversationV2,
     CronJob,
@@ -550,6 +551,10 @@ async def delete_account_data(app, account: DashboardAccount) -> None:
             (ProjectTodo, col(ProjectTodo.project_id).in_(project_ids)),
             (ChatUIProject, ChatUIProject.creator == owner),
             (ChatSessionCreation, ChatSessionCreation.owner == owner),
+            (
+                ChatSessionRemoteReservation,
+                ChatSessionRemoteReservation.account_id == account.account_id,
+            ),
             (
                 PlatformSession,
                 (PlatformSession.creator == owner)

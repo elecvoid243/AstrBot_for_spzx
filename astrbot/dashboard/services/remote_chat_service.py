@@ -22,6 +22,7 @@ from astrbot.core.config.astrbot_config import AstrBotConfig
 from astrbot.core.db import BaseDatabase
 from astrbot.core.db.po import (
     ChatSessionCreation,
+    ChatSessionRemoteReservation,
     DashboardAccount,
     RemoteChatAttachment,
     RemoteChatConnection,
@@ -257,8 +258,33 @@ class RemoteChatService:
                 "Remote instance does not support shared chain control"
             )
         channel_id = opened["channel_id"]
+
+        async def reserve(limit: int, request_id: str, consume: bool) -> dict:
+            """Persist the origin's decision before releasing it to a peer.
+
+            Args:
+                limit: Tightest current participant limit.
+                request_id: Private identity from the control channel.
+                consume: Whether to reserve a send or only tighten the limit.
+
+            Returns:
+                The original decision, including on a repeated poll.
+            """
+            result = await chain.reserve(limit, request_id, consume)
+            if chain.control is None and request_id in chain.decisions:
+                async with self.db.get_db() as connection, connection.begin():
+                    await connection.merge(
+                        ChatSessionRemoteReservation(
+                            account_id=principal.account_id,
+                            chain_id=chain.chain_id,
+                            request_id=request_id,
+                            decision=result,
+                        )
+                    )
+            return result
+
         # Joining a stricter participant tightens the authority before delivering.
-        decision = await chain.reserve(
+        decision = await reserve(
             min(self.chat.require_session_message_limit(), opened["limit"]),
             str(uuid4()),
             False,
@@ -305,7 +331,7 @@ class RemoteChatService:
                             raise ChatServiceError(
                                 "Source execution was stopped by the user"
                             )
-                        result = await chain.reserve(
+                        result = await reserve(
                             min(
                                 self.chat.require_session_message_limit(),
                                 item["limit"],

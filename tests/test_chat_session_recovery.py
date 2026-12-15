@@ -1,0 +1,431 @@
+"""Ordinary Agent deliveries across Dashboard restarts on one SQLite database."""
+
+import asyncio
+import json
+from contextlib import asynccontextmanager
+
+import httpx
+import pytest
+
+from astrbot.builtin_stars.session_messages.tools import SendChatMessageTool
+from astrbot.core.agent.run_context import ContextWrapper
+from astrbot.core.agent.tool import current_tool_invocation
+from astrbot.core.astr_agent_context import AstrAgentContext
+from astrbot.core.platform.sources.webchat.webchat_queue_mgr import webchat_queue_mgr
+from astrbot.core.provider.entities import LLMResponse
+from astrbot.core.utils.webchat_access import DashboardPrincipal
+from astrbot.dashboard.server import AstrBotDashboard
+from tests.test_chat_session_messages import (
+    ControlledProvider,
+    messaging_runtime,
+    read_run_timeline,
+    tool_call,
+    wait_until,
+)
+from tests.test_multi_user_chat import account_dashboard as account_dashboard
+from tests.test_multi_user_chat import fake_core_lifecycle as fake_core_lifecycle
+from tests.test_multi_user_chat import ordinary_chat as ordinary_chat
+from tests.test_remote_chat_connections import (
+    connected_instances as connected_instances,
+)
+from tests.test_remote_chat_creation import remote_tools as remote_tools
+
+
+@asynccontextmanager
+async def reopen(ordinary_chat, monkeypatch, tmp_path, provider):
+    """Reopen SQLite and the production ASGI app with a fresh chat runtime.
+
+    Args:
+        ordinary_chat: Isolated database, users and configuration.
+        monkeypatch: Test-managed isolation for the pipeline.
+        tmp_path: Adapter storage.
+        provider: Controlled model for the new process.
+
+    Yields:
+        Reopened ordinary messaging runtime after startup.
+    """
+    _, _, core, db, admin, users = ordinary_chat
+    await db.engine.dispose()
+    await db.initialize()
+    server = AstrBotDashboard(core, db, asyncio.Event())
+    app = server.asgi_app
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        runtime = (client, server, core, db, admin, users)
+        async with messaging_runtime(runtime, monkeypatch, tmp_path) as m:
+            m.providers["gpt-mini"] = provider
+            core.provider_manager.inst_map.update(m.providers)
+            hub = m.service.unified_stream_hub
+            connection = hub.connect(m.user["resource_owner"])
+            m.stream = hub.stream(connection)
+            try:
+                async with app.router.lifespan_context(app):
+                    yield m
+            finally:
+                hub.disconnect(connection)
+                await m.stream.aclose()
+
+
+async def dispatch(m, a, b, index=0):
+    """Issue or retry a trusted invocation through the ordinary send tool.
+
+    Args:
+        m: ChatUI runtime.
+        a: Source session.
+        b: Target session.
+        index: Original invocation identity.
+
+    Returns:
+        Server-issued receipt.
+    """
+    account = DashboardPrincipal(
+        m.user["account_id"], m.user["resource_owner"], "user", m.user["username"]
+    )
+    source = m.adapter.create_event(
+        await m.adapter.convert_message(
+            (
+                account.resource_owner,
+                a,
+                {
+                    "message": [{"type": "plain", "text": "source"}],
+                    "message_id": "source",
+                    "_dashboard_account": account,
+                },
+            )
+        )
+    )
+    context = ContextWrapper(context=AstrAgentContext(context=m.context, event=source))
+    token = current_tool_invocation.set(f"restart-{index}")
+    try:
+        result = await SendChatMessageTool().call(
+            context, session_id=b, text=f"resume item {index}"
+        )
+        assert isinstance(result, str)
+        return json.loads(result)
+    finally:
+        current_tool_invocation.reset(token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("before", "after"), [(1, 3), (3, 1)])
+async def test_restart_before_dispatch_keeps_receipt_and_limit(
+    ordinary_chat, monkeypatch, tmp_path, before, after
+):
+    """A claimed input wakes once with its original history and remaining budget.
+
+    Args:
+        ordinary_chat: Isolated ordinary accounts.
+        monkeypatch: Test-managed isolation for the pipeline.
+        tmp_path: Adapter storage.
+        before: Chain limit at admission.
+        after: Chain limit when reopening the application.
+    """
+    async with messaging_runtime(ordinary_chat, monkeypatch, tmp_path) as m:
+        a, b = m.ids
+        m.core.astrbot_config["session_messages"]["max_chain_sends"] = before
+        await webchat_queue_mgr.clear_listener()
+        receipt = await dispatch(m, a, b)
+        assert receipt["inbox_status"] == "claimed"
+        collector = m.service.chat_runs[receipt["run_id"]].task
+        collector.cancel()
+        await asyncio.gather(collector, return_exceptions=True)
+        m.core.astrbot_config["session_messages"]["max_chain_sends"] = after
+
+    async def respond(kwargs):
+        if len(provider.calls) == 1:
+            return tool_call("send_chat_message", {"session_id": a, "text": "reply"})
+        return LLMResponse(role="assistant", completion_text="finished")
+
+    provider = ControlledProvider("gpt-mini", respond)
+    for _ in range(2):
+        async with reopen(ordinary_chat, monkeypatch, tmp_path, provider) as m:
+            await wait_until(lambda: not m.service.chat_runs_by_session)
+            assert len(provider.calls) == 2
+            context = json.dumps(provider.calls[0]["contexts"])
+            assert context.count("resume item 0") == 1
+            assert receipt["message_id"] in context
+            assert "limit reached (1 sends)" in json.dumps(
+                provider.calls[1]["contexts"]
+            )
+            retry = await dispatch(m, a, b)
+            assert retry["message_id"] == receipt["message_id"]
+            assert retry["inbox_status"] == "consumed"
+            history = (
+                await m.client.get(f"/api/v1/chat/sessions/{b}", headers=m.headers)
+            ).json()["data"]["history"]
+            assert [r["id"] for r in history if r["content"].get("agent_source")] == [
+                receipt["input_message_id"]
+            ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["unknown", "consumed", "stopped"])
+async def test_restart_does_not_replay_uncertain_consumed_or_stopped(
+    ordinary_chat, monkeypatch, tmp_path, phase
+):
+    """Never retry a dispatched input or revive a chain stopped at its source.
+
+    Args:
+        ordinary_chat: Isolated ordinary accounts.
+        monkeypatch: Test-managed isolation for the pipeline.
+        tmp_path: Adapter storage.
+        phase: Last externally observed stage before shutdown.
+    """
+    received = asyncio.Event()
+
+    async def respond(kwargs):
+        received.set()
+        if phase == "unknown":
+            await asyncio.Event().wait()
+        return LLMResponse(role="assistant", completion_text="finished")
+
+    provider = ControlledProvider("gpt-mini", respond)
+    async with messaging_runtime(ordinary_chat, monkeypatch, tmp_path) as m:
+        m.providers["gpt-mini"] = provider
+        m.core.provider_manager.inst_map.update(m.providers)
+        a, b = m.ids
+        if phase == "stopped":
+            await webchat_queue_mgr.clear_listener()
+        receipt = await dispatch(m, a, b)
+        if phase == "stopped":
+            stopped = await m.client.post(
+                f"/api/v1/chat/sessions/{a}/stop", headers=m.headers
+            )
+            assert stopped.status_code == 200, stopped.text
+        else:
+            await asyncio.wait_for(received.wait(), 10)
+        if phase == "consumed":
+            await wait_until(lambda: not m.service.chat_runs_by_session)
+        else:
+            collector = m.service.chat_runs[receipt["run_id"]].task
+            collector.cancel()
+            await asyncio.gather(collector, return_exceptions=True)
+
+    async with reopen(ordinary_chat, monkeypatch, tmp_path, provider) as m:
+        retry = await dispatch(m, a, b)
+        assert retry["message_id"] == receipt["message_id"]
+        expected = "cancelled" if phase == "stopped" else phase
+        assert retry["inbox_status"] == expected
+        assert len(provider.calls) == (0 if phase == "stopped" else 1)
+        history = (
+            await m.client.get(f"/api/v1/chat/sessions/{b}", headers=m.headers)
+        ).json()["data"]["history"]
+        assert [r["id"] for r in history if r["content"].get("agent_source")] == [
+            receipt["input_message_id"]
+        ]
+
+
+@pytest.mark.asyncio
+async def test_restart_keeps_remote_reservation_without_granting_local_authority(
+    remote_tools, monkeypatch, tmp_path
+):
+    """A desynchronized peer cannot spend or refund the origin's reservations.
+
+    Args:
+        remote_tools: Ordinary tool context and two bound Dashboard instances.
+        monkeypatch: Test-managed isolation for the pipeline.
+        tmp_path: Adapter storage.
+    """
+    (local, remote, _), context, bindings, _ = remote_tools
+    _, server, core, db, _, users = local
+    _, peer, peer_core, peer_db, peer_admin, _ = remote
+    peer_core.astrbot_config["session_messages"]["max_chain_sends"] = 2
+    a = context.context.event.session_id.rsplit("!", 1)[-1]
+    b = (await db.create_platform_session(users[0]["resource_owner"])).session_id
+    c = (await peer_db.create_platform_session(peer_admin["resource_owner"])).session_id
+    tool = SendChatMessageTool()
+    first = await tool.call(context, session_id=b, text="local job")
+    assert isinstance(first, str)
+    first = json.loads(first)
+    second = await tool.call(
+        context,
+        connection_id=bindings[0]["connection_id"],
+        connection_revision=bindings[0]["revision"],
+        session_id=c,
+        text="remote job",
+    )
+    assert isinstance(second, str)
+    second = json.loads(second)
+    assert first["status"] == second["status"] == "accepted"
+    tasks = [
+        *server.asgi_app.state.services.remote_chat.control_tasks,
+        server.asgi_app.state.services.chat.chat_runs[first["run_id"]].task,
+        peer.asgi_app.state.services.chat.chat_runs[second["run_id"]].task,
+    ]
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    for sid in (b, c):
+        webchat_queue_mgr.remove_queues(sid)
+
+    async def respond(kwargs):
+        if len(provider.calls) == 1:
+            return tool_call("send_chat_message", {"session_id": a, "text": "reply"})
+        return LLMResponse(role="assistant", completion_text="finished")
+
+    provider = ControlledProvider("gpt-mini", respond)
+    recipient = (*remote[:5], [peer_admin, users[0]])
+    async with reopen(recipient, monkeypatch, tmp_path, provider) as m:
+        history = (
+            await m.client.get(f"/api/v1/chat/sessions/{c}", headers=m.headers)
+        ).json()["data"]["history"]
+        assert history[0]["id"] == second["input_message_id"]
+        assert "remote job" in json.dumps(history)
+        assert not provider.calls
+    async with reopen(local, monkeypatch, tmp_path, provider) as m:
+        await wait_until(lambda: not m.service.chat_runs_by_session)
+        assert len(provider.calls) == 2
+        assert "limit reached (2 sends)" in json.dumps(provider.calls[1]["contexts"])
+
+
+@pytest.mark.asyncio
+async def test_restart_orders_claimed_and_pending_inputs_in_one_run(
+    ordinary_chat, monkeypatch, tmp_path
+):
+    """Resume inputs accepted during startup in the same order as history.
+
+    Args:
+        ordinary_chat: Isolated ordinary accounts.
+        monkeypatch: Test-managed isolation for the pipeline.
+        tmp_path: Adapter storage.
+    """
+    async with messaging_runtime(ordinary_chat, monkeypatch, tmp_path) as m:
+        a, b = m.ids
+        await webchat_queue_mgr.clear_listener()
+        receipts = [await dispatch(m, a, b, index) for index in range(3)]
+        assert [item["inbox_status"] for item in receipts] == [
+            "claimed",
+            "pending",
+            "pending",
+        ]
+        collectors = [m.service.chat_runs[item["run_id"]].task for item in receipts]
+        for collector in collectors:
+            collector.cancel()
+        await asyncio.gather(*collectors, return_exceptions=True)
+
+    async def respond(kwargs):
+        return LLMResponse(role="assistant", completion_text="all received")
+
+    provider = ControlledProvider("gpt-mini", respond)
+    async with reopen(ordinary_chat, monkeypatch, tmp_path, provider) as m:
+        await wait_until(lambda: not m.service.chat_runs_by_session)
+        (request,) = provider.calls
+        context = json.dumps(request["contexts"])
+        positions = []
+        for index, receipt in enumerate(receipts):
+            assert context.count(f"resume item {index}") == 1
+            positions.append(context.index(receipt["message_id"]))
+            retry = await dispatch(m, a, b, index)
+            assert retry["inbox_status"] == "consumed"
+            assert retry["processing_run_id"] == receipts[0]["run_id"]
+        assert positions == sorted(positions)
+        timeline = await read_run_timeline(m.stream, b, receipts[0]["run_id"])
+        # WebChat also sends a typing signal with the same run ID. Only the
+        # admission announcement carries the persisted input.
+        starts = [f for f in timeline if f["type"] == "run_started"]
+        assert {f["message_id"] for f in starts} == {receipts[0]["run_id"]}
+        assert [
+            f["data"]["input_message"]["id"]
+            for f in starts
+            if f["data"].get("input_message")
+        ] == [receipts[0]["input_message_id"]]
+        history = (
+            await m.client.get(f"/api/v1/chat/sessions/{b}", headers=m.headers)
+        ).json()["data"]["history"]
+        assert [r["id"] for r in history if r["content"].get("agent_source")] == [
+            item["input_message_id"] for item in receipts
+        ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revocation", ["disable", "archive", "delete"])
+async def test_no_restart_after_access_revocation(
+    ordinary_chat, monkeypatch, tmp_path, revocation
+):
+    """Restoring access after a restart cannot revive revoked work.
+
+    Args:
+        ordinary_chat: Isolated ordinary accounts.
+        monkeypatch: Test-managed isolation for the pipeline.
+        tmp_path: Adapter storage.
+        revocation: Account or target state change before shutdown.
+    """
+    async with messaging_runtime(ordinary_chat, monkeypatch, tmp_path) as m:
+        a, b = m.ids
+        await webchat_queue_mgr.clear_listener()
+        receipt = await dispatch(m, a, b)
+        collector = m.service.chat_runs[receipt["run_id"]].task
+        admin = {"Authorization": f"Bearer {m.admin['token']}"}
+        account = f"/api/v1/accounts/{m.user['account_id']}"
+        session = f"/api/v1/chat/sessions/{b}"
+        if revocation == "disable":
+            result = await m.client.post(f"{account}/disable", headers=admin)
+        elif revocation == "archive":
+            result = await m.client.post(f"{session}/archive", headers=m.headers)
+        else:
+            result = await m.client.delete(session, headers=m.headers)
+        assert result.status_code == 200, result.text
+        collector.cancel()
+        await asyncio.gather(collector, return_exceptions=True)
+
+    async def respond(kwargs):
+        return LLMResponse(role="assistant", completion_text="unexpected")
+
+    provider = ControlledProvider("gpt-mini", respond)
+    if revocation == "disable":
+        # The administrator remains able to sign in after revoking the account.
+        ordinary_chat = (*ordinary_chat[:5], [m.admin, m.foreign])
+    async with reopen(ordinary_chat, monkeypatch, tmp_path, provider) as m:
+        await wait_until(lambda: not m.service.chat_runs_by_session)
+        assert not provider.calls
+        if revocation == "disable":
+            result = await m.client.post(f"{account}/enable", headers=admin)
+            assert result.status_code == 200, result.text
+        elif revocation == "archive":
+            result = await m.client.post(f"{session}/unarchive", headers=m.headers)
+            assert result.status_code == 200, result.text
+    async with reopen(ordinary_chat, monkeypatch, tmp_path, provider) as m:
+        await wait_until(lambda: not m.service.chat_runs_by_session)
+        assert not provider.calls
+
+
+@pytest.mark.asyncio
+async def test_upgrade_does_not_turn_historical_agent_text_into_work(
+    ordinary_chat, monkeypatch, tmp_path
+):
+    """Upgrade a database containing only historical Agent provenance.
+
+    Args:
+        ordinary_chat: Isolated ordinary accounts.
+        monkeypatch: Test-managed isolation for the pipeline.
+        tmp_path: Adapter storage.
+    """
+
+    async def respond(kwargs):
+        return LLMResponse(role="assistant", completion_text="historical reply")
+
+    provider = ControlledProvider("gpt-mini", respond)
+    async with messaging_runtime(ordinary_chat, monkeypatch, tmp_path) as m:
+        m.providers["gpt-mini"] = provider
+        m.core.provider_manager.inst_map.update(m.providers)
+        a, b = m.ids
+        receipt = await dispatch(m, a, b)
+        await wait_until(lambda: not m.service.chat_runs_by_session)
+        assert len(provider.calls) == 1
+        # Recreate the pre-inbox schema only in this throwaway SQLite fixture.
+        async with m.db.engine.begin() as connection:
+            await connection.exec_driver_sql("DROP TABLE chat_session_inbox")
+            await connection.exec_driver_sql(
+                "DROP TABLE chat_session_remote_reservations"
+            )
+
+    async with reopen(ordinary_chat, monkeypatch, tmp_path, provider) as m:
+        await wait_until(lambda: not m.service.chat_runs_by_session)
+        history = (
+            await m.client.get(f"/api/v1/chat/sessions/{b}", headers=m.headers)
+        ).json()["data"]["history"]
+        assert [r["id"] for r in history if r["content"].get("agent_source")] == [
+            receipt["input_message_id"]
+        ]
+        assert len(provider.calls) == 1

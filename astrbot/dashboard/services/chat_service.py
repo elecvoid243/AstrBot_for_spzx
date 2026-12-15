@@ -5777,10 +5777,29 @@ class ChatService:
         self.session_message_stop_revisions[session_id] = (
             self.session_message_stop_revisions.get(session_id, 0) + 1
         )
+        affected = set()
         for chain in self.session_message_chains:
             if session_id in chain.sessions:
                 chain.stopped.add(session_id)
+                affected.add(chain.chain_id)
         stopped_count = active_event_registry.request_agent_stop_all(unified_msg_origin)
+        if affected:
+            # A source stop also covers pending work at *other* participants.
+            # Peer-supplied chain IDs are only unique within one account.
+            async with self.db.get_db() as connection, connection.begin():
+                await connection.execute(
+                    update(ChatSessionInboxMessage)
+                    .where(
+                        col(ChatSessionInboxMessage.chain_id).in_(affected),
+                        col(ChatSessionInboxMessage.session_id).in_(
+                            select(PlatformSession.session_id).where(
+                                PlatformSession.creator == username
+                            )
+                        ),
+                        col(ChatSessionInboxMessage.status).in_(("pending", "claimed")),
+                    )
+                    .values(status="cancelled")
+                )
         return {"stopped_count": stopped_count}
 
     async def stop_session_from_dashboard_payload(

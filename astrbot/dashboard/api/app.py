@@ -60,6 +60,7 @@ from astrbot.dashboard.services.platform_service import PlatformService
 from astrbot.dashboard.services.plugin_page_service import PluginPageService
 from astrbot.dashboard.services.plugin_service import PluginService
 from astrbot.dashboard.services.remote_chat_service import RemoteChatService
+from astrbot.dashboard.services.session_inbox_recovery import recover_session_inboxes
 from astrbot.dashboard.services.session_management_service import (
     SessionManagementService,
 )
@@ -191,6 +192,7 @@ def create_dashboard_asgi_app(
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        await recover_session_inboxes(app.state.services.chat)
         worker = asyncio.create_task(run_reminders(app), name="project-todo-reminders")
         try:
             yield

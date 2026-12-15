@@ -820,6 +820,17 @@ class PlatformMessageHistory(TimestampMixin, SQLModel, table=True):
     )
 
 
+class ChatSessionRemoteReservation(SQLModel, table=True):
+    """Origin decision recorded before a peer may spend a chain reservation."""
+
+    __tablename__: str = "chat_session_remote_reservations"  # pyright: ignore[reportIncompatibleVariableOverride]
+
+    account_id: str = Field(primary_key=True)
+    chain_id: str = Field(primary_key=True)
+    request_id: str = Field(primary_key=True)
+    decision: dict = Field(sa_type=JSON)
+
+
 class ChatSessionInboxMessage(TimestampMixin, SQLModel, table=True):
     """One trusted Agent delivery. Its body lives only in platform history."""
 

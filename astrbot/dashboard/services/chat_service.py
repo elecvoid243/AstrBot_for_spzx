@@ -4614,11 +4614,12 @@ class ChatService:
                 messages = runner.run_context.messages
                 position = len(messages)
                 main_run = self.chat_runs.get(event.message_obj.message_id)
-                if (
+                earlier_than_turn = (
                     main_run is not None
                     and main_run.user_message_id is not None
                     and entry.input_message_id < main_run.user_message_id
-                ):
+                )
+                if earlier_than_turn:
                     # Earlier notes precede the input that woke the session.
                     # Insert each one immediately before that same user message.
                     position = next(
@@ -4635,6 +4636,10 @@ class ChatService:
                 sources = event.get_extra("_session_message_sources", {})
                 sources[message_id] = source
                 event.set_extra("_session_message_sources", sources)
+                if earlier_than_turn and not event.get_extra("internal_turn"):
+                    # Keep explicit replies on their original budgets. The newer
+                    # human task owns implicit sends until another input arrives.
+                    event.set_extra("_session_message_human_boundary", len(sources))
                 pending = event.get_extra("_pending_session_inputs", {})
                 pending[message_id] = body
                 event.set_extra("_pending_session_inputs", pending)
@@ -5433,10 +5438,6 @@ class ChatService:
                             .limit(1)
                         )
                     )
-                if chat_queue.full():
-                    raise ChatServiceError(
-                        "Target input queue is full; message was not accepted"
-                    )
 
             back_queue = webchat_queue_mgr.get_or_create_back_queue(
                 message_id,
@@ -5509,10 +5510,6 @@ class ChatService:
                             "This automatic message chain was stopped by the user"
                         )
                     deferred = deferred or registry.find_pending_by_umo(umo) is not None
-                    if chat_queue.full():
-                        raise ChatServiceError(
-                            "Target input queue is full; message was not accepted"
-                        )
                     if recipient_event is not None:
                         if recipient_event.get_extra("agent_stop_requested"):
                             raise ChatServiceError("Target is stopping")
@@ -5575,7 +5572,12 @@ class ChatService:
                         )
                     )
                     if not deferred:
-                        chat_queue.put_nowait(queue_item)
+                        try:
+                            chat_queue.put_nowait(queue_item)
+                        except asyncio.QueueFull as exc:
+                            raise ChatServiceError(
+                                "Target input queue is full; message was not accepted"
+                            ) from exc
                     commit = asyncio.create_task(transaction.commit())
                     cancelled_after_commit = await _settle_inbox_write(commit)
                     if (

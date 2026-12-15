@@ -102,6 +102,89 @@ async def test_silent_progress_is_idle_until_the_next_human_turn(creation):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("multiple_sources", [False, True])
+async def test_human_turn_keeps_queued_reply_budgets_separate(
+    creation, multiple_sources
+):
+    """Earlier progress can fund explicit replies but cannot own a new human task.
+
+    Args:
+        creation: Ordinary ChatUI sender, recipient and controlled provider.
+        multiple_sources: Deliver another independent report before the new turn.
+    """
+    m, context, _ = creation
+    source, recipient = m.ids
+    for _ in range(2):
+        session = await m.db.create_platform_session(creator=m.user["resource_owner"])
+        m.ids.append(session.session_id)
+    worker, destination = m.ids[2:]
+    m.core.astrbot_config["session_messages"]["max_chain_sends"] = 2
+    sent = await SendChatMessageTool().call(
+        context, session_id=recipient, text="earlier progress", delivery_mode="queue"
+    )
+    assert isinstance(sent, str)
+    reference = json.loads(sent)["message_id"]
+    outcomes = []
+    requests = [
+        {"session_id": destination, "text": "new task"},
+        {
+            "session_id": source,
+            "text": "explicit reply",
+            "reply_to_message_id": reference,
+        },
+        {
+            "session_id": source,
+            "text": "old overflow",
+            "reply_to_message_id": reference,
+        },
+        {"session_id": destination, "text": "second task"},
+        {"session_id": destination, "text": "new overflow"},
+    ]
+
+    async def respond(kwargs):
+        messages = kwargs["contexts"]
+        results = [row["content"] for row in messages if row["role"] == "tool"]
+        if "independent worker" in json.dumps(messages):
+            if not results:
+                return tool_call(
+                    "send_chat_message",
+                    {
+                        "session_id": recipient,
+                        "text": "another report",
+                        "delivery_mode": "queue",
+                    },
+                )
+        elif len(results) < len(requests):
+            return tool_call(
+                "send_chat_message",
+                {**requests[len(results)], "delivery_mode": "queue"},
+            )
+        else:
+            outcomes.extend(results)
+        return LLMResponse(role="assistant", completion_text="done")
+
+    m.providers["gpt-mini"].respond = respond
+    if multiple_sources:
+        await start_chat(m, worker, "independent worker")
+        await wait_until(lambda: not m.service.chat_runs_by_session)
+    assert len(await incoming_messages(m, recipient)) == (2 if multiple_sources else 1)
+    await start_chat(m, recipient, "begin a new human task")
+    await wait_until(lambda: not m.service.chat_runs_by_session)
+    assert len(outcomes) == 5
+    for index in (0, 1, 3):
+        assert outcomes[index].startswith("{"), outcomes
+        assert json.loads(outcomes[index])["status"] == "accepted"
+    for index in (2, 4):
+        assert "limit reached (2 sends)" in outcomes[index]
+    assert [
+        row["content"]["message"][0]["text"]
+        for row in await incoming_messages(m, destination)
+    ] == ["new task", "second task"]
+    (reply,) = await incoming_messages(m, source)
+    assert reply["content"]["message"][0]["text"] == "explicit reply"
+
+
+@pytest.mark.asyncio
 async def test_queued_progress_survives_restart_and_precedes_auto(
     creation, ordinary_chat, monkeypatch, tmp_path
 ):
@@ -250,10 +333,24 @@ async def test_idle_queue_respects_capacity_and_releases_on_consumption(
     )
     m.core.astrbot_config["session_messages"]["max_chain_sends"] = 2
     tool = SendChatMessageTool()
-    first = await tool.call(
-        context, session_id=target, text="one", delivery_mode="queue"
-    )
-    assert isinstance(first, str) and json.loads(first)["inbox_status"] == "pending"
+    # A silent admission needs durable capacity only. Saturating the live
+    # transport must not reject it or consume a slot from that transport.
+    listener = webchat_queue_mgr._listener_callback
+    assert listener is not None
+    await webchat_queue_mgr.clear_listener()
+    queue = webchat_queue_mgr.get_or_create_queue(target)
+    try:
+        while not queue.full():
+            queue.put_nowait(None)
+        first = await tool.call(
+            context, session_id=target, text="one", delivery_mode="queue"
+        )
+        assert isinstance(first, str) and first.startswith("{"), first
+        assert json.loads(first)["inbox_status"] == "pending"
+    finally:
+        while not queue.empty():
+            queue.get_nowait()
+        webchat_queue_mgr.set_listener(listener)
     rejected = await tool.call(
         context, session_id=target, text="overflow", delivery_mode="queue"
     )

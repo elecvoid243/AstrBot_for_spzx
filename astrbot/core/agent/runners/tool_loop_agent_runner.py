@@ -2589,12 +2589,15 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 self._snapshot_invocation_id = invocation_id
                 self._snapshot_stream_chunks = 0
                 agent: T.Any = self.run_context.context
+                inbox_inputs: set[str] = set()
+                inbox = None
                 if (getattr(agent, "extra", None) or {}).get(
                     "main_agent_runner"
                 ) is self:
                     event = agent.event
                     if event.get_extra("_pending_session_inputs"):
-                        await agent.context.session_message_service.confirm_session_inputs(
+                        inbox = agent.context.session_message_service
+                        inbox_inputs = await inbox.prepare_session_inputs(
                             event, contexts
                         )
                 if not use_stream:
@@ -2606,6 +2609,10 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                             self.provider.text_chat(**payload)
                         )
                     if resp is not None:
+                        if inbox and inbox_inputs and resp.role != "err":
+                            await inbox.record_session_input_state(
+                                agent.event, inbox_inputs, "consumed"
+                            )
                         if process_sink and delivery_id:
                             await process_sink(
                                 f"{delivery_id}:end",
@@ -2637,6 +2644,11 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                         )
                     ) as responses:
                         async for resp in responses:
+                            if inbox and inbox_inputs and resp.role != "err":
+                                await inbox.record_session_input_state(
+                                    agent.event, inbox_inputs, "consumed"
+                                )
+                                inbox_inputs.clear()
                             if not resp.is_chunk:
                                 final_response = resp
                                 break

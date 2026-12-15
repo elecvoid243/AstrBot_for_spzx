@@ -14,6 +14,7 @@ from sqlmodel import select
 from astrbot.builtin_stars.session_messages.tools import (
     CreateChatSessionTool,
     ListChatSessionsTool,
+    SendChatMessageTool,
     SessionMessageChain,
 )
 from astrbot.core.agent.run_context import ContextWrapper
@@ -113,6 +114,166 @@ async def creation(messaging):
             current_tool_invocation.reset(token)
 
     return m, context, invoke
+
+
+@pytest.mark.asyncio
+async def test_repeated_cancellation_cannot_refund_a_committed_delivery(
+    creation, monkeypatch
+):
+    """A lost tool response must not orphan a committed input or refund its slot.
+
+    Args:
+        creation: Ordinary ChatUI sender and controlled recipient.
+        monkeypatch: Pause after the actual SQLite commit and before its return.
+    """
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    m, context, _ = creation
+    target = m.ids[1]
+    m.core.astrbot_config["session_messages"]["max_chain_sends"] = 1
+    committed = asyncio.Event()
+    release = asyncio.Event()
+    original = AsyncSession.commit
+
+    async def pause_commit(session):
+        await original(session)
+        committed.set()
+        await release.wait()
+
+    tool = SendChatMessageTool()
+    args = {"session_id": target, "text": "commit exactly once"}
+    token = current_tool_invocation.set("committed-send")
+    try:
+        with monkeypatch.context() as scoped:
+            scoped.setattr(AsyncSession, "commit", pause_commit)
+            sender = asyncio.create_task(tool.call(context, **args))
+            try:
+                await asyncio.wait_for(committed.wait(), 10)
+                sender.cancel()
+                await asyncio.sleep(0)
+                sender.cancel()
+                await asyncio.sleep(0)
+            finally:
+                release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await sender
+        await wait_until(lambda: not m.service.chat_runs_by_session)
+        result = await tool.call(context, **args)
+        assert isinstance(result, str)
+        assert json.loads(result)["inbox_status"] == "consumed"
+    finally:
+        current_tool_invocation.reset(token)
+    (call,) = m.providers["gpt-mini"].calls
+    assert json.dumps(call["contexts"]).count("commit exactly once") == 1
+    denied = await tool.call(context, session_id=target, text="new input")
+    assert isinstance(denied, str) and "limit reached" in denied
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_delivery_waits_for_provider_evidence(creation, streaming):
+    """A prepared request remains unconfirmed until the provider responds.
+
+    Args:
+        creation: Ordinary ChatUI sender and controlled recipient.
+        streaming: Exercise streaming and buffered provider responses.
+    """
+    from astrbot.core.goal.goal_service import build_goal_turn_event
+    from astrbot.dashboard.services.chat_service import ChatServiceError
+
+    m, context, _ = creation
+    m.core.astrbot_config["provider_settings"]["streaming_response"] = streaming
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def respond(kwargs):
+        entered.set()
+        await release.wait()
+        return LLMResponse(role="assistant", completion_text="received")
+
+    m.providers["gpt-mini"].respond = respond
+    tool = SendChatMessageTool()
+    args = {"session_id": m.ids[1], "text": "provider evidence"}
+    token = current_tool_invocation.set("provider-evidence")
+    try:
+        try:
+            await tool.call(context, **args)
+            await asyncio.wait_for(entered.wait(), 10)
+            pending = await tool.call(context, **args)
+            assert isinstance(pending, str)
+            assert json.loads(pending)["inbox_status"] == "unknown"
+            assert json.loads(pending)["processing_run_id"] is None
+            snapshot = build_goal_turn_event(m.events[0], "continue", "pending")
+            with pytest.raises(ChatServiceError, match="reply_to_message_id"):
+                await m.service.send_session_message(
+                    snapshot,
+                    m.ids[0],
+                    "premature reply",
+                    reply_to_message_id=json.loads(pending)["message_id"],
+                )
+            with pytest.raises(ChatServiceError, match="automatic turn"):
+                await m.service.send_session_message(
+                    snapshot, m.ids[0], "premature send"
+                )
+        finally:
+            release.set()
+        await wait_until(lambda: not m.service.chat_runs_by_session)
+        result = await tool.call(context, **args)
+        assert isinstance(result, str)
+        assert json.loads(result)["inbox_status"] == "consumed"
+        assert json.loads(result)["processing_run_id"] == json.loads(pending)["run_id"]
+    finally:
+        current_tool_invocation.reset(token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["listener", "before_model"])
+async def test_pre_model_failures_release_inbox_capacity(
+    creation, monkeypatch, failure
+):
+    """A confirmed failure leaves the saved input visible and frees its claim.
+
+    Args:
+        creation: Ordinary ChatUI sender and controlled recipient.
+        monkeypatch: Restrict the inbox to one outstanding claim.
+        failure: Reject input at the WebChat listener or before model preparation.
+    """
+    m, context, _ = creation
+    monkeypatch.setattr(
+        "astrbot.dashboard.services.chat_service.SESSION_INBOX_CAPACITY", 1
+    )
+    tool = SendChatMessageTool()
+    args = {"session_id": m.ids[1], "text": "rejected before model"}
+
+    async def fail_listener(item):
+        raise RuntimeError("listener unavailable")
+
+    token = current_tool_invocation.set("failed-input")
+    try:
+        with monkeypatch.context() as scoped:
+            if failure == "listener":
+                scoped.setattr(webchat_queue_mgr, "_listener_callback", fail_listener)
+            else:
+                scoped.setitem(
+                    m.core.astrbot_config["provider_settings"], "enable", False
+                )
+            initial = await tool.call(context, **args)
+            assert isinstance(initial, str)
+            await wait_until(lambda: not m.service.chat_runs_by_session)
+            replay = await tool.call(context, **args)
+            assert isinstance(replay, str)
+            failed = json.loads(replay)
+            assert failed["inbox_status"] == "failed"
+            assert failed["processing_run_id"] is None
+            assert failed["input_message_id"] == json.loads(initial)["input_message_id"]
+            assert not m.providers["gpt-mini"].calls
+    finally:
+        current_tool_invocation.reset(token)
+    accepted = await tool.call(context, session_id=m.ids[1], text="next input")
+    assert isinstance(accepted, str) and json.loads(accepted)["status"] == "accepted"
+    await wait_until(lambda: not m.service.chat_runs_by_session)
+    (call,) = m.providers["gpt-mini"].calls
+    assert "next input" in json.dumps(call["contexts"])
+    assert "rejected before model" not in json.dumps(call["contexts"])
 
 
 @pytest.mark.asyncio
@@ -943,9 +1104,7 @@ async def test_listed_project_name_preserves_title_whitespace(creation, plain_na
     if plain_namesake:
         plain = await projects.create_project(owner, {"title": "Research folder"})
     listed = json.loads(await ListChatSessionsTool().call(context))
-    entry = next(
-        item for item in listed["sessions"] if item["session_id"] == m.ids[1]
-    )
+    entry = next(item for item in listed["sessions"] if item["session_id"] == m.ids[1])
     assert entry["project_name"] == " Research folder "
     result = await invoke(
         {"title": "Copied title B", "project_name": entry["project_name"]}

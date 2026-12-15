@@ -264,6 +264,13 @@ class InternalAgentSubStage(Stage):
         try:
             source = event.get_extra("_agent_message_source")
             chain = event.get_extra("_session_message_chain")
+            if source is not None:
+                event.set_extra(
+                    "_pending_session_inputs",
+                    {
+                        event.message_obj.message_id: event.message_obj.message_str.strip()
+                    },
+                )
             if source is not None or chain is not None:
                 from astrbot.core.tools.interactive_choice_registry import registry
 

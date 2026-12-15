@@ -353,6 +353,17 @@ class WebChatMessageEvent(AstrMessageEvent):
     async def send(self, message: MessageChain | None) -> None:
         message_id = self.message_obj.message_id
         follow_up_capture = self.get_extra("_follow_up_captured")
+        pending = self.get_extra("_pending_session_inputs")
+        if pending is None and self.get_extra("_agent_message_source"):
+            # A pipeline filter may have ended the turn before Agent preparation.
+            pending = [message_id]
+        if message is None and pending and not follow_up_capture:
+            # A captured follow-up belongs to its main runner. Only the owner
+            # can release inputs that never crossed the provider boundary.
+            await webchat_queue_mgr.put_back_queue(
+                str(message_id),
+                {"type": "_unsubmitted_agent_inputs", "data": list(pending)},
+            )
         if message is None and isinstance(follow_up_capture, dict):
             request_id = str(message_id)
             payload = {

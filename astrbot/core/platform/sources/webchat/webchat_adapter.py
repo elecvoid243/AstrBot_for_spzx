@@ -319,10 +319,6 @@ class WebChatAdapter(Platform):
                     message_event.set_extra(
                         "_session_message_sources", {message.message_id: source}
                     )
-                    message_event.set_extra(
-                        "_pending_session_inputs",
-                        {message.message_id: message.message_str.strip()},
-                    )
                 account = payload.get("_dashboard_account")
                 if (
                     isinstance(account, DashboardPrincipal)

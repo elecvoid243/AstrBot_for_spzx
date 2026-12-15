@@ -255,6 +255,7 @@ class WebChatQueueMgr:
                 data = get_task.result()
                 if self._listener_callback is None:
                     continue
+                admission = None
                 try:
                     # A reserved queue slot cannot deliver uncommitted inbox data.
                     if (
@@ -272,6 +273,15 @@ class WebChatQueueMgr:
                     logger.error(
                         f"Error processing message from conversation {conversation_id}: {e}"
                     )
+                    if admission is not None:
+                        request_id = data[2]["message_id"]
+                        await self.put_back_queue(
+                            request_id,
+                            {"type": "_unsubmitted_agent_inputs", "data": [request_id]},
+                        )
+                        await self.put_back_queue(
+                            request_id, {"type": "end", "message_id": request_id}
+                        )
             except asyncio.CancelledError:
                 break
             finally:

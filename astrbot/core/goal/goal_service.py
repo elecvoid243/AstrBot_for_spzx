@@ -129,18 +129,33 @@ def build_goal_turn_event(
         # later sends and stops affect every turn sharing the same budget.
         session_id = event.session_id.rsplit("!", 1)[-1]
         sources = event.get_extra("_session_message_sources", {})
+        pending = event.get_extra("_pending_session_inputs", {})
+        boundary = event.get_extra("_session_message_human_boundary")
+        if pending:
+            if boundary is not None:
+                boundary = sum(key not in pending for key in list(sources)[:boundary])
+            sources = {
+                key: source for key, source in sources.items() if key not in pending
+            }
         if all(
             source.account == principal and session_id in source.chain.sessions
             for source in sources.values()
         ):
             chain = event.get_extra("_session_message_chain")
-            if chain is not None and session_id in chain.sessions:
+            if (
+                chain is not None
+                and session_id in chain.sessions
+                and (
+                    event.message_obj.message_id not in pending
+                    or event.get_extra("_session_message_human_task")
+                )
+            ):
                 new_event.set_extra("_session_message_chain", chain)
             if sources:
                 new_event.set_extra("_session_message_sources", sources.copy())
                 new_event.set_extra(
                     "_session_message_human_boundary",
-                    event.get_extra("_session_message_human_boundary"),
+                    boundary,
                 )
         # The trusted ordinary-account role overrides sender-ID matching,
         # including a stale role copied from an already processed event.

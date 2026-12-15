@@ -4035,7 +4035,10 @@ class ChatService:
         if "text" in payload:
             try:
                 result["send"] = await self.send_session_message(
-                    event, session_id, payload["text"]
+                    event,
+                    session_id,
+                    payload["text"],
+                    reply_to_message_id=payload.get("reply_to_message_id"),
                 )
             except Exception as exc:
                 result["status"] = "created_send_failed"
@@ -4139,13 +4142,86 @@ class ChatService:
                 source = {"kind": record.kind}
         return {"source": source, "created": created}
 
-    async def send_session_message(self, event, session_id: str, text: str) -> dict:
+    def resolve_session_message_chain(
+        self,
+        event,
+        source_id: str,
+        session_id: str,
+        reply_to_message_id: str | None,
+        *,
+        remote: bool = False,
+    ) -> SessionMessageChain:
+        """Choose a budget from this execution's trusted inputs before checking limits.
+
+        Args:
+            event: Execution whose account and source session were just validated.
+            source_id: Current local session.
+            session_id: Destination of the reply or forward.
+            reply_to_message_id: Optional reference to a consumed delivery.
+            remote: Whether the destination is on a directly bound instance.
+
+        Returns:
+            The inherited authority or this human task's shared root.
+
+        Raises:
+            ChatServiceError: No unambiguous, active budget is available.
+        """
+        sources = event.get_extra("_session_message_sources", {})
+        boundary = event.get_extra("_session_message_human_boundary")
+        active = list(sources.values())[boundary:]
+        if reply_to_message_id is not None:
+            incoming = sources.get(reply_to_message_id)
+            if incoming is None or incoming.account != event.get_extra(
+                "_dashboard_account"
+            ):
+                raise ChatServiceError(
+                    "reply_to_message_id must identify an Agent message consumed in this execution"
+                )
+            chain = incoming.chain
+        elif active:
+            # A peer-asserted session ID cannot identify a reverse binding.
+            replies = [
+                item
+                for item in active
+                if not remote
+                and not item.remote_source
+                and item.session_id == session_id
+            ]
+            candidates = {
+                (item.chain, item.session_id, bool(item.remote_source))
+                for item in replies or active
+            }
+            if len(candidates) != 1:
+                raise ChatServiceError(
+                    "Multiple incoming sources; specify reply_to_message_id"
+                )
+            chain, _, _ = candidates.pop()
+        else:
+            chain = event.get_extra("_session_message_chain")
+            if not isinstance(chain, SessionMessageChain):
+                if event.get_extra("internal_turn") and boundary is None:
+                    raise ChatServiceError(
+                        "An automatic turn requires a consumed Agent message"
+                    )
+                chain = SessionMessageChain(sessions={source_id})
+                event.set_extra("_session_message_chain", chain)
+                self.session_message_chains.add(chain)
+        if event.get_extra("agent_stop_requested") or chain.stopped:
+            raise ChatServiceError(
+                "This automatic message chain was stopped by the user"
+            )
+        return chain
+
+    async def send_session_message(
+        self, event, session_id: str, text: str, reply_to_message_id: str | None = None
+    ) -> dict:
         """Accept Agent text through the ordinary chat admission and collector.
 
         Args:
             event: Executing sender; models cannot supply its identity or chain.
             session_id: Existing recipient session ID.
             text: Agent-authored text, never a human command or choice answer.
+            reply_to_message_id: Consumed incoming message whose budget to continue.
 
         Returns:
             Input acceptance state and message/run location without waiting for output.
@@ -4182,23 +4258,13 @@ class ChatService:
             account.resource_owner, session_id
         )
         umo = build_webchat_unified_msg_origin(target)
-        chain = event.get_extra("_session_message_chain")
-        if not isinstance(chain, SessionMessageChain):
-            chain = SessionMessageChain(sessions={source_id})
-            event.set_extra("_session_message_chain", chain)
-            self.session_message_chains.add(chain)
+        chain = self.resolve_session_message_chain(
+            event, source_id, session_id, reply_to_message_id
+        )
         limit = self.require_session_message_limit()
         chain.max_sends = (
             min(chain.max_sends, limit) if chain.max_sends is not None else limit
         )
-        if (
-            event.get_extra("agent_stop_requested")
-            or source_id in chain.stopped
-            or session_id in chain.stopped
-        ):
-            raise ChatServiceError(
-                "This automatic message chain was stopped by the user"
-            )
         if chain.count >= chain.max_sends:
             raise ChatServiceError(
                 f"Automatic message chain limit reached ({chain.max_sends} sends)"
@@ -4222,7 +4288,9 @@ class ChatService:
                 raise ChatServiceError(
                     "Target is busy and cannot currently accept a safe follow-up"
                 )
-            existing = runner_event.get_extra("_session_message_chain")
+            existing = runner_event.get_extra(
+                "_session_message_admission_chain"
+            ) or runner_event.get_extra("_session_message_chain")
             if existing is not None and existing is not chain:
                 raise ChatServiceError(
                     "Target is busy with another automatic message chain"
@@ -4456,7 +4524,9 @@ class ChatService:
                     "llm_checkpoint_id": llm_checkpoint_id,
                 }
                 if agent_source is not None:
-                    history["content"]["agent_source"] = agent_source.public_data()
+                    history["content"]["agent_source"] = agent_source.public_data(
+                        message_id
+                    )
                     history["sender_name"] = "Agent: " + agent_source.display_name
                 # Serialize the user row with output, preserving database order.
                 active_run = next(
@@ -4568,7 +4638,9 @@ class ChatService:
                         raise ChatServiceError(
                             "Target is busy and cannot currently accept a safe follow-up"
                         )
-                    existing = recipient_event.get_extra("_session_message_chain")
+                    existing = recipient_event.get_extra(
+                        "_session_message_admission_chain"
+                    ) or recipient_event.get_extra("_session_message_chain")
                     if existing is not None and existing is not chain:
                         raise ChatServiceError(
                             "Target is busy with another automatic message chain"
@@ -4672,7 +4744,12 @@ class ChatService:
                     if recipient_event is not None and (
                         recipient_runner.done()
                         or recipient_event.get_extra("agent_stop_requested")
-                        or recipient_event.get_extra("_session_message_chain")
+                        or (
+                            recipient_event.get_extra(
+                                "_session_message_admission_chain"
+                            )
+                            or recipient_event.get_extra("_session_message_chain")
+                        )
                         not in (None, chain)
                     ):
                         raise ChatServiceError(
@@ -4720,7 +4797,10 @@ class ChatService:
                     chain.sessions.add(webchat_conv_id)
                     self.session_message_chains.add(chain)
                     if recipient_event is not None:
-                        recipient_event.set_extra("_session_message_chain", chain)
+                        # Admission alone grants no authority to use the pending input.
+                        recipient_event.set_extra(
+                            "_session_message_admission_chain", chain
+                        )
                 else:
                     if admission_check is not None:
                         try:

@@ -16102,6 +16102,7 @@ components:
       required: [account_id, login_name, session_id, display_name]
       properties:
         kind: { type: string, const: agent, default: agent }
+        message_id: { type: string, nullable: true, description: Delivery ID on the receiving instance. }
         account_id: { type: string }
         login_name: { type: string }
         session_id: { type: string }

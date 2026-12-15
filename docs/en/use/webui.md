@@ -479,6 +479,8 @@ The recipient shows a compact source card above the Agent message, with the sour
 
 ![Agent message with a clickable source card](./images/chat-session-messages.jpg)
 
+The send receipt and the recipient's `agent_source.message_id` identify the same delivery. To reply or forward, pass that ID as `reply_to_message_id` to `send_chat_message` or to `create_chat_session` with local first-message `text`. The Agent can omit the ID when the budget is unambiguous. Only messages consumed in the current execution qualify. Quoting an older ID from history cannot restore a budget. A human follow-up can start a new task, while explicit replies to earlier inputs in the same execution keep their original limit. The numeric `input_message_id` identifies the saved history row.
+
 The tool returns an accepted message/run location without waiting for the recipient to finish. Acceptance does not mean execution completed. Busy sessions use the ordinary safe follow-up mechanism; if they cannot accept input safely, the tool explains why. Switching or closing the page does not stop the run: reopen the session to read its complete saved output. Use the ordinary Stop button to stop execution. That automatic chain cannot restart the stopped recipient; a later human message can begin a fresh turn. Each server-tracked automatic chain accepts up to the instance-configured limit (15 sends by default). Concurrent sends share that budget; a new human message starts a new chain, including a follow-up to an active execution. There is no persistent queue, automatic completion report or process-restart recovery guarantee.
 
 ### Agent cross-session settings

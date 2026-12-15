@@ -338,6 +338,7 @@ class ChatAgentMessageSource(BaseModel):
     """Server-owned provenance; never accepted as a message request field."""
 
     kind: Literal["agent"] = "agent"
+    message_id: str | None = None
     account_id: str
     login_name: str
     session_id: str

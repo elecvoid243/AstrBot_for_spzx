@@ -253,14 +253,25 @@ def try_capture_follow_up(event: AstrMessageEvent) -> FollowUpCapture | None:
     )
     if not ticket:
         return None
-    chain = event.get_extra("_session_message_chain")
-    if chain is not None:
-        # Tools executed by the already-running recipient must retain the same
-        # server counter and stop boundary after consuming an Agent follow-up.
-        runner_event.set_extra("_session_message_chain", chain)
-    elif not event.get_extra("_agent_message_source"):
-        # A real human follow-up starts a new budget even on an active runner.
-        runner_event.set_extra("_session_message_chain", None)
+    account = runner_event.get_extra("_dashboard_account")
+    if account is not None and event.get_extra("_dashboard_account") == account:
+        source = event.get_extra("_agent_message_source")
+        message_id = event.message_obj.message_id
+        human = not event.get_extra("internal_turn")
+
+        def consume_input() -> None:
+            """Grant reply authority only once the runner includes this input."""
+            sources = runner_event.get_extra("_session_message_sources", {})
+            if source is not None:
+                sources[message_id] = source
+                runner_event.set_extra("_session_message_sources", sources)
+            elif human:
+                # Keep prior IDs available for explicit replies at their original limit.
+                runner_event.set_extra("_session_message_human_boundary", len(sources))
+                runner_event.set_extra("_session_message_chain", None)
+                runner_event.set_extra("_session_message_admission_chain", None)
+
+        ticket.on_consume = consume_input
     # Allocate strict order at capture time (arrival order), not at wake time.
     order_seq = _allocate_follow_up_order(event.unified_msg_origin)
     monitor_task = asyncio.create_task(

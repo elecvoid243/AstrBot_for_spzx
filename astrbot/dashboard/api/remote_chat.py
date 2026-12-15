@@ -386,6 +386,7 @@ async def send_remote_agent_message(
                     and input_message["id"] > 0
                 ):
                     receipt["input_message_id"] = input_message["id"]
+                receipt["message_id"] = receipt["run_id"]
                 receipt["status"] = "accepted"
                 await stream.aclose()
             except (ChatServiceError, ApiError) as exc:
@@ -409,7 +410,7 @@ async def send_remote_agent_message(
     return ok(
         {
             key: receipt[key]
-            for key in ("status", "run_id", "input_message_id", "error")
+            for key in ("status", "message_id", "run_id", "input_message_id", "error")
             if key in receipt
         }
     )

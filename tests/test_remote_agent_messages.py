@@ -71,6 +71,8 @@ async def test_remote_agent_admission_provenance_and_atomic_budget(remote_tools)
         remote_event.get_extra("_agent_message_source").public_data()["remote"] is True
     )
     assert "Local binding" in remote_event.message_str
+    assert result["message_id"] in remote_event.message_str
+    assert saved_input.content["agent_source"]["message_id"] == result["message_id"]
     assert credential["key"] not in remote_event.message_str + json.dumps(result)
     chain = context.context.event.get_extra("_session_message_chain")
     assert chain.count == 1
@@ -86,7 +88,10 @@ async def test_remote_agent_admission_provenance_and_atomic_budget(remote_tools)
             context.context.event, local_target.session_id, "A branch"
         ),
         remote_server.asgi_app.state.services.chat.send_session_message(
-            remote_event, remote_target.session_id, "B branch"
+            remote_event,
+            remote_target.session_id,
+            "B branch",
+            reply_to_message_id=result["message_id"],
         ),
         return_exceptions=True,
     )

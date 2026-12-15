@@ -737,7 +737,7 @@ async def test_mixed_human_image_and_agent_inputs_keep_saved_sources(reader, tmp
     )
     await wait_until(lambda: bool(m.providers["gpt-mini"].calls))
     try:
-        await m.service.send_session_message(
+        receipt = await m.service.send_session_message(
             context.context.event, b, "Agent follow-up"
         )
         await m.service.build_chat_stream(
@@ -769,7 +769,10 @@ async def test_mixed_human_image_and_agent_inputs_keep_saved_sources(reader, tmp
             for message in user_messages
             if "Human follow-up" in json.dumps(message)
         )
-        assert agent["agent_source"] == source.public_data()
+        assert agent["agent_source"] == {
+            **source.public_data(),
+            "message_id": receipt["message_id"],
+        }
         assert "agent_source" not in human
         assert human["parts"][-1]["type"] == "image"
         assert "image bytes" not in json.dumps(saved)

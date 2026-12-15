@@ -315,6 +315,10 @@ export type ChatAccessRequest = {
  */
 export type ChatAgentMessageSource = {
     kind?: "agent";
+    /**
+     * Delivery ID on the receiving instance.
+     */
+    message_id?: (string) | null;
     account_id: string;
     login_name: string;
     session_id: string;

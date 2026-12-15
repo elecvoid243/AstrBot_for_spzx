@@ -49,6 +49,7 @@ def _project_read_message(
             key: source[key]
             for key in (
                 "kind",
+                "message_id",
                 "account_id",
                 "login_name",
                 "session_id",
@@ -236,19 +237,23 @@ class AgentMessageSource:
     target_stop_revision: int = 0
     remote_source: dict | None = None
 
-    def public_data(self) -> dict:
+    def public_data(self, message_id: str | None = None) -> dict:
         """Return credential-free provenance for history and model input.
+
+        Args:
+            message_id: Delivery ID assigned by the receiving ChatUI instance.
 
         Returns:
             Local source identity or authenticated peer's credential-free labels.
         """
-        return self.remote_source or {
+        source = self.remote_source or {
             "kind": "agent",
             "account_id": self.account.account_id,
             "login_name": self.account.login_name,
             "session_id": self.session_id,
             "display_name": self.display_name,
         }
+        return {**source, "message_id": message_id} if message_id else source
 
 
 @dataclass
@@ -714,11 +719,19 @@ class WaitForChatMessageTool(FunctionTool[AstrAgentContext]):
 class SendChatMessageTool(FunctionTool[AstrAgentContext]):
     name: str = "send_chat_message"
     write_target: str | None = "session_id"
-    debug_output_contract: dict = field(
+    debug_output_contract: dict | None = field(
         default_factory=lambda: {
             "type": "object",
             "properties": {
-                "status": {"enum": ["accepted", "accepted_follow_up", "rejected"]},
+                "status": {
+                    "enum": [
+                        "accepted",
+                        "accepted_follow_up",
+                        "rejected",
+                        "processing",
+                        "unknown",
+                    ]
+                },
                 "session_id": {"type": "string", "minLength": 1},
                 "input_message_id": {"type": ["integer", "null"], "minimum": 1},
                 "message_id": {"type": "string"},
@@ -740,6 +753,8 @@ class SendChatMessageTool(FunctionTool[AstrAgentContext]):
         "to inspect saved recipient history. For a directly bound remote, "
         "copy connection_id and connection_revision from discovery. Active reverse sends "
         "require a separate reverse binding; all sends share the original chain budget. "
+        "To reply or forward, copy reply_to_message_id from an incoming Agent source's "
+        "message_id in this execution. Required when the source is ambiguous. "
         "The receipt's input_message_id is the saved history ID of the delivered text; "
         "compare it with read_chat_session's last_message_id to detect new saved output."
     )
@@ -763,6 +778,11 @@ class SendChatMessageTool(FunctionTool[AstrAgentContext]):
                     "type": "string",
                     "description": "Text from this Agent to the recipient.",
                 },
+                "reply_to_message_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Incoming Agent message_id whose budget this send continues.",
+                },
             },
             "required": ["session_id", "text"],
             "additionalProperties": False,
@@ -776,7 +796,7 @@ class SendChatMessageTool(FunctionTool[AstrAgentContext]):
 
         Args:
             context: Current main Agent execution.
-            **kwargs: Target session ID and text only.
+            **kwargs: Target session, text, optional binding and incoming message ID.
 
         Returns:
             Acceptance location and state, or a rejection reason.
@@ -799,7 +819,12 @@ class SendChatMessageTool(FunctionTool[AstrAgentContext]):
             set(kwargs) - self.parameters["properties"].keys()
             or not {"session_id", "text"} <= kwargs.keys()
         ):
-            return "error: Only session_id and text plus optional connection_id/connection_revision are accepted"
+            return "error: Only session_id and text plus optional reply_to_message_id and connection_id/connection_revision are accepted"
+        if "reply_to_message_id" in kwargs and (
+            not isinstance(kwargs["reply_to_message_id"], str)
+            or not kwargs["reply_to_message_id"].strip()
+        ):
+            return "error: reply_to_message_id must be a nonempty string"
         verifying_delivery = False
         try:
             if "connection_id" in kwargs:
@@ -895,6 +920,18 @@ class SendChatMessageTool(FunctionTool[AstrAgentContext]):
 @dataclass
 class CreateChatSessionTool(FunctionTool[AstrAgentContext]):
     name: str = "create_chat_session"
+    debug_output_contract: dict | None = field(
+        default_factory=lambda: {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string", "minLength": 1},
+                "status": {"enum": ["created", "created_send_failed"]},
+                "send": SendChatMessageTool().debug_output_contract,
+                "send_error": {"type": "string"},
+            },
+            "required": ["session_id", "status"],
+        }
+    )
     description: str = (
         "Create a local or directly bound remote ordinary ChatUI session. For remote creation, "
         "copy connection_id and connection_revision from discovery and explicitly choose project_id "
@@ -951,6 +988,11 @@ class CreateChatSessionTool(FunctionTool[AstrAgentContext]):
                     "type": "string",
                     "description": "Optional nonempty first Agent message.",
                 },
+                "reply_to_message_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "With text, inherit this execution's incoming Agent message_id budget.",
+                },
             },
             "required": ["title"],
             "additionalProperties": False,
@@ -979,6 +1021,12 @@ class CreateChatSessionTool(FunctionTool[AstrAgentContext]):
             return "error: A trusted main Agent tool invocation is required"
         if set(kwargs) - self.parameters["properties"].keys():
             return "error: Unsupported creation arguments"
+        if "reply_to_message_id" in kwargs and (
+            "text" not in kwargs
+            or not isinstance(kwargs["reply_to_message_id"], str)
+            or not kwargs["reply_to_message_id"].strip()
+        ):
+            return "error: reply_to_message_id requires text and a nonempty message ID"
         try:
             service.require_session_message_limit()
         except ChatServiceError as exc:

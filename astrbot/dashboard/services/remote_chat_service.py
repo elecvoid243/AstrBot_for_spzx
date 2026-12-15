@@ -18,7 +18,6 @@ from cryptography.fernet import Fernet, InvalidToken
 from sqlmodel import col, delete, select
 
 from astrbot import logger
-from astrbot.builtin_stars.session_messages.tools import SessionMessageChain
 from astrbot.core.config.astrbot_config import AstrBotConfig
 from astrbot.core.db import BaseDatabase
 from astrbot.core.db.po import (
@@ -84,6 +83,7 @@ class RemoteChatService:
         connection_revision: str,
         session_id: str,
         text: str,
+        reply_to_message_id: str | None = None,
     ) -> dict:
         """Send through a direct binding while retaining origin admission control.
 
@@ -93,6 +93,7 @@ class RemoteChatService:
             connection_revision: Exact immutable binding revision.
             session_id: Existing exposed remote ordinary conversation.
             text: Agent text, never a human choice answer.
+            reply_to_message_id: Consumed input authorizing this reply or forward.
 
         Returns:
             Credential-free acceptance receipt; execution continues independently.
@@ -124,15 +125,9 @@ class RemoteChatService:
         # as an ordinary remote target, so the same ID comparison applies here.
         if session_id == source_id:
             raise ChatServiceError("An Agent cannot send a message to its own session")
-        chain = event.get_extra("_session_message_chain")
-        if not isinstance(chain, SessionMessageChain):
-            chain = SessionMessageChain(sessions={source_id})
-            event.set_extra("_session_message_chain", chain)
-            self.chat.session_message_chains.add(chain)
-        if source_id in chain.stopped:
-            raise ChatServiceError(
-                "This automatic message chain was stopped by the user"
-            )
+        chain = self.chat.resolve_session_message_chain(
+            event, source_id, session_id, reply_to_message_id, remote=True
+        )
         if (
             len(self.agent_chains) >= 1024
             and (principal.account_id, chain.chain_id) not in self.agent_chains
@@ -195,7 +190,7 @@ class RemoteChatService:
         receipt = {
             **{
                 key: result[key]
-                for key in ("status", "run_id", "error")
+                for key in ("status", "message_id", "run_id", "error")
                 if key in result and isinstance(result[key], str)
             },
             "session_id": session_id,

@@ -191,6 +191,7 @@ class FollowUpTicket:
     resolved: asyncio.Event = field(default_factory=asyncio.Event)
     image_urls: tuple[str, ...] = ()
     agent_message: bool = False
+    on_consume: T.Callable[[], None] | None = None
 
 
 class _ToolExecutionInterrupted(Exception):
@@ -3194,6 +3195,8 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self._pending_follow_ups = []
         for ticket in follow_ups:
             ticket.consumed = True
+            if ticket.on_consume:
+                ticket.on_consume()
             ticket.resolved.set()
         has_agents = any(t.agent_message for t in follow_ups)
         follow_up_lines = "\n".join(
@@ -4069,6 +4072,8 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             for ticket in tickets:
                 self._pending_follow_ups.remove(ticket)
                 ticket.consumed = True
+                if ticket.on_consume:
+                    ticket.on_consume()
                 ticket.resolved.set()
 
     async def step_until_done(

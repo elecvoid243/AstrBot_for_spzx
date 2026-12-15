@@ -12,6 +12,7 @@ from jsonschema import Draft202012Validator
 
 from astrbot.builtin_stars.session_messages.main import Main
 from astrbot.builtin_stars.session_messages.tools import (
+    CreateChatSessionTool,
     SendChatMessageTool,
     WaitForChatMessageTool,
 )
@@ -329,6 +330,10 @@ async def test_concurrent_worker_reports_to_waiting_commander(
         await m.db.update_platform_session(sid, display_name=label)
         m.ids.append(sid)
     a, *workers = m.ids
+    helper = (
+        await m.client.get("/api/v1/chat/sessions/new", headers=m.headers)
+    ).json()["data"]["session_id"]
+    m.ids.append(helper)
     labels = dict(zip(workers, "BCD", strict=True))
     m.core.astrbot_config["session_messages"]["max_chain_sends"] = 6
     ready = set()
@@ -364,10 +369,21 @@ async def test_concurrent_worker_reports_to_waiting_commander(
                 text.count("REPORT_") < expected and len(results) < delegated + 3
             ):
                 return tool_call("wait_for_chat_message", {"timeout_seconds": 5})
+            if delegated == 3 and "ambiguous forward" not in text:
+                return tool_call(
+                    "send_chat_message",
+                    {"session_id": helper, "text": "ambiguous forward"},
+                )
             if delegated == 3 and "over budget" not in text:
                 return tool_call(
                     "send_chat_message",
-                    {"session_id": workers[0], "text": "over budget"},
+                    {
+                        "session_id": workers[0],
+                        "text": "over budget",
+                        "reply_to_message_id": json.loads(receipts[workers[0]])[
+                            "message_id"
+                        ],
+                    },
                 )
             final_inputs.append((text, results))
             return LLMResponse(role="assistant", completion_text="reports received")
@@ -417,6 +433,7 @@ async def test_concurrent_worker_reports_to_waiting_commander(
         assert dispatch["status"] == "accepted"
         assert dispatch["session_id"] == workers[index]
     if delegated == 3:
+        assert "reply_to_message_id" in results[-2]
         assert results[-1] == "error: Automatic message chain limit reached (6 sends)"
     assert model_input.count("REPORT_") == len(accepted)
     reports = "\n".join(results).split("[Agent message; server-verified source: ")[1:]
@@ -427,6 +444,7 @@ async def test_concurrent_worker_reports_to_waiting_commander(
         assert identity["account_id"] == m.user["account_id"]
         sid = identity["session_id"]
         assert sid in accepted
+        assert identity["message_id"] == accepted[sid]["message_id"]
         assert "REPORT_" + labels[sid] in body
     incoming = [row for row in history if row["content"].get("agent_source")]
     announced = [
@@ -443,6 +461,10 @@ async def test_concurrent_worker_reports_to_waiting_commander(
             sid = row["content"]["agent_source"]["session_id"]
             assert accepted[sid]["status"] == "accepted_follow_up"
             assert accepted[sid]["session_id"] == a
+            assert (
+                row["content"]["agent_source"]["message_id"]
+                == accepted[sid]["message_id"]
+            )
             assert accepted[sid]["input_message_id"] == row["id"]
             assert row["content"]["message"] == [
                 {"type": "plain", "text": "REPORT_" + labels[sid]}
@@ -652,11 +674,7 @@ async def test_failed_delivery_does_not_claim_a_running_recipient(
         failed_chain = contexts[0].context.event.get_extra("_session_message_chain")
         assert failed_chain.count == 0
         assert b not in failed_chain.sessions
-        assert recipient.get_extra("_session_message_chain") is (
-            contexts[1].context.event.get_extra("_session_message_chain")
-            if accepted
-            else None
-        )
+        assert recipient.get_extra("_session_message_chain") is None
         history = (
             await m.client.get(f"/api/v1/chat/sessions/{b}", headers=m.headers)
         ).json()["data"]["history"]
@@ -675,7 +693,7 @@ async def test_failed_delivery_does_not_claim_a_running_recipient(
         expect_c = True
         committed = contexts[1].context.event.get_extra("_session_message_chain")
         assert committed.count == 1
-        assert recipient.get_extra("_session_message_chain") is committed
+        assert recipient.get_extra("_session_message_chain") is None
         # A later failure in the same chain cannot undo the accepted C send.
         m.core.provider_manager.inst_map.pop("gpt-mini")
         assert "Chat model is unavailable" in await tool.call(
@@ -684,7 +702,7 @@ async def test_failed_delivery_does_not_claim_a_running_recipient(
             text="second C send fails",
         )
         assert committed.count == 1
-        assert recipient.get_extra("_session_message_chain") is committed
+        assert recipient.get_extra("_session_message_chain") is None
         release.set()
         frames = await read_run_timeline(live, b, human_run_id)
         history = (
@@ -1145,6 +1163,165 @@ async def test_roundtrip_uses_real_main_tools_target_settings_and_history(
 
 
 @pytest.mark.asyncio
+async def test_receipt_is_not_reply_authority_until_follow_up_is_consumed(messaging):
+    """A known delivery ID only becomes usable after the model receives its text.
+
+    Args:
+        messaging: Real ChatUI execution with a paused receiving model.
+    """
+    m = messaging
+    a, b = m.ids
+    m.core.astrbot_config["session_messages"]["max_chain_sends"] = 1
+    ready = asyncio.Event()
+    sent = asyncio.Event()
+    receipt = {}
+    outcomes = []
+
+    async def respond(kwargs):
+        contexts = kwargs["contexts"]
+        results = [row["content"] for row in contexts if row["role"] == "tool"]
+        if "RECEIVER_START" in json.dumps(contexts):
+            ready.set()
+            await asyncio.wait_for(sent.wait(), 10)
+            if len(results) < 2:
+                return tool_call(
+                    "send_chat_message",
+                    {
+                        "session_id": a,
+                        "text": "attempt reply",
+                        "reply_to_message_id": receipt["message_id"],
+                    },
+                )
+            outcomes.extend(results)
+        elif not results:
+            return tool_call(
+                "send_chat_message", {"session_id": b, "text": "RECEIVER_INPUT"}
+            )
+        else:
+            receipt.update(json.loads(results[0]))
+            sent.set()
+        return LLMResponse(role="assistant", completion_text="finished")
+
+    m.providers["gpt-mini"] = ControlledProvider("gpt-mini", respond)
+    m.core.provider_manager.inst_map.update(m.providers)
+    await start_chat(m, b, "RECEIVER_START")
+    await asyncio.wait_for(ready.wait(), 10)
+    await start_chat(m, a, "SEND_NOW")
+    await wait_until(lambda: not m.service.chat_runs_by_session)
+    assert receipt["status"] == "accepted_follow_up"
+    before, after = outcomes
+    assert before.startswith("error: reply_to_message_id")
+    assert "RECEIVER_INPUT" in before and receipt["message_id"] in before
+    assert "limit reached" in after
+
+
+@pytest.mark.asyncio
+async def test_forward_only_from_consumed_input_and_keep_its_limit(messaging):
+    """Reject made-up and historical references while charging a creation's first send.
+
+    Args:
+        messaging: Ordinary ChatUI API and controlled model.
+    """
+    m = messaging
+    a, b = m.ids
+    m.core.astrbot_config["session_messages"]["max_chain_sends"] = 2
+    outcomes = []
+    deliveries = []
+
+    async def respond(kwargs):
+        contexts = kwargs["contexts"]
+        contexts = contexts[
+            max(i for i, row in enumerate(contexts) if row["role"] == "user") :
+        ]
+        results = [item["content"] for item in contexts if item["role"] == "tool"]
+        text = "\n".join(str(item["content"]) for item in contexts)
+        if "START_WORK" in text:
+            if not results:
+                return tool_call(
+                    "send_chat_message", {"session_id": b, "text": "DO_WORK"}
+                )
+            deliveries.append(json.loads(results[0]))
+        elif "NEW_TASK" in text:
+            if not results:
+                return tool_call(
+                    "send_chat_message",
+                    {
+                        "session_id": a,
+                        "text": "STALE",
+                        "reply_to_message_id": deliveries[0]["message_id"],
+                    },
+                )
+            outcomes.append(results[-1])
+        elif "DO_WORK" in text:
+            source, _ = json.JSONDecoder().raw_decode(
+                text.split("[Agent message; server-verified source: ")[1]
+            )
+            if not results:
+                return tool_call(
+                    "send_chat_message",
+                    {
+                        "session_id": a,
+                        "text": "FORGED",
+                        "reply_to_message_id": "made-up",
+                    },
+                )
+            if len(results) == 1:
+                return tool_call(
+                    "create_chat_session",
+                    {
+                        "title": "Helper",
+                        "text": "FORWARDED",
+                        "reply_to_message_id": source["message_id"],
+                    },
+                )
+            if len(results) == 2:
+                return tool_call(
+                    "send_chat_message",
+                    {
+                        "session_id": a,
+                        "text": "OVER_LIMIT",
+                        "reply_to_message_id": source["message_id"],
+                    },
+                )
+            outcomes.extend(results)
+        return LLMResponse(role="assistant", completion_text="finished")
+
+    m.providers["gpt-mini"] = ControlledProvider("gpt-mini", respond)
+    m.core.provider_manager.inst_map.update(m.providers)
+    for config in m.core.provider_manager.providers_config:
+        if config["id"] == "gpt-mini":
+            config["model"] = "gpt-mini"
+    await start_chat(m, a, "START_WORK")
+    await wait_until(lambda: not m.service.chat_runs_by_session)
+    assert len(outcomes) == 3, outcomes
+    assert "reply_to_message_id" in outcomes[0] and outcomes[0].startswith("error:")
+    assert not outcomes[1].startswith("error:"), outcomes
+    created = json.loads(outcomes[1])
+    m.ids.append(created["session_id"])
+    assert created["send"]["status"] == "accepted"
+    assert "limit reached" in outcomes[2]
+    rows = (
+        await m.client.get(
+            f"/api/v1/chat/sessions/{created['session_id']}", headers=m.headers
+        )
+    ).json()["data"]["history"]
+    assert (
+        rows[0]["content"]["agent_source"]["message_id"]
+        == created["send"]["message_id"]
+    )
+    assert any(
+        "FORWARDED" in json.dumps(call) for call in m.providers["gpt-mini"].calls
+    )
+    await start_chat(m, b, "NEW_TASK")
+    await wait_until(lambda: not m.service.chat_runs_by_session)
+    assert len(outcomes) == 4 and "reply_to_message_id" in outcomes[-1]
+    history = (
+        await m.client.get(f"/api/v1/chat/sessions/{a}", headers=m.headers)
+    ).json()["data"]["history"]
+    assert not any(row["content"].get("agent_source") for row in history)
+
+
+@pytest.mark.asyncio
 async def test_rejections_stop_limit_and_human_restart(messaging, monkeypatch):
     """Verify access, human-choice admission, deletion races and stop boundaries.
 
@@ -1505,10 +1682,19 @@ async def test_send_receipt_reports_the_saved_input_baseline(messaging):
 
 def test_send_simulated_receipt_contract_supports_local_and_remote_ids():
     """Apply the installed tool's receipt contract to local and older remote receipts."""
-    receipt = Draft202012Validator(SendChatMessageTool().debug_output_contract)
+    send_schema = SendChatMessageTool().debug_output_contract
+    create_schema = CreateChatSessionTool().debug_output_contract
+    assert send_schema and create_schema
+    receipt = Draft202012Validator(send_schema)
     acceptance = {"status": "accepted", "session_id": "recipient"}
     receipt.validate({**acceptance, "message_id": "message", "input_message_id": 12})
     receipt.validate({**acceptance, "input_message_id": None})
     receipt.validate({**acceptance, "connection_id": "peer"})
+    for status in ("unknown", "processing"):
+        receipt.validate({**acceptance, "status": status, "connection_id": "peer"})
+    creation = Draft202012Validator(create_schema)
+    created = {"status": "created", "session_id": "recipient"}
+    creation.validate({**created, "send": {**acceptance, "message_id": "delivery"}})
+    assert not creation.is_valid({**created, "send": {**acceptance, "message_id": 1}})
     (issue,) = receipt.iter_errors({**acceptance, "input_message_id": "invalid"})
     assert list(issue.path) == ["input_message_id"]

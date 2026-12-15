@@ -42,9 +42,11 @@ def test_chat_message_wait_is_in_default_timeout_exclusions():
         "tool_call_timeout_exclude"
     ]
     assert exclusions.count("wait_for_chat_message") == 1
-    assert DEFAULT_CONFIG["agent_runner"]["config"]["misc"][
-        "tool_call_timeout_exclude"
-    ] == exclusions
+    assert exclusions.count("wait_for_chat_sessions") == 1
+    assert (
+        DEFAULT_CONFIG["agent_runner"]["config"]["misc"]["tool_call_timeout_exclude"]
+        == exclusions
+    )
 
 
 @pytest.mark.parametrize("saved_mode", [None, "full", "skills_like", "tool_discovery"])
@@ -352,6 +354,7 @@ def test_local_migration_replaces_default_root_inserted_before_version_bump():
                     "orchestrate_tasks",
                     "ask_user_choice",
                     "wait_for_chat_message",
+                    "wait_for_chat_sessions",
                 ],
                 "repeated_tool_call_notice": {"enable": True, "threshold": 3},
                 "sanitize_context_by_modalities": True,

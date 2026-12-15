@@ -435,6 +435,12 @@ class ToolsService:
             defaults[tool_name] = permission
             perms_store["_default"] = defaults
             await sp.global_put("tool_permissions", perms_store)
+            if tool_name == "wait_for_chat_sessions":
+                from astrbot.dashboard.services.chat_service import (
+                    notify_session_wait_policy,
+                )
+
+                notify_session_wait_policy(self.core_lifecycle)
 
             return f"Tool '{tool_name}' permission set to {permission}"
         except ToolsServiceError:
@@ -483,6 +489,12 @@ class ToolsService:
                 ok = await self.tool_mgr.deactivate_llm_tool_async(tool_name)
 
             if ok:
+                if tool_name == "wait_for_chat_sessions":
+                    from astrbot.dashboard.services.chat_service import (
+                        notify_session_wait_policy,
+                    )
+
+                    notify_session_wait_policy(self.core_lifecycle)
                 return "Operation successful."
             raise ToolsServiceError(
                 f"Tool {tool_name} does not exist or the operation failed."

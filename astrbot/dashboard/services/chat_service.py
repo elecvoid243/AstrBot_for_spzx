@@ -1589,6 +1589,19 @@ def extract_attachment_ids(history_list) -> list[str]:
     return attachment_ids
 
 
+def notify_session_wait_policy(core_lifecycle: AstrBotCoreLifecycle) -> None:
+    """Recheck suspended local waits after a Dashboard policy edit.
+
+    Args:
+        core_lifecycle: Instance whose tool or messaging configuration changed.
+    """
+    manager = getattr(core_lifecycle, "plugin_manager", None)
+    context = getattr(manager, "context", None)
+    service = getattr(context, "session_message_service", None)
+    if service is not None:
+        service.notify_session_waiters()
+
+
 class ChatServiceError(Exception):
     pass
 
@@ -1644,6 +1657,7 @@ class ChatRunState:
     """Parts already written into the current segment history row."""
     consuming_runner: AgentRunner | None = None
     consumed_message_ids: set[str] = field(default_factory=set)
+    dispatching_message_ids: set[str] = field(default_factory=set)
 
 
 class ChatService:
@@ -1680,7 +1694,9 @@ class ChatService:
             WeakValueDictionary()
         )
         self.session_message_stop_revisions: dict[str, int] = {}
+        self.session_waiters: dict[str, set[asyncio.Event]] = {}
         self.pending_session_chains: dict[str, SessionMessageChain] = {}
+        self._completion_retries: set[str] = set()
         self._pending_grant_checks: dict[str, Callable[[], Awaitable[None]]] = {}
         self._inbox_choices: WeakSet[asyncio.Future] = WeakSet()
         self.chunked_uploads = ChunkedUploadService(
@@ -2915,6 +2931,7 @@ class ChatService:
             return saved_record
 
         self.running_convs[run.session_id] = True
+        self.notify_session_waiters(run.session_id)
         try:
             while True:
                 result = await run.back_queue.get()
@@ -3221,6 +3238,7 @@ class ChatService:
                     chain_type == "interactive_choice"
                     or msg_type == "interactive_choice_resolved"
                 ):
+                    self.notify_session_waiters(run.session_id)
                     await webchat_queue_mgr.put_system_event(run.session_id, result)
 
                 # Stamp the answer / cancellation verdict onto the part this
@@ -3352,6 +3370,7 @@ class ChatService:
                     subscriber.get_nowait()
                 subscriber.put_nowait(None)
             run.subscribers.clear()
+            self.notify_session_waiters(run.session_id)
             if self.pending_session_chains and run.status != "stopped":
                 await self.resume_session_inbox(run.session_id)
 
@@ -3837,14 +3856,14 @@ class ChatService:
             )
         return limit
 
-    async def list_message_sessions(self, event) -> list[dict]:
-        """Discover supported sessions for an authenticated ordinary execution.
+    async def require_message_source(self, event) -> tuple[str, str]:
+        """Revalidate the ordinary source before discovery or a wait snapshot.
 
         Args:
             event: Server-created event of the sending main Agent.
 
         Returns:
-            Existing, unarchived ordinary sessions including project membership.
+            Authenticated session ID and account resource owner.
 
         Raises:
             ChatServiceError: The execution has no current trusted account or source.
@@ -3869,8 +3888,27 @@ class ChatService:
         if owner != account.resource_owner or event.get_sender_id() != owner:
             raise ChatServiceError("Source session is unavailable")
         source = await self.require_owned_chat_session(owner, sid)
-        if source.archived or source.is_group:
+        if (
+            not isinstance(source, PlatformSession)
+            or source.archived
+            or source.is_group
+        ):
             raise ChatServiceError("Source session is unavailable")
+        return sid, owner
+
+    async def list_message_sessions(self, event) -> list[dict]:
+        """Discover supported sessions for an authenticated ordinary execution.
+
+        Args:
+            event: Server-created event of the sending main Agent.
+
+        Returns:
+            Existing, unarchived ordinary sessions including project membership.
+
+        Raises:
+            ChatServiceError: The execution has no current trusted account or source.
+        """
+        sid, owner = await self.require_message_source(event)
         result = []
         page = 1
         while True:
@@ -4128,6 +4166,7 @@ class ChatService:
                     session_id,
                     payload["text"],
                     reply_to_message_id=payload.get("reply_to_message_id"),
+                    notify_on_completion=payload.get("notify_on_completion", False),
                     creation=result.copy(),
                     creation_digest=creation_digest,
                 )
@@ -4263,13 +4302,14 @@ class ChatService:
         active = [
             source
             for message_id, source in list(sources.items())[boundary:]
-            if message_id not in pending
+            if message_id not in pending and source.completion is None
         ]
         if reply_to_message_id is not None:
             incoming = sources.get(reply_to_message_id)
             if (
                 reply_to_message_id in pending
                 or incoming is None
+                or incoming.completion is not None
                 or incoming.account != event.get_extra("_dashboard_account")
             ):
                 raise ChatServiceError(
@@ -4538,6 +4578,7 @@ class ChatService:
                         if entry.source.get("remote")
                         else None,
                         delivery_mode=entry.delivery_mode,
+                        completion=entry.source.get("completion"),
                     )
                     async with self.db.get_db() as connection, connection.begin():
                         result: Any = await connection.execute(
@@ -4773,6 +4814,9 @@ class ChatService:
         account = event.get_extra("_dashboard_account")
         session_id, _ = parse_webchat_turn_session(event.unified_msg_origin)
         consumed = status == "consumed"
+        run = self.chat_runs.get(event.message_obj.message_id)
+        if status == "unknown" and run is not None and run.session_id == session_id:
+            run.dispatching_message_ids.update(included)
         async with self.db.get_db() as connection, connection.begin():
             result = await connection.execute(
                 update(ChatSessionInboxMessage)
@@ -4797,7 +4841,6 @@ class ChatService:
                 _ACTIVE_AGENT_RUNNERS,
             )
 
-            run = self.chat_runs.get(event.message_obj.message_id)
             runner = _ACTIVE_AGENT_RUNNERS.get(event.unified_msg_origin)
             if (
                 run is not None
@@ -4810,6 +4853,9 @@ class ChatService:
             pending = event.get_extra("_pending_session_inputs")
             for message_id in included:
                 pending.pop(message_id)
+        if status != "unknown" and run is not None:
+            run.dispatching_message_ids.difference_update(included)
+        self.notify_session_waiters(session_id)
         return included
 
     async def finish_session_deliveries(self, run: ChatRunState) -> None:
@@ -4833,7 +4879,7 @@ class ChatService:
         # Client-provided run IDs can be reused. Restrict writes to the actual
         # inputs of this execution, even across an interrupted previous turn.
         async with self.db.get_db() as connection, connection.begin():
-            await connection.execute(
+            result = await connection.execute(
                 update(ChatSessionInboxMessage)
                 .where(
                     col(ChatSessionInboxMessage.message_id).in_(
@@ -4850,7 +4896,137 @@ class ChatService:
                     if run.history_record
                     else None,
                 )
+                .returning(ChatSessionInboxMessage)
             )
+            requested = [
+                item for item in result.scalars() if item.completion_status == "pending"
+            ]
+        # A previously full source inbox has just consumed inputs. Retry its
+        # outstanding reports without polling idle conversations.
+        if run.session_id in self._completion_retries:
+            self._completion_retries.discard(run.session_id)
+            await self.retry_session_completions(run.session_id)
+        for item in requested:
+            await self.deliver_session_completion(item)
+
+    async def retry_session_completions(self, source_id: str | None = None) -> None:
+        """Retry committed outcomes after restart or when inbox space opens.
+
+        Args:
+            source_id: Requester with newly available capacity, or all on startup.
+        """
+        inbox = ChatSessionInboxMessage
+        query = select(inbox).where(
+            inbox.completion_status == "pending",
+            inbox.status == "consumed",
+            col(inbox.processing_status).in_(("completed", "failed", "cancelled")),
+        )
+        if source_id is not None:
+            query = query.where(inbox.source_id == source_id)
+        async with self.db.get_db() as connection:
+            items = (
+                (await connection.execute(query.order_by(col(inbox.input_message_id))))
+                .scalars()
+                .all()
+            )
+        for item in items:
+            await self.deliver_session_completion(item)
+
+    async def deliver_session_completion(self, item: ChatSessionInboxMessage) -> None:
+        """Queue a server-authored status without issuing a new send allowance.
+
+        Args:
+            item: Consumed input with a committed terminal processing outcome.
+        """
+        if item.source.get("remote"):
+            return
+        revision = self.session_message_stop_revisions.get(item.source_id, 0)
+        async with self.db.get_db() as connection:
+            owner = await connection.get(DashboardAccount, item.account_id)
+        worker = await self.db.get_platform_session_by_id(item.session_id)
+        sender = await self.db.get_platform_session_by_id(item.source_id)
+        try:
+            self.require_session_message_limit()
+            if (
+                not owner
+                or not owner.enabled
+                or not worker
+                or not sender
+                or any(
+                    session.creator != owner.resource_owner
+                    or session.archived
+                    or session.is_group
+                    or session.platform_id != "webchat"
+                    for session in (worker, sender)
+                )
+            ):
+                raise ChatServiceError("Completion notification is unauthorized")
+        except ChatServiceError:
+            async with self.db.get_db() as connection, connection.begin():
+                await connection.execute(
+                    update(ChatSessionInboxMessage)
+                    .where(
+                        col(ChatSessionInboxMessage.message_id) == item.message_id,
+                        col(ChatSessionInboxMessage.completion_status) == "pending",
+                    )
+                    .values(completion_status="cancelled")
+                )
+            return
+        completion = {
+            "message_id": item.message_id,
+            "processing_run_id": item.processing_run_id,
+            "processing_status": item.processing_status,
+            "result_message_id": item.result_message_id,
+        }
+        if item.processing_status == "failed":
+            completion["error"] = (
+                "The processing run failed. Check the worker's history for details."
+            )
+        source = AgentMessageSource(
+            DashboardPrincipal(
+                owner.account_id, owner.resource_owner, owner.role, owner.username
+            ),
+            item.session_id,
+            worker.display_name or item.session_id,
+            SessionMessageChain(
+                chain_id=item.chain_id,
+                count=item.chain_count,
+                max_sends=item.chain_limit,
+            ),
+            target_stop_revision=revision,
+            request_id=f"completion:{item.message_id}:{item.processing_status}",
+            delivery_mode="queue",
+            completion=completion,
+        )
+        try:
+            await self.build_chat_stream(
+                owner.resource_owner,
+                {
+                    "session_id": item.source_id,
+                    "message": f"Processing {item.processing_status}. This outcome does not certify task success.",
+                },
+                agent_source=source,
+            )
+        except Exception:
+            self._completion_retries.add(item.source_id)
+            logger.warning(
+                "Could not queue a ChatUI completion notification", exc_info=True
+            )
+
+    def notify_session_waiters(self, session_id: str | None = None) -> None:
+        """Invalidate local snapshots after committed session or access changes.
+
+        Args:
+            session_id: Changed session, or None when policy affects multiple sessions.
+        """
+        waiters = getattr(self, "session_waiters", {})
+        if session_id is not None:
+            for signal in waiters.get(session_id, ()):
+                signal.set()
+        else:
+            for listeners in waiters.values():
+                for signal in listeners:
+                    signal.set()
 
     def message_session_status(
         self, session: PlatformSession, run_id: str | None = None
@@ -4955,6 +5131,7 @@ class ChatService:
         reply_to_message_id: str | None = None,
         *,
         delivery_mode: str = "auto",
+        notify_on_completion: bool = False,
         creation: dict | None = None,
         creation_digest: str | None = None,
     ) -> dict:
@@ -4966,6 +5143,7 @@ class ChatService:
             text: Agent-authored text, never a human command or choice answer.
             reply_to_message_id: Consumed incoming message whose budget to continue.
             delivery_mode: Start an idle recipient or leave a queued update.
+            notify_on_completion: Request one queued notification of the processing outcome.
             creation: Successful creation result for first-message retries.
             creation_digest: Digest of the original creation arguments.
 
@@ -4991,6 +5169,8 @@ class ChatService:
         arguments = [session_id, text, reply_to_message_id]
         if delivery_mode == "queue":
             arguments.append(delivery_mode)
+        if notify_on_completion:
+            arguments.append(True)
         digest = (
             creation_digest
             or hashlib.sha256(json.dumps(arguments).encode()).hexdigest()
@@ -5042,6 +5222,7 @@ class ChatService:
                 payload_digest=digest,
                 reply_to_message_id=reply_to_message_id,
                 delivery_mode=delivery_mode,
+                notify_on_completion=notify_on_completion,
                 creation=creation,
             )
             # No sender model/profile/project parameters enter the recipient payload.
@@ -5318,6 +5499,7 @@ class ChatService:
                         for candidate in self.chat_runs.values()
                         if candidate.session_id == webchat_conv_id
                         and candidate.username == username
+                        and candidate.status == "running"
                         and candidate.task is not None
                         and not candidate.task.done()
                     ),
@@ -5394,6 +5576,28 @@ class ChatService:
                 )
                 if accessible != len(endpoints):
                     raise ChatServiceError("Source or target session is unavailable")
+                if agent_source.completion is not None:
+                    # Settle the original obligation in the same transaction
+                    # as the notification's history and inbox record.
+                    inbox = ChatSessionInboxMessage
+                    report = agent_source.completion
+                    settled: Any = await transaction.execute(
+                        update(inbox)
+                        .where(
+                            col(inbox.account_id) == agent_source.account.account_id,
+                            col(inbox.message_id) == report["message_id"],
+                            col(inbox.processing_run_id) == report["processing_run_id"],
+                            col(inbox.processing_status) == report["processing_status"],
+                            col(inbox.source_id) == webchat_conv_id,
+                            col(inbox.session_id) == agent_source.session_id,
+                            col(inbox.completion_status) == "pending",
+                        )
+                        .values(completion_status="queued")
+                    )
+                    if not settled.rowcount:
+                        raise ChatServiceError(
+                            "Completion notification is no longer pending"
+                        )
                 scope = (
                     ChatSessionInboxMessage.account_id
                     == agent_source.account.account_id,
@@ -5491,13 +5695,17 @@ class ChatService:
                     await admission_check()
                 if agent_source is not None:
                     limit = self.require_session_message_limit()
-                    if decision is None:
+                    if agent_source.completion is not None:
+                        # A notification carries only a snapshot of the original
+                        # chain, never an authority for subsequent sends.
+                        decision = {"count": chain.count, "limit": chain.max_sends}
+                    elif decision is None:
                         # The local authority makes its decision synchronously
                         # after the inbox checks, with no network wait.
                         decision = await chain.reserve(limit, message_id)
                         if decision.get("error"):
                             raise ChatServiceError(decision["error"])
-                    if decision["count"] > limit:
+                    if agent_source.completion is None and decision["count"] > limit:
                         raise ChatServiceError(
                             f"Automatic message chain limit reached ({limit} sends)"
                         )
@@ -5561,6 +5769,10 @@ class ChatService:
                             payload_digest=agent_source.payload_digest,
                             reply_to_message_id=agent_source.reply_to_message_id,
                             delivery_mode=agent_source.delivery_mode,
+                            notify_on_completion=agent_source.notify_on_completion,
+                            completion_status="pending"
+                            if agent_source.notify_on_completion
+                            else None,
                             creation=agent_source.creation,
                             chain_id=chain.chain_id,
                             chain_count=decision["count"],
@@ -5671,9 +5883,11 @@ class ChatService:
             ) and not input_accepted:
                 if (
                     agent_source is not None
-                    and chain.control is None
+                    and agent_source.completion is None
+                    and agent_source.chain.control is None
                     and admission_check is None
                 ):
+                    chain = agent_source.chain
                     reserved = chain.decisions.get(message_id)
                     if reserved is not None and not reserved.get("error"):
                         # No delivery committed. Release both the local slot
@@ -6333,24 +6547,37 @@ class ChatService:
                 )
 
     async def cancel_session_inbox(
-        self, session_id: str, *, remove: bool = False
+        self, session_id: str, *, remove: bool = False, archived: bool = False
     ) -> None:
         """Invalidate in-flight admission and release deferred input collectors.
 
         Args:
             session_id: Session that was stopped, archived or revoked.
             remove: Delete all receipt records when removing the owning session.
+            archived: Revoke outbound reports as well as incoming notifications.
         """
         self.session_message_stop_revisions[session_id] = (
             self.session_message_stop_revisions.get(session_id, 0) + 1
         )
         affected = set()
+        self._completion_retries.discard(session_id)
         for chain in self.session_message_chains:
             if session_id in chain.sessions:
                 chain.stopped.add(session_id)
                 affected.add(chain)
         async with self.db.get_db() as connection, connection.begin():
             target = col(ChatSessionInboxMessage.session_id) == session_id
+            # A worker stop can still report cancellation. A requester stop
+            # permanently withdraws outstanding notification requests.
+            revoked = col(ChatSessionInboxMessage.source_id) == session_id
+            await connection.execute(
+                update(ChatSessionInboxMessage)
+                .where(
+                    revoked | target if archived else revoked,
+                    col(ChatSessionInboxMessage.completion_status) == "pending",
+                )
+                .values(completion_status="cancelled")
+            )
             if remove:
                 await connection.execute(delete(ChatSessionInboxMessage).where(target))
             if affected:
@@ -6381,6 +6608,8 @@ class ChatService:
                     )
                     .values(status="cancelled")
                 )
+        # The stopped session may also be an observer or own another chain.
+        self.notify_session_waiters()
         for message_id, chain in list(self.pending_session_chains.items()):
             if chain in affected or message_id in self.chat_runs_by_session.get(
                 session_id, ()
@@ -6479,6 +6708,7 @@ class ChatService:
             "webchat_session", session_id, "model_selection"
         )
         await self.db.delete_platform_session(session_id)
+        self.notify_session_waiters(session_id)
 
     async def delete_webchat_session(self, username: str, session_id: str) -> None:
         session = await self.db.get_platform_session_by_id(session_id)
@@ -7165,7 +7395,7 @@ class ChatService:
             raise ChatServiceError("Permission denied")
         await self.db.update_platform_session(session_id, archived=1 if archived else 0)
         if archived and session.platform_id == "webchat":
-            await self.cancel_session_inbox(session_id)
+            await self.cancel_session_inbox(session_id, archived=True)
 
     async def next_step_suggestion(
         self, owner: str, session_id: str, payload: dict | None = None

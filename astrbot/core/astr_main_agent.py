@@ -215,6 +215,7 @@ class MainAgentBuildConfig:
             "wait_for_subagent",
             "orchestrate_tasks",
             "wait_for_chat_message",
+            "wait_for_chat_sessions",
         ]
     )
     """Tool names excluded from tool_call_timeout; these tools wait indefinitely."""
@@ -2496,6 +2497,25 @@ async def build_main_agent(
             tools=[tool for tool in req.func_tool if tool.name in allowed_tools],
             for_discovery=for_discovery,
         )
+    if req.func_tool and (wait := req.func_tool.get_tool("wait_for_chat_sessions")):
+        from astrbot.builtin_stars.session_messages.wait_sessions import (
+            WaitForChatSessionsTool,
+        )
+
+        installed = getattr(wait, "_wrapped", wait)
+        if isinstance(installed, WaitForChatSessionsTool):
+            if await installed.unavailable_reason(
+                AgentContextWrapper(context=astr_agent_ctx)
+            ):
+                req.func_tool.remove_tool(wait.name)
+            elif sender := req.func_tool.get_tool("send_chat_message"):
+                # Tool registrations are shared across sessions with different personas.
+                local_sender = copy.copy(sender)
+                local_sender.description += (
+                    " Use wait_for_chat_sessions with the target_id and receipt message_id "
+                    "to observe the consuming execution without polling history."
+                )
+                req.func_tool.add_tool(local_sender)
     if getattr(execution, "request_human", None) and req.func_tool:
         from astrbot.builtin_stars.ask_user_choice.ask_user_choice_tool import (
             AskUserChoiceTool,

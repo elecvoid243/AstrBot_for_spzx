@@ -97,6 +97,9 @@ async def creation(messaging):
         )
     )
 
+    # Ordinary main Agent runners own the same context passed to their tools.
+    context.context.extra["main_agent_runner"].run_context = context
+
     async def invoke(payload, identity=None):
         """Use a fresh real invocation per task unless deliberately retrying.
 

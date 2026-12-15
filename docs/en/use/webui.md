@@ -500,6 +500,14 @@ Use `request_id` alone for this check, omitting `message_id` and `run_id`. When 
 
 After a restart, AstrBot rechecks access and resumes accepted local messages that have yet to reach the model. They keep their original order, receipts, history entries and remaining budget. Consumed or cancelled deliveries and history from older versions never start new work. If cross-session access is off at startup, AstrBot cancels outstanding deliveries. Turning access back on leaves these cancellations in place. If the model may have received an input without confirming it, the receipt stays `unknown`. Check the conversation history and the outcome of any external action before deciding whether to resend.
 
+### Request a completion notification
+
+For local conversations, use `send_chat_message(session_id, text, notify_on_completion=True)` or `create_chat_session(title, text=text, notify_on_completion=True)`. Notifications are off by default. If a remote connection lacks support, the tool rejects the request before sending.
+
+Once a run consumes the input, AstrBot reports how that run ended. Each requested input gets one notification, even when several inputs share a run. In history, `agent_source.kind` is `completion` for a system notification and `agent` for a voluntary report. The notification's `agent_source.completion` includes the original `message_id`, the actual `processing_run_id`, the outcome (completed, failed or cancelled), and the saved result location when available. Failures include a short explanation. To review the work, pass the worker's session ID and the original message ID to `read_chat_session`. Completion confirms only that the run ended.
+
+Notifications use `queue` delivery. They can wake an Agent waiting for that source. An idle sender reads them on its next turn. Notifications neither spend nor grant a send allowance, cannot fund replies and never trigger further notifications. Stopping the sender or revoking access cancels outstanding notifications.
+
 ### Agent cross-session settings
 
 Administrators can open **Settings → General → Agent cross-session access** to turn Agent discovery, reading, creation, sending and new incoming Agent messages on or off for the whole instance. It is enabled by default. Saving applies immediately; session config profiles cannot override these settings. Human chat and executions already started continue. Existing tool activation and permission controls still apply.
@@ -531,6 +539,23 @@ For a specific assignment, pass the `message_id` from the send receipt or the `s
 `123` is an example cursor; use the actual returned ID. The first page contains the latest saved records, returned in ascending message-ID order. `before_id` is exclusive, so following `next_before_id` reads older pages without repeating records. `limit` counts records, not complete turns: the default is 20 and the maximum is 50. An empty conversation returns an empty page. The same account's ordinary sessions, including project sessions, archived sessions and the current session, can be read; other accounts, other platforms, side chats, hidden team chats and deleted conversations cannot. Discovery continues to exclude archived sessions and the current session, whose identity is the trailing `self` entry. The tool uses the existing plugin, persona and member/admin tool controls.
 
 Output is bounded, not a guarantee of complete content. Text, visible choice questions/options and attachment type/filename summaries are included; files are never opened or returned as binary data. Tool-call details are omitted by default. `include_tool_results=True` includes saved names, arguments and results as display strings, without internal thinking, system prompts, request parameters or checkpoints. Each record shares one text budget across all parts and tool fields: `max_chars_per_message` defaults to 2,000 and accepts 1–8,000. Parts and options also have fixed count limits. `truncated` and `omitted` identify shortened or excluded content; oversized display names are shortened to 512 characters with `metadata_truncated`, while stable IDs remain intact. The entire response stays within 40,000 characters. If that budget stops a page early, `response_budget_limited` is true and its older cursor still reaches unreturned records. A running conversation returns only what has been saved so far, which may be partial; `is_running` does not mean the response is complete.
+
+### Wait for local assignments
+
+An Agent can call `wait_for_chat_sessions` for one to eight distinct local conversations. Copy each stable `target_id` from discovery and its `message_id` from the send receipt. With only a target, `scope` is `session` and `idle` means the conversation is free. A delivery reference tracks its processing run even after other turns start. An older receipt's `run_id` can replace `message_id`.
+
+```python
+wait_for_chat_sessions(
+    targets=[
+        {"target_id": "local:<session_b>", "message_id": "<delivery_b>"},
+        {"target_id": "local:<session_c>", "message_id": "<delivery_c>"},
+    ],
+    wait_mode="any",
+    timeout_seconds=60,
+)
+```
+
+The default `any` returns on the first new outcome. Use `all` for all outcomes, including failures and cancellations. Copy each result's `cursor` into that target's `after_cursor` to continue without repeating an outcome. A human choice, lost access or an uncertain result returns `attention`. A queued delivery held for a human reply keeps `status=queued` and reports `blocked_by=waiting_for_user`. If a target is deleted, its previous cursor lets the same caller continue with `unavailable` and no history for that target. Check the status and saved history position for each target. Human input and stop requests interrupt the wait. The default timeout is 30 seconds, with a maximum of 3,600. Zero returns a snapshot. A timeout returns current statuses and leaves the recipients running.
 
 ### Ask the Agent to create a conversation
 

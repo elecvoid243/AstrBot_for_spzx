@@ -575,6 +575,7 @@ class CronJobManager:
                 "orchestrate_tasks",
                 "ask_user_choice",
                 "wait_for_chat_message",
+                "wait_for_chat_sessions",
             ],
         )
         notice_cfg = misc_config.get("repeated_tool_call_notice", {})

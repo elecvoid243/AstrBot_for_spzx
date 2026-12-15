@@ -240,6 +240,7 @@ def _migrate_agent_runner_config(
                         "orchestrate_tasks",
                         "ask_user_choice",
                         "wait_for_chat_message",
+                        "wait_for_chat_sessions",
                     ],
                 ),
                 "repeated_tool_call_notice": provider_settings.get(

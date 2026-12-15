@@ -459,6 +459,14 @@ read_chat_session(connection_id="<connection_id>", connection_revision="<revisio
 重启后，AstrBot 会重新检查权限，按顺序补投已接收、尚未送给模型的本地来信。补投沿用原回执、历史和剩余额度。已消费、已取消的消息及升级前的旧历史不会触发新执行。若启动时已关闭跨会话能力，AstrBot 会取消尚未送出的来信，重新开启后也不会补投。如果模型可能已收到输入但没有确认，回执会保留 `unknown`。请先核对目标历史和外部操作结果，再决定是否重新发送。
 
 
+### 请求一次完成通知
+
+在本地调用 `send_chat_message(session_id, text, notify_on_completion=True)` 或 `create_chat_session(title, text=text, notify_on_completion=True)` 即可请求通知，默认关闭。远端未支持通知时，请求会在发送前被拒绝。
+
+目标实际读取消息后，处理该消息的执行结束时会生成一条系统通知。多条委派共用一次执行时，每条请求通知的消息都会单独收到回报。历史中的 `agent_source.kind` 为 `completion`，执行方主动汇报的消息则为 `agent`。通知的 `agent_source.completion` 包含原消息的 `message_id`、实际的 `processing_run_id`、完成、失败或取消状态以及已保存的结果位置。失败时还会附上简短说明。需要核对原文时，可用执行方的会话 ID 和原消息 ID 调用 `read_chat_session`。完成只表示这轮执行结束，仍需验收工作成果。
+
+通知按 `queue` 方式投递，可唤醒等待该来源的 Agent，空闲的发起方会在下一轮读取。通知不消耗或增加发送额度，不能用作回复的额度来源，也不会再触发通知。发起方停止或失去访问权限后，系统会取消待发通知。
+
 ### Agent 跨会话设置
 
 管理员可在 **设置 → 通用 → Agent 跨会话能力** 控制整个实例的 Agent 发现、读取、新建、发送及新 Agent 消息接收。默认开启，保存后立即生效，会话配置不能覆盖。关闭后真人聊天与已启动执行继续运行，工具原有的启用状态及权限控制仍然有效。
@@ -490,6 +498,23 @@ read_chat_session(session_id="<session_id>", include_tool_results=True,
 `123` 只是示例游标，应使用实际返回的 ID。首屏取最近的已保存记录，页内按消息 ID 升序返回；`before_id` 不包含该条记录，沿 `next_before_id` 可继续读取更早的页而不重复。`limit` 计算记录条数，不保证完整轮次，默认 20、最多 50；空会话返回空页。可读取本人普通会话，包括项目会话、归档会话和当前会话；拒绝他人、其他平台、侧聊、隐藏团队及已删除会话。发现列表仍不包含归档会话和当前会话，当前会话的身份见结果末尾的 `self`。工具沿用现有插件启停、人格工具选择及成员/管理员权限。
 
 输出有上限，不保证包含完整内容。正文、可见选择题的问题/选项及附件类型/文件名摘要会保留，不会打开文件或返回二进制数据。默认省略工具调用详情；`include_tool_results=True` 可返回已保存的名称、参数和结果文本，不返回内部思考、系统提示、请求参数或检查点。每条记录的全部消息段和工具字段共享一份文字预算：`max_chars_per_message` 默认 2,000，接受 1–8,000；消息段和选项也有固定数量上限。`truncated`、`omitted` 标明截断或省略，过长的显示名称截为 512 字符并标记 `metadata_truncated`，稳定 ID 保持不变。整份响应最多 40,000 字符；总预算使当前页提前结束时，`response_budget_limited` 为真，返回的旧页游标仍可读到未返回的记录。执行中的会话只返回当前已保存部分，可能尚不完整；`is_running` 不代表回复已完成。
+
+### 等待本地会话的委派结果
+
+Agent 可调用 `wait_for_chat_sessions` 观察 1 至 8 个不同的本地会话。从会话列表复制每个目标的稳定 `target_id`，再从发送回执复制 `message_id`。只指定会话时，`scope` 为 `session`，`idle` 仅表示会话空闲。带上投递编号后，即使目标已经换轮，仍可定位原来的处理执行。旧回执可用 `run_id` 替代 `message_id`。
+
+```python
+wait_for_chat_sessions(
+    targets=[
+        {"target_id": "local:<session_b>", "message_id": "<delivery_b>"},
+        {"target_id": "local:<session_c>", "message_id": "<delivery_c>"},
+    ],
+    wait_mode="any",
+    timeout_seconds=60,
+)
+```
+
+默认的 `any` 在任一目标有新结果时返回。改用 `all` 可等齐所有结果，失败和取消也算结束。续等时把每项返回的 `cursor` 填到该目标的 `after_cursor`，同一结果不会反复唤醒。真人待答、目标不可访问或结果待核实时会提前返回 `attention`，可以逐项核对状态和历史位置。因等待真人回答而暂存的委派保留 `status=queued`，同时标注 `blocked_by=waiting_for_user`。如果目标已删除，原发起会话可凭该目标的旧游标续等，仅收到该目标的 `unavailable` 状态，不再获得其历史位置。真人输入和停止请求都能打断等待。默认等待 30 秒，最长 3600 秒，设为 0 可直接查看快照。超时会返回当前状态，目标会继续执行。
 
 ### 让 Agent 创建普通会话
 

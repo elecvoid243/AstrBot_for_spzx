@@ -79,6 +79,22 @@ async def test_silent_progress_is_idle_until_the_next_human_turn(creation):
     page = json.loads(result)
     assert not page["is_running"] and not page["active_run_ids"]
     assert page["receipt"] == receipts[0]
+    wait = (
+        m.context.get_llm_tool_manager()
+        .get_full_tool_set()
+        .get_tool("wait_for_chat_sessions")
+    )
+    assert wait is not None
+    for note in receipts:
+        result = await wait.call(
+            context,
+            targets=[
+                {"target_id": "local:" + target, "message_id": note["message_id"]}
+            ],
+            timeout_seconds=0,
+        )
+        assert isinstance(result, str)
+        assert json.loads(result)["targets"][0]["status"] == "queued"
     assert not m.providers["gpt-mini"].calls
 
     run_id = await start_chat(m, target, "read progress")
@@ -99,6 +115,17 @@ async def test_silent_progress_is_idle_until_the_next_human_turn(creation):
         observed = json.loads(raw)["receipt"]
         assert observed["processing_status"] == "completed"
         assert observed["processing_run_id"] == run_id
+        result = await wait.call(
+            context,
+            targets=[
+                {"target_id": "local:" + target, "message_id": receipt["message_id"]}
+            ],
+            timeout_seconds=0,
+        )
+        assert isinstance(result, str)
+        (tracked,) = json.loads(result)["targets"]
+        assert tracked["status"] == "completed"
+        assert tracked["processing_run_id"] == run_id
 
 
 @pytest.mark.asyncio

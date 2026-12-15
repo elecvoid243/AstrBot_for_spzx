@@ -8,6 +8,7 @@ from astrbot.builtin_stars.session_messages.tools import (
     SendChatMessageTool,
     WaitForChatMessageTool,
 )
+from astrbot.builtin_stars.session_messages.wait_sessions import WaitForChatSessionsTool
 
 
 class Main(star.Star):
@@ -18,5 +19,6 @@ class Main(star.Star):
             ReadChatSessionTool(),
             SendChatMessageTool(),
             WaitForChatMessageTool(),
+            WaitForChatSessionsTool(),
             CreateChatSessionTool(),
         )

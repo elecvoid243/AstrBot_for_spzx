@@ -866,6 +866,8 @@ class ChatSessionInboxMessage(TimestampMixin, SQLModel, table=True):
     reply_to_message_id: str | None = None
     delivery_mode: str = "auto"
     notify_on_completion: bool = False
+    # Null keeps pre-upgrade inputs outside the notification lifecycle.
+    completion_status: str | None = None
     creation: dict | None = Field(default=None, sa_type=JSON)
     follow_up: bool
     status: str = "claimed"
@@ -895,6 +897,7 @@ class ChatSessionInboxMessage(TimestampMixin, SQLModel, table=True):
             "detail_path": f"/#/chat/{self.session_id}",
             "sequence": self.sequence,
             "delivery_mode": self.delivery_mode,
+            "notify_on_completion": self.notify_on_completion,
             "inbox_status": self.status,
             "processing_run_id": self.processing_run_id,
             "processing_status": self.processing_status

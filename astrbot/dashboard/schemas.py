@@ -334,10 +334,21 @@ class ChatMessagePatchRequest(OpenModel):
     content: dict[str, Any]
 
 
+class ChatSessionCompletion(BaseModel):
+    """Server-confirmed outcome of a consumed ChatUI input."""
+
+    message_id: str
+    processing_run_id: str
+    processing_status: Literal["completed", "failed", "cancelled"]
+    result_message_id: int | None
+    error: str | None = Field(default=None, max_length=256)
+
+
 class ChatAgentMessageSource(BaseModel):
     """Server-owned provenance; never accepted as a message request field."""
 
-    kind: Literal["agent"] = "agent"
+    kind: Literal["agent", "completion"] = "agent"
+    completion: ChatSessionCompletion | None = None
     message_id: str | None = None
     account_id: str
     login_name: str

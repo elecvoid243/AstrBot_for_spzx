@@ -241,6 +241,34 @@ async def test_restart_does_not_replay_uncertain_consumed_or_stopped(
         assert [r["id"] for r in await incoming_messages(m, b)] == [
             receipt["input_message_id"]
         ]
+        if phase in ("executing", "unknown"):
+            answers = []
+
+            async def check(kwargs):
+                results = [r for r in kwargs["contexts"] if r["role"] == "tool"]
+                if not results:
+                    return tool_call(
+                        "wait_for_chat_sessions",
+                        {
+                            "targets": [
+                                {
+                                    "target_id": "local:" + b,
+                                    "message_id": receipt["message_id"],
+                                }
+                            ],
+                            "timeout_seconds": 30,
+                        },
+                    )
+                answers.append(json.loads(results[-1]["content"]))
+                return LLMResponse(
+                    role="assistant", completion_text="Needs verification"
+                )
+
+            provider.respond = check
+            await start_chat(m, a, "Inspect the interrupted assignment")
+            await wait_until(lambda: not m.service.chat_runs_by_session)
+            assert answers[0]["status"] == "attention"
+            assert answers[0]["targets"][0]["status"] == "unknown"
 
 
 @pytest.mark.asyncio

@@ -17,6 +17,7 @@ import {
   processSystemPayload,
 } from "./systemStream";
 import type { SessionGoalState } from "@/api/v1";
+import type { ChatAgentMessageSource } from "@/api/generated/openapi-v1/types.gen";
 import type { Session } from "./useSessions";
 import type { ShellSessionListItem } from "@/components/chat/message_list_comps/shell_session_tools/format";
 import {
@@ -293,16 +294,7 @@ export interface ChatContent {
   message: MessagePart[];
   /** Checkpoint of the running turn that consumed this user message. */
   follow_up_checkpoint_id?: string;
-  agent_source?: {
-    kind: "agent";
-    account_id: string;
-    login_name: string;
-    session_id: string;
-    display_name: string;
-    remote?: boolean;
-    connection_name?: string | null;
-    instance_name?: string | null;
-  };
+  agent_source?: ChatAgentMessageSource;
   reasoning?: string;
   isLoading?: boolean;
   agentStats?: any;

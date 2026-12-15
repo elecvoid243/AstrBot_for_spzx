@@ -4379,6 +4379,10 @@ class ChatService:
         if result.rowcount and not source.chain.is_stopped_for(session_id):
             self.pending_session_chains[message_id] = source.chain
             event.set_extra("_deferred_session_input", True)
+            if source.delivery_mode == "queue":
+                await webchat_queue_mgr.put_back_queue(
+                    message_id, {"type": "end", "message_id": message_id}
+                )
             await self.resume_session_inbox(session_id)
 
     async def resume_session_inbox(
@@ -4452,6 +4456,10 @@ class ChatService:
                     )
                 ).all()
             for entry, history in entries:
+                # A queued note never starts a turn, including during recovery.
+                # The first auto input opens a turn for any earlier notes.
+                if runner is None and entry.delivery_mode == "queue":
+                    continue
                 message_id = entry.message_id
                 chain = self.pending_session_chains.get(message_id)
                 if chain is None:
@@ -4566,6 +4574,7 @@ class ChatService:
                         remote_source=entry.source
                         if entry.source.get("remote")
                         else None,
+                        delivery_mode=entry.delivery_mode,
                     )
                     async with self.db.get_db() as connection, connection.begin():
                         result: Any = await connection.execute(
@@ -4639,8 +4648,26 @@ class ChatService:
                     for part in history.content["message"]
                     if part["type"] == "plain"
                 )
-                runner.run_context.messages.append(
-                    UserMessageSegment(content=[TextPart(text=body)])
+                messages = runner.run_context.messages
+                position = len(messages)
+                main_run = self.chat_runs.get(event.message_obj.message_id)
+                if (
+                    main_run is not None
+                    and main_run.user_message_id is not None
+                    and entry.input_message_id < main_run.user_message_id
+                ):
+                    # Earlier notes precede the input that woke the session.
+                    # Insert each one immediately before that same user message.
+                    position = next(
+                        (
+                            i
+                            for i in reversed(range(len(messages)))
+                            if messages[i].role == "user"
+                        ),
+                        position,
+                    )
+                messages.insert(
+                    position, UserMessageSegment(content=[TextPart(text=body)])
                 )
                 sources = event.get_extra("_session_message_sources", {})
                 sources[message_id] = source
@@ -4979,6 +5006,7 @@ class ChatService:
         text: str,
         reply_to_message_id: str | None = None,
         *,
+        delivery_mode: str = "auto",
         creation: dict | None = None,
         creation_digest: str | None = None,
     ) -> dict:
@@ -4989,6 +5017,7 @@ class ChatService:
             session_id: Existing recipient session ID.
             text: Agent-authored text, never a human command or choice answer.
             reply_to_message_id: Consumed incoming message whose budget to continue.
+            delivery_mode: Start an idle recipient or leave a queued update.
             creation: Successful creation result for first-message retries.
             creation_digest: Digest of the original creation arguments.
 
@@ -5007,12 +5036,16 @@ class ChatService:
         ):
             raise ChatServiceError("A target session ID and nonempty text are required")
         stop_revision = self.session_message_stop_revisions.get(session_id, 0)
+        if delivery_mode not in ("auto", "queue"):
+            raise ChatServiceError("delivery_mode must be auto or queue")
         request_id = "local:" + str(current_tool_invocation.get() or uuid.uuid4())
+        # Keep the existing digest for omitted and explicit default delivery.
+        arguments = [session_id, text, reply_to_message_id]
+        if delivery_mode == "queue":
+            arguments.append(delivery_mode)
         digest = (
             creation_digest
-            or hashlib.sha256(
-                json.dumps([session_id, text, reply_to_message_id]).encode()
-            ).hexdigest()
+            or hashlib.sha256(json.dumps(arguments).encode()).hexdigest()
         )
         # Only identical invocations wait for one another. Different senders
         # can validate settings concurrently, even for the same recipient.
@@ -5060,6 +5093,7 @@ class ChatService:
                 request_id=request_id,
                 payload_digest=digest,
                 reply_to_message_id=reply_to_message_id,
+                delivery_mode=delivery_mode,
                 creation=creation,
             )
             # No sender model/profile/project parameters enter the recipient payload.
@@ -5326,6 +5360,8 @@ class ChatService:
                     history["content"]["agent_source"] = agent_source.public_data(
                         message_id
                     )
+                    if agent_source.delivery_mode == "queue":
+                        history["content"]["delivery_mode"] = "queue"
                     history["sender_name"] = "Agent: " + agent_source.display_name
                 # Serialize the user row with output, preserving database order.
                 active_run = next(
@@ -5444,6 +5480,8 @@ class ChatService:
                     ):
                         raise ChatServiceError("Target is stopping")
                     deferred = recipient_event is None or recipient_runner.done()
+                elif agent_source.delivery_mode == "queue":
+                    deferred = True
                 if self.pending_session_chains:
                     deferred = deferred or bool(
                         await transaction.scalar(
@@ -5582,6 +5620,7 @@ class ChatService:
                             request_id=agent_source.request_id,
                             payload_digest=agent_source.payload_digest,
                             reply_to_message_id=agent_source.reply_to_message_id,
+                            delivery_mode=agent_source.delivery_mode,
                             creation=agent_source.creation,
                             chain_id=chain.chain_id,
                             chain_count=decision["count"],
@@ -5668,7 +5707,14 @@ class ChatService:
                 self._start_unified_run_forwarder(run)
 
             self._publish_unified_run_started(run)
-            if deferred:
+            if deferred and agent_source and agent_source.delivery_mode == "queue":
+                # The input collector ends here. A later main execution owns
+                # consumption, with no idle collector keeping the session busy.
+                await webchat_queue_mgr.put_back_queue(
+                    message_id, {"type": "end", "message_id": message_id}
+                )
+                await asyncio.shield(run.task)
+            elif deferred:
                 # The blocking runner may have finished during the commit.
                 await self.resume_session_inbox(webchat_conv_id)
             if cancelled_after_commit:

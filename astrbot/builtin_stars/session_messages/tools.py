@@ -70,6 +70,8 @@ def _project_read_message(
     }
     source = content.get("agent_source")
     if role == "user" and isinstance(source, dict) and source.get("kind") == "agent":
+        if content.get("delivery_mode") == "queue":
+            result["delivery_mode"] = "queue"
         result["agent_source"] = {
             key: source[key]
             for key in (
@@ -280,6 +282,7 @@ class AgentMessageSource:
     payload_digest: str = ""
     reply_to_message_id: str | None = None
     creation: dict | None = None
+    delivery_mode: str = "auto"
     # Only set after verifying the reverse binding, never from peer labels.
     trusted_target_id: str | None = None
 
@@ -961,6 +964,7 @@ class SendChatMessageTool(FunctionTool[AstrAgentContext]):
                 "message_id": {"type": "string"},
                 "run_id": {"type": "string"},
                 **SessionDeliveryProgress.model_json_schema()["properties"],
+                "delivery_mode": {"enum": ["auto", "queue"]},
                 "detail_path": {"type": "string"},
                 "connection_id": {"type": "string"},
                 "connection_revision": {"type": "string"},
@@ -1004,6 +1008,12 @@ class SendChatMessageTool(FunctionTool[AstrAgentContext]):
                     "type": "string",
                     "description": "Text from this Agent to the recipient.",
                 },
+                "delivery_mode": {
+                    "type": "string",
+                    "enum": ["auto", "queue"],
+                    "default": "auto",
+                    "description": "auto starts an idle recipient. queue leaves local progress for the next turn without starting one. Both can wake a waiting Agent.",
+                },
                 "reply_to_message_id": {
                     "type": "string",
                     "minLength": 1,
@@ -1022,7 +1032,7 @@ class SendChatMessageTool(FunctionTool[AstrAgentContext]):
 
         Args:
             context: Current main Agent execution.
-            **kwargs: Target session, text, optional binding and incoming message ID.
+            **kwargs: Target session, text, delivery mode, optional binding and incoming message ID.
 
         Returns:
             Acceptance location and state, or a rejection reason.
@@ -1045,7 +1055,9 @@ class SendChatMessageTool(FunctionTool[AstrAgentContext]):
             set(kwargs) - self.parameters["properties"].keys()
             or not {"session_id", "text"} <= kwargs.keys()
         ):
-            return "error: Only session_id and text plus optional reply_to_message_id and connection_id/connection_revision are accepted"
+            return "error: Only session_id and text plus optional delivery_mode, reply_to_message_id and connection_id/connection_revision are accepted"
+        if kwargs.get("delivery_mode", "auto") not in ("auto", "queue"):
+            return "error: delivery_mode must be auto or queue"
         if "reply_to_message_id" in kwargs and (
             not isinstance(kwargs["reply_to_message_id"], str)
             or not kwargs["reply_to_message_id"].strip()
@@ -1054,6 +1066,10 @@ class SendChatMessageTool(FunctionTool[AstrAgentContext]):
         verifying_delivery = False
         try:
             if "connection_id" in kwargs:
+                if kwargs.pop("delivery_mode", "auto") == "queue":
+                    return (
+                        "error: This remote connection does not support queue delivery"
+                    )
                 if any(
                     not isinstance(kwargs.get(key), str) or not kwargs[key].strip()
                     for key in ("connection_id", "session_id", "text")

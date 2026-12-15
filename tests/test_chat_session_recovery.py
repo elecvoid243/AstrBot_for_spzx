@@ -339,7 +339,7 @@ async def test_restart_orders_claimed_and_pending_inputs_in_one_run(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("revocation", ["disable", "archive", "delete"])
+@pytest.mark.parametrize("revocation", ["disable", "archive", "delete", "global"])
 async def test_no_restart_after_access_revocation(
     ordinary_chat, monkeypatch, tmp_path, revocation
 ):
@@ -359,13 +359,16 @@ async def test_no_restart_after_access_revocation(
         admin = {"Authorization": f"Bearer {m.admin['token']}"}
         account = f"/api/v1/accounts/{m.user['account_id']}"
         session = f"/api/v1/chat/sessions/{b}"
-        if revocation == "disable":
-            result = await m.client.post(f"{account}/disable", headers=admin)
-        elif revocation == "archive":
-            result = await m.client.post(f"{session}/archive", headers=m.headers)
+        if revocation == "global":
+            m.core.astrbot_config["session_messages"]["enable"] = False
         else:
-            result = await m.client.delete(session, headers=m.headers)
-        assert result.status_code == 200, result.text
+            if revocation == "disable":
+                result = await m.client.post(f"{account}/disable", headers=admin)
+            elif revocation == "archive":
+                result = await m.client.post(f"{session}/archive", headers=m.headers)
+            else:
+                result = await m.client.delete(session, headers=m.headers)
+            assert result.status_code == 200, result.text
         collector.cancel()
         await asyncio.gather(collector, return_exceptions=True)
 
@@ -379,7 +382,9 @@ async def test_no_restart_after_access_revocation(
     async with reopen(ordinary_chat, monkeypatch, tmp_path, provider) as m:
         await wait_until(lambda: not m.service.chat_runs_by_session)
         assert not provider.calls
-        if revocation == "disable":
+        if revocation == "global":
+            m.core.astrbot_config["session_messages"]["enable"] = True
+        elif revocation == "disable":
             result = await m.client.post(f"{account}/enable", headers=admin)
             assert result.status_code == 200, result.text
         elif revocation == "archive":

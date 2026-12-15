@@ -1,6 +1,7 @@
 """Recover accepted ordinary ChatUI messages before admitting new requests."""
 
-from sqlmodel import col, select
+from sqlalchemy import tuple_
+from sqlmodel import col, select, update
 
 from astrbot.builtin_stars.session_messages.tools import SessionMessageChain
 from astrbot.core import logger
@@ -14,24 +15,35 @@ async def recover_session_inboxes(chat: ChatService) -> None:
     Args:
         chat: Fresh Dashboard service with the ordinary WebChat adapter.
     """
+    inbox = ChatSessionInboxMessage
+    unsent = ("pending", "claimed")
     try:
         limit = chat.require_session_message_limit()
     except ChatServiceError:
+        # Re-enabling access must not revive work revoked during downtime.
+        async with chat.db.get_db() as connection, connection.begin():
+            await connection.execute(
+                update(inbox)
+                .where(col(inbox.status).in_(unsent))
+                .values(status="cancelled")
+            )
         return
 
-    inbox = ChatSessionInboxMessage
-    unsent = ("pending", "claimed")
     chains: dict[tuple[str, str], SessionMessageChain] = {}
     sessions: dict[str, None] = {}
     async with chat.db.get_db() as connection, connection.begin():
         # Include earlier deliveries for budget and participant recovery, but
         # never reconstruct tasks from history or replay provider dispatches.
-        active = select(inbox.chain_id).where(col(inbox.status).in_(unsent))
+        active = select(inbox.account_id, inbox.chain_id).where(
+            col(inbox.status).in_(unsent)
+        )
         rows = (
             (
                 await connection.execute(
                     select(inbox)
-                    .where(col(inbox.chain_id).in_(active))
+                    .where(
+                        tuple_(col(inbox.account_id), col(inbox.chain_id)).in_(active)
+                    )
                     .order_by(col(inbox.session_id), col(inbox.sequence))
                 )
             )
@@ -56,14 +68,15 @@ async def recover_session_inboxes(chat: ChatService) -> None:
         reservations = (
             await connection.execute(
                 select(ChatSessionRemoteReservation).where(
-                    col(ChatSessionRemoteReservation.chain_id).in_(active)
+                    tuple_(
+                        col(ChatSessionRemoteReservation.account_id),
+                        col(ChatSessionRemoteReservation.chain_id),
+                    ).in_(active)
                 )
             )
         ).scalars()
         for reservation in reservations:
-            chain = chains.get((reservation.account_id, reservation.chain_id))
-            if chain is None:
-                continue
+            chain = chains[reservation.account_id, reservation.chain_id]
             decision = reservation.decision
             chain.decisions[reservation.request_id] = decision
             chain.count = max(chain.count, decision["count"])

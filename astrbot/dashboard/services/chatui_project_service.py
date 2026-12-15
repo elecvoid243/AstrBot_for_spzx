@@ -86,6 +86,40 @@ class ChatUIProjectService:
                     raise ChatUIProjectServiceError(
                         "An absolute project path is required"
                     )
+                activation = None
+                # Only checkout roots have a Git pointer file. A selected
+                # module stays its own project even inside a linked checkout.
+                if (path / ".git").is_file():
+                    self._normalize_workspace_config(
+                        {
+                            "workspace_type": WORKSPACE_TYPE_CUSTOM,
+                            "workspace_path": str(path),
+                        }
+                    )
+                    try:
+                        selected_root = path.resolve(strict=True)
+                        repo = await asyncio.to_thread(
+                            GitWorkspace.inspect, selected_root
+                        )
+                        main = Path(repo.worktrees[0]["path"])
+                        if repo.root == selected_root and main != selected_root:
+                            await asyncio.to_thread(
+                                repo.working_directory, selected_root
+                            )
+                            path = await asyncio.to_thread(repo.working_directory, main)
+                            activation = {
+                                "path": str(selected_root),
+                                "common_dir": str(repo.common_dir),
+                            }
+                    except (
+                        ValueError,
+                        OSError,
+                        RuntimeError,
+                        subprocess.TimeoutExpired,
+                    ) as exc:
+                        raise ChatUIProjectServiceError(
+                            "Cannot verify the selected and main worktrees"
+                        ) from exc
                 target = await self.create_project(
                     username,
                     {
@@ -96,13 +130,20 @@ class ChatUIProjectService:
                 )
                 if not target["resolved_workspace_path"]:
                     raise ChatUIProjectServiceError("Project workspace is unavailable")
-                if not current or current.project_id != target["project_id"]:
+                if (
+                    activation
+                    or not current
+                    or current.project_id != target["project_id"]
+                ):
                     await self.db.add_session_to_project(
-                        session.session_id, target["project_id"]
+                        session.session_id,
+                        target["project_id"],
+                        active_worktree=activation,
                     )
-            await self.db.remove_preference(
-                "chat_workspace", session.session_id, ACTIVE_WORKTREE_KEY
-            )
+                else:
+                    await self.db.remove_preference(
+                        "chat_workspace", session.session_id, ACTIVE_WORKTREE_KEY
+                    )
         try:
             selected = await resolve_run_workspace(umo, self.db)
         except WorkspaceUnavailable as exc:

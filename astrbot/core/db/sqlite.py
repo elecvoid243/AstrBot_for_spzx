@@ -3937,12 +3937,16 @@ class SQLiteDatabase(BaseDatabase):
         session_id: str,
         project_id: str,
         position: int | None = None,
+        *,
+        active_worktree: dict[str, str] | None = None,
     ) -> SessionProjectRelation:
         """Add a session to a project, optionally at an ordered position.
 
         Args:
             session_id: Session to associate with the project.
             project_id: Target project.
+            active_worktree: Verified linked checkout to activate in the
+                same transaction as the project change.
             position: 0-based index in the project's *visible* session list
                 (0 = top). ``None`` prepends the session to the top, matching
                 the old "newest first" ordering. The remaining sessions are
@@ -3961,18 +3965,34 @@ class SQLiteDatabase(BaseDatabase):
         async with self.get_db() as session:
             session: AsyncSession
             async with session.begin():
-                # Preserve the selection only for a reorder in the same project.
-                same_project = (
-                    select(1)
-                    .where(
-                        col(SessionProjectRelation.session_id) == session_id,
-                        col(SessionProjectRelation.project_id) == project_id,
+                same_project = select(SessionProjectRelation).where(
+                    col(SessionProjectRelation.session_id) == session_id,
+                    col(SessionProjectRelation.project_id) == project_id,
+                )
+                if active_worktree is not None:
+                    from astrbot.core.workspace import ACTIVE_WORKTREE_KEY
+
+                    await session.execute(_delete_active_worktree(session_id))
+                    session.add(
+                        Preference(
+                            scope="chat_workspace",
+                            scope_id=session_id,
+                            key=ACTIVE_WORKTREE_KEY,
+                            value={**active_worktree, "project_id": project_id},
+                        )
                     )
-                    .exists()
-                )
-                await session.execute(
-                    _delete_active_worktree(session_id).where(~same_project)
-                )
+                    existing = (
+                        await session.execute(same_project)
+                    ).scalar_one_or_none()
+                    if existing is not None and position is None:
+                        return existing
+                else:
+                    # Reordering a project session must preserve its selection.
+                    await session.execute(
+                        _delete_active_worktree(session_id).where(
+                            ~same_project.exists()
+                        )
+                    )
                 # Move between projects / reorder within the same project:
                 # drop any existing relation first, then re-insert.
                 await session.execute(

@@ -1190,6 +1190,8 @@ class BaseDatabase(abc.ABC):
         session_id: str,
         project_id: str,
         position: int | None = None,
+        *,
+        active_worktree: dict[str, str] | None = None,
     ) -> SessionProjectRelation:
         """Add a session to a project, optionally at an ordered position."""
         ...

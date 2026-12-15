@@ -1,6 +1,7 @@
 """Return one verified processing outcome over a separately authorized binding."""
 
 import asyncio
+import time
 from urllib.parse import quote
 
 from sqlmodel import col, select, update
@@ -19,11 +20,76 @@ from astrbot.core.db.po import (
 )
 from astrbot.core.utils.webchat_access import DashboardPrincipal
 from astrbot.dashboard.responses import ApiError
-from astrbot.dashboard.services.chat_service import ChatServiceError
+from astrbot.dashboard.services.chat_service import ChatServiceError, SessionInboxFull
 from astrbot.dashboard.services.remote_chat_service import (
     RemoteChatService,
     verified_agent_receipt,
 )
+
+
+def schedule_return_retries(
+    service: RemoteChatService,
+    account_id: str,
+    credential_id: str,
+) -> None:
+    """Coalesce pending returns after an outage, restart or authenticated reconnect.
+
+    Args:
+        service: Worker's direct connection service.
+        account_id: Account that accepted the original task.
+        credential_id: Original inbound grant to revalidate before each return.
+    """
+    scope = (account_id, credential_id)
+    if service.return_retry_at.get(scope, 0) > time.monotonic():
+        return
+    service.return_retry_at[scope] = float("inf")
+
+    async def retry():
+        """Bound automatic attempts and leave unconfirmed rows durable."""
+        inbox = ChatSessionInboxMessage
+        try:
+            for delay in (1, 5, 30, 120, 600):
+                await asyncio.sleep(delay)
+                async with service.db.get_db() as db:
+                    items = (
+                        (
+                            await db.execute(
+                                select(inbox)
+                                .where(
+                                    inbox.account_id == account_id,
+                                    col(inbox.request_id).startswith(
+                                        f"remote:{credential_id}:"
+                                    ),
+                                    inbox.completion_status == "pending",
+                                    inbox.status == "consumed",
+                                    col(inbox.processing_status).in_(
+                                        ("completed", "failed", "cancelled")
+                                    ),
+                                )
+                                .order_by(col(inbox.input_message_id))
+                                .limit(8)
+                            )
+                        )
+                        .scalars()
+                        .all()
+                    )
+                if not items:
+                    service.return_retry_at.pop(scope, None)
+                    return
+                for item in items:
+                    await send_remote_completion(service, item)
+        except asyncio.CancelledError:
+            service.return_retry_at.pop(scope, None)
+            raise
+        except Exception:
+            logger.warning("Remote completion retry remains pending")
+        # Later authenticated activity can rearm a dormant batch. Control polls
+        # alone cannot extend an outage into an unlimited retry loop.
+        service.return_retry_at[scope] = time.monotonic() + 60
+
+    task = asyncio.create_task(retry(), name="remote_completion_retry")
+    service.control_tasks.add(task)
+    task.add_done_callback(service.control_tasks.discard)
 
 
 async def send_remote_completion(
@@ -104,6 +170,9 @@ async def send_remote_completion(
                 )
     except Exception:
         logger.warning("Remote completion acknowledgement remains pending")
+        outcome = "pending"
+    if outcome == "pending":
+        schedule_return_retries(service, item.account_id, credential_id)
 
 
 async def check_remote_completion(
@@ -257,13 +326,16 @@ async def receive_remote_completion(
             delivery_mode="queue",
             completion=report,
         )
-        await chat.build_chat_stream(
-            account.resource_owner,
-            {
-                "session_id": original.source_id,
-                "message": f"Processing {report['processing_status']}. This outcome does not certify task success.",
-            },
-            admission_check=check_grant,
-            agent_source=source,
-        )
+        try:
+            await chat.build_chat_stream(
+                account.resource_owner,
+                {
+                    "session_id": original.source_id,
+                    "message": f"Processing {report['processing_status']}. This outcome does not certify task success.",
+                },
+                admission_check=check_grant,
+                agent_source=source,
+            )
+        except SessionInboxFull:
+            return {"status": "pending"}
         return {"status": "queued"}

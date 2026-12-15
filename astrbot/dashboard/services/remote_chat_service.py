@@ -120,6 +120,9 @@ class RemoteChatService:
         self.agent_channels: dict[str, dict] = {}
         self.agent_chains: WeakValueDictionary = WeakValueDictionary()
         self.control_tasks: set[asyncio.Task] = set()
+        # Only failed completion routes are tracked. Infinity means a bounded
+        # retry sequence is in progress, otherwise the value is its next start.
+        self.return_retry_at: dict[tuple[str, str], float] = {}
         self.outbound_controls: dict[tuple, asyncio.Task] = {}
 
     async def agent_history(

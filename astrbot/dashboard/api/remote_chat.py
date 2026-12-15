@@ -159,7 +159,15 @@ async def require_remote_account(request: Request):
     scheme, _, raw_key = request.headers.get("Authorization", "").partition(" ")
     if scheme.lower() != "remotesession" or not raw_key.strip():
         raise ApiError("Dedicated remote credential required", status_code=401)
-    account = await request.app.state.services.remote_chat.authenticate(raw_key.strip())
+    service = request.app.state.services.remote_chat
+    account, credential = await service.authenticate_credential(raw_key.strip())
+    if (
+        account.account_id,
+        credential.credential_id,
+    ) in service.return_retry_at and not request.url.path.endswith("/poll"):
+        from astrbot.dashboard.services.remote_completion import schedule_return_retries
+
+        schedule_return_retries(service, account.account_id, credential.credential_id)
     principal = DashboardPrincipal(
         account.account_id, account.resource_owner, account.role, account.username
     )

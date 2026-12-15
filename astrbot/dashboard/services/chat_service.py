@@ -1608,6 +1608,10 @@ class ChatServiceError(Exception):
     pass
 
 
+class SessionInboxFull(ChatServiceError):
+    """The recipient has no remaining slot for a new delivery."""
+
+
 class RemoteChatAcceptanceUnknown(ChatServiceError):
     """The remote instance may have accepted the message."""
 
@@ -4957,7 +4961,18 @@ class ChatService:
                 .all()
             )
         for item in items:
-            await self.deliver_session_completion(item)
+            if item.source.get("remote"):
+                from astrbot.dashboard.services.remote_completion import (
+                    schedule_return_retries,
+                )
+
+                # Coalesce recovery by credential instead of launching one
+                # immediate network operation per outstanding notification.
+                schedule_return_retries(
+                    self.remote_chat, item.account_id, item.request_id.split(":", 2)[1]
+                )
+            else:
+                await self.deliver_session_completion(item)
 
     async def deliver_session_completion(self, item: ChatSessionInboxMessage) -> None:
         """Queue a server-authored status without issuing a new send allowance.
@@ -5667,7 +5682,7 @@ class ChatService:
                     )
                 )
                 if (pending or 0) >= SESSION_INBOX_CAPACITY:
-                    raise ChatServiceError("Target session inbox is full")
+                    raise SessionInboxFull("Target session inbox is full")
                 last = await transaction.scalar(
                     select(func.max(ChatSessionInboxMessage.sequence)).where(*scope)
                 )

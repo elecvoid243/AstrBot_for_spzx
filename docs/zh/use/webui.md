@@ -469,7 +469,7 @@ read_chat_session(connection_id="<connection_id>", connection_revision="<revisio
 
 在本地调用 `send_chat_message(session_id, text, notify_on_completion=True)` 或 `create_chat_session(title, text=text, notify_on_completion=True)` 即可请求通知，默认关闭。远端发送也可通过 `send_chat_message` 请求完成通知。两端需开启跨会话和远端连接功能，并各自配置直接连接，授权对方访问对应的会话。旧端不支持、授权不足或无法唯一确认反向连接时，目标不会执行这次委派。
 
-远端完成通知只触发一次结果核实。发起端通过原连接查询已保存的请求和执行状态，按原请求去重。即使通知回执丢失，重试的也只是通知，不会重复派发任务。失去访问权限后无法继续核实，不能据此推断执行已完成。
+远端完成通知只触发一次结果核实。发起端通过原连接查询已保存的请求和执行状态，按原请求去重。即使通知回执丢失，重试的也只是通知，不会重复派发任务。如果发起端暂时离线或收件箱已满，执行端会分批重试，逐步延长间隔。自动重试结束后，下一次通过原凭据重新连接并读取会话时，还能继续核实未确认的通知。失去访问权限后无法继续核实，不能据此推断执行已完成。
 
 目标实际读取消息后，处理该消息的执行结束时会生成一条系统通知。多条委派共用一次执行时，每条请求通知的消息都会单独收到回报。历史中的 `agent_source.kind` 为 `completion`，执行方主动汇报的消息则为 `agent`。通知的 `agent_source.completion` 包含原消息的 `message_id`、实际的 `processing_run_id`、完成、失败或取消状态以及已保存的结果位置。失败时还会附上简短说明。需要核对原文时，可用执行方的会话 ID 和原消息 ID 调用 `read_chat_session`。完成只表示这轮执行结束，仍需验收工作成果。
 

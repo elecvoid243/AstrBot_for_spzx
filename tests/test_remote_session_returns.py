@@ -509,3 +509,88 @@ async def test_reverse_revocation_blocks_notification_and_future_assignment(
     )
     assert sum(request.url.path.endswith("/messages") for request in writes) == 1
     assert len(provider.calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outage", ["offline", "silent", "full"])
+async def test_reconnect_retries_only_pending_notification(
+    reciprocal, receiving_chat, monkeypatch, outage
+):
+    """A returning requester recovers a pending report without restarting either peer.
+
+    Args:
+        reciprocal: Direct credentials and independent HTTP transports.
+        receiving_chat: Ordinary worker executing the one original message.
+        monkeypatch: Close the inbox capacity gate only after dispatch.
+        outage: Failed connection, idle requester or no available inbox slot.
+    """
+    from astrbot.builtin_stars.session_messages.tools import ReadChatSessionTool
+    from astrbot.dashboard.services import chat_service
+
+    ((local, _, _), context, bindings, headers), _, _, writes, transports = reciprocal
+    m = receiving_chat
+    sender = context.context.event.session_id.rsplit("!", 1)[-1]
+    target = m.ids[0]
+    requester = transports["coordinator"]
+    offline = asyncio.Event()
+    attempts = 0
+
+    async def unavailable(request):
+        nonlocal attempts
+        if (
+            request.url.path.endswith("/return")
+            and json.loads(request.content)["notify"]
+        ):
+            attempts += 1
+            if attempts >= 2:
+                offline.set()
+            if outage != "full":
+                raise httpx.ConnectError("Requester still starting", request=request)
+        return await requester.handle_async_request(request)
+
+    transports["coordinator"] = httpx.MockTransport(unavailable)
+
+    async def respond(kwargs):
+        if outage == "full":
+            monkeypatch.setattr(chat_service, "SESSION_INBOX_CAPACITY", 0)
+        return LLMResponse(role="assistant", completion_text="ready while offline")
+
+    provider = ControlledProvider("gpt-mini", respond)
+    m.providers["gpt-mini"] = provider
+    m.core.provider_manager.inst_map.update(m.providers)
+    selector = {
+        "session_id": target,
+        "connection_id": bindings[0]["connection_id"],
+        "connection_revision": bindings[0]["revision"],
+    }
+    raw = await SendChatMessageTool().call(
+        context, text="one offline task", notify_on_completion=True, **selector
+    )
+    assert isinstance(raw, str) and json.loads(raw)["status"] == "accepted", raw
+    receipt = json.loads(raw)
+    await asyncio.wait_for(offline.wait(), 20)
+    before = await local[0].get(f"/api/v1/chat/sessions/{sender}", headers=headers)
+    assert not before.json()["data"]["history"]
+    transports["coordinator"] = requester
+    if outage == "full":
+        await wait_until(lambda: len(writes) == 3)
+        monkeypatch.setattr(chat_service, "SESSION_INBOX_CAPACITY", 1)
+    for _ in range(3 if outage == "offline" else 0):
+        page = await ReadChatSessionTool().call(
+            context, request_id=receipt["request_id"], **selector
+        )
+        assert (
+            isinstance(page, str)
+            and json.loads(page)["receipt"]["status"] == "accepted"
+        )
+    expected = 4 if outage == "full" else 3
+    await wait_until(lambda: len(writes) >= expected)
+    after = await local[0].get(f"/api/v1/chat/sessions/{sender}", headers=headers)
+    (report,) = after.json()["data"]["history"]
+    assert (
+        report["content"]["agent_source"]["completion"]["message_id"]
+        == receipt["message_id"]
+    )
+    assert len(provider.calls) == 1
+    assert sum(row.url.path.endswith("/messages") for row in writes) == 1
+    assert len(writes) == expected

@@ -200,6 +200,12 @@ def create_dashboard_asgi_app(
             worker.cancel()
             with suppress(asyncio.CancelledError):
                 await worker
+            remote = app.state.services.remote_chat
+            tasks = list(remote.control_tasks)
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            remote.return_retry_at.clear()
 
     app = FastAPI(
         lifespan=lifespan,

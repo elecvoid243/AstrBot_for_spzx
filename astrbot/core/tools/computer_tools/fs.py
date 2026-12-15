@@ -634,6 +634,15 @@ class FileWriteTool(FunctionTool):
             )
             if not normalized_path:
                 raise ValueError("`path` must be a non-empty string.")
+            if current_workspace_root is not None and (
+                notice := collect_directory_instructions(
+                    context,
+                    current_workspace_root,
+                    [Path(normalized_path)],
+                    before_write=True,
+                )
+            ):
+                return notice
             # Backup-before-write for existing local files so overwrite
             # writes get a net-diff baseline and undo, mirroring the edit
             # tool. New files get no backup; they are recorded as "created".
@@ -1042,6 +1051,20 @@ class FileEditTool(FunctionTool):
                     "Conflicting parameters: provide `old`+`new` for editing, "
                     "or `backup_id`/`list_history` for rollback. Not both."
                 )
+
+            if (
+                current_workspace_root is not None
+                and (has_backup_id or (has_old and has_new))
+                and (
+                    notice := collect_directory_instructions(
+                        context,
+                        current_workspace_root,
+                        [Path(normalized_path)],
+                        before_write=True,
+                    )
+                )
+            ):
+                return notice
 
             # Rollback mode: backup_id provided
             if backup_id is not None and backup_id != "":
@@ -1952,6 +1975,7 @@ class FileRemoveTool(FunctionTool):
 
         # 7. Workspace / restricted-root guard.
         restricted, extra_write_roots = await _write_guard(context)
+        allowed_roots: tuple[Path, ...] = ()
         if restricted:
             allowed_roots = _write_allowed_roots(
                 umo, current_workspace_root, tuple(extra_write_roots)
@@ -1978,6 +2002,18 @@ class FileRemoveTool(FunctionTool):
         # 8. Existence (``lexists`` so a dangling link can still be deleted)
         if not os.path.lexists(delete_path):
             return _json_result({"ok": False, "error": f"路径不存在: {raw}"})
+
+        target = Path(delete_path)
+        if _is_link_path(delete_path):
+            target = target.parent.resolve() / target.name
+            if restricted and not any(
+                target.is_relative_to(root) for root in allowed_roots
+            ):
+                return "Error: Write access is restricted for this link."
+        if notice := collect_directory_instructions(
+            context, current_workspace_root, [target], before_write=True
+        ):
+            return notice
 
         # 9. Normalize max_items: any non-positive / non-integer value -> 50.
         try:

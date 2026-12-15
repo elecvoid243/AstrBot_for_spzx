@@ -1655,3 +1655,51 @@ async def test_image_read_preserves_content_with_directory_instructions(
     assert isinstance(result, CallToolResult)
     assert isinstance(result.content[0], ImageContent)
     assert "Preserve dimensions." in result.content[1].text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["write", "edit", "remove"])
+async def test_mutation_reviews_new_instructions_before_changes(
+    operation, monkeypatch, tmp_path
+):
+    """Pause each mutation until its full instructions reach the model.
+
+    Args:
+        operation: Local mutation to submit twice.
+        monkeypatch: Redirect the workspace and operating system trash service.
+        tmp_path: Separate temporary workspace and trash directory.
+    """
+    from astrbot.core.agent.message import Message
+
+    workspace = _setup_local_fs_tools(monkeypatch, tmp_path)
+    folder = workspace / "library"
+    folder.mkdir()
+    instructions = folder / "AGENTS.md"
+    instructions.write_text("Review this library.", encoding="utf-8")
+    target = folder / "target.txt"
+    target.write_text("original", encoding="utf-8")
+    context = _make_context()
+    context.context.extra = {}
+    if operation == "write":
+        tool, args = fs_tools.FileWriteTool(), {"content": "updated"}
+    elif operation == "edit":
+        tool, args = fs_tools.FileEditTool(), {"old": "original", "new": "updated"}
+    else:
+        tool, args = fs_tools.FileRemoveTool(), {}
+        trash = SimpleNamespace(
+            send2trash=lambda path: Path(path).rename(tmp_path / "recycled")
+        )
+        monkeypatch.setattr(fs_tools, "_load_send2trash", lambda: trash)
+    result = await tool.call(context, path="library/target.txt", **args)
+    assert "not executed" in result
+    assert "Review this library." in result
+    assert target.read_text(encoding="utf-8") == "original"
+    context.messages.append(
+        Message(role="tool", content=result, tool_call_id="attempt1")
+    )
+    await tool.call(context, path="library/target.txt", **args)
+    if operation == "remove":
+        assert not target.exists()
+        assert (tmp_path / "recycled").read_text(encoding="utf-8") == "original"
+    else:
+        assert target.read_text(encoding="utf-8") == "updated"

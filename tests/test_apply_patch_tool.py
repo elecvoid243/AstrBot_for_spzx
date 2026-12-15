@@ -403,3 +403,100 @@ async def test_delete_dir_link_removes_link_only(workspace):
     assert "Applied patch" in result
     assert not os.path.lexists(link)
     assert (target_dir / "keep.txt").read_text(encoding="utf-8") == "keep\n"
+
+
+@pytest.mark.asyncio
+async def test_agent_reviews_all_directory_instructions_before_patch(workspace):
+    """Deliver every scope to the next real agent request before touching files.
+
+    Args:
+        workspace: Isolated local workspace for the agent.
+    """
+    from astrbot.core.agent.hooks import BaseAgentRunHooks
+    from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
+    from astrbot.core.agent.tool import ToolSet
+    from astrbot.core.astr_agent_tool_exec import FunctionToolExecutor
+    from astrbot.core.provider.entities import ProviderRequest
+    from tests.test_plugin_tool_discovery import RecordingProvider
+
+    for folder in ("first", "second"):
+        (workspace / folder).mkdir()
+        (workspace / folder / "AGENTS.md").write_text(
+            f"Requirements for {folder}", encoding="utf-8"
+        )
+    patch = (
+        "*** Begin Patch\n"
+        "*** Add File: first/a.txt\n+A\n"
+        "*** Add File: second/b.txt\n+B\n"
+        "*** End Patch"
+    )
+    tool = ApplyPatchTool()
+    call = tool.name, {"patch": patch}
+    paths = [workspace / "first/a.txt", workspace / "second/b.txt"]
+    before_retry = []
+
+    async def retry():
+        before_retry.extend(path.exists() for path in paths)
+        return call
+
+    provider = RecordingProvider([call, retry, None])
+    context = _context()
+    context.context.extra = {}
+    context.context.event.get_extra = lambda key: None
+    runner = ToolLoopAgentRunner()
+    await runner.reset(
+        provider=provider,
+        request=ProviderRequest(
+            prompt="Create both files after checking the instructions.",
+            func_tool=ToolSet([tool]),
+        ),
+        run_context=context,
+        tool_executor=FunctionToolExecutor(),
+        agent_hooks=BaseAgentRunHooks(),
+        streaming=False,
+    )
+    async for _ in runner.step_until_done(4):
+        pass
+    assert before_retry == [False, False]
+    notice = provider.requests[1][1][-1]
+    assert notice["role"] == "tool"
+    assert "not executed" in notice["content"]
+    assert "Requirements for first" in notice["content"]
+    assert "Requirements for second" in notice["content"]
+    assert [path.read_text(encoding="utf-8").strip() for path in paths] == ["A", "B"]
+
+
+@pytest.mark.asyncio
+async def test_patch_checks_every_path_before_revealing_directory_instructions(
+    workspace,
+):
+    """A denied target blocks the batch without revealing any scope.
+
+    Args:
+        workspace: Isolated local workspace.
+    """
+    (workspace / "AGENTS.md").write_text("private guidance", encoding="utf-8")
+    result = await ApplyPatchTool().call(
+        _context(mode="workspace"),
+        patch="*** Add File: allowed.txt\n+allowed\n*** Add File: ../blocked.txt\n+blocked\n",
+    )
+    assert "restricted" in result
+    assert "private guidance" not in result
+    assert not (workspace / "allowed.txt").exists()
+    assert not (workspace.parent / "blocked.txt").exists()
+
+
+@pytest.mark.asyncio
+async def test_patch_proceeds_when_directory_instructions_are_unreadable(workspace):
+    """An unreadable file alone cannot indefinitely block a mutation.
+
+    Args:
+        workspace: Isolated local workspace.
+    """
+    (workspace / "AGENTS.md").write_bytes(b"\xff")
+    result = await ApplyPatchTool().call(
+        _context(),
+        patch="*** Add File: output.txt\n+allowed\n",
+    )
+    assert "Applied patch" in result
+    assert (workspace / "output.txt").read_text(encoding="utf-8").strip() == "allowed"

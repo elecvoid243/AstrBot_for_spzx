@@ -64,6 +64,8 @@ def collect_directory_instructions(
     context: "AgentContextWrapper",
     root: Path,
     targets: Iterable[Path],
+    *,
+    before_write: bool = False,
 ) -> str:
     """Collect complete, newly applicable instructions for authorized local files.
 
@@ -71,6 +73,7 @@ def collect_directory_instructions(
         context: Current tool call including model-visible messages.
         root: Working directory used to resolve the tool's paths.
         targets: Canonical file paths after the tool's access checks.
+        before_write: Pause a mutation only when new rules must be reviewed.
 
     Returns:
         New instructions in ancestor order, or an empty string.
@@ -78,14 +81,19 @@ def collect_directory_instructions(
     selected = getattr(context.context, "run_workspace", None) or getattr(
         context.context.event, "run_workspace", None
     )
-    roots = {root}
-    if isinstance(selected, RunWorkspace):
-        roots.add(selected.project_root)
+    roots = (
+        {selected.project_root, selected.cwd}
+        if isinstance(selected, RunWorkspace)
+        else {root}
+    )
     directories: dict[Path, Path] = {}
     for target in targets:
         # For nested authorized roots, stop at the closest one.
         chain = []
-        for directory in target.parents:
+        ancestors = list(target.parents)
+        if before_write and target.is_dir() and target.resolve() == target:
+            ancestors.insert(0, target)
+        for directory in ancestors:
             chain.append(directory)
             if directory in roots:
                 for scope in reversed(chain):
@@ -107,6 +115,7 @@ def collect_directory_instructions(
                 part.text for part in message.content if isinstance(part, TextPart)
             )
 
+    warnings = []
     blocks = []
     for scope, workspace in directories.items():
         source = scope / "AGENTS.md"
@@ -115,7 +124,7 @@ def collect_directory_instructions(
         except FileNotFoundError:
             continue
         except (OSError, RuntimeError, UnicodeError):
-            blocks.append(
+            warnings.append(
                 f"Warning: could not read directory instructions at `{source}`."
             )
             continue
@@ -123,4 +132,11 @@ def collect_directory_instructions(
             block = DirectoryInstructions(source, scope, text).render()
             if not any(block in part for part in visible):
                 blocks.append(block)
-    return "\n\n".join(blocks)
+    if before_write:
+        if not blocks:
+            return ""
+        blocks.insert(
+            0,
+            "Operation not executed. No files were changed. Review these directory instructions and decide whether to resubmit the operation.",
+        )
+    return "\n\n".join([*blocks, *warnings])

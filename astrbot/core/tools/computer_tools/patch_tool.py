@@ -13,6 +13,7 @@ from pathlib import Path
 from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.tool import FunctionTool, ToolExecResult
 from astrbot.core.computer.computer_client import get_booter
+from astrbot.core.directory_instructions import collect_directory_instructions
 from astrbot.core.tools import fs_access
 from astrbot.core.tools.computer_tools.edit_engine import get_file_lock
 from astrbot.core.tools.computer_tools.edit_history import get_history_manager
@@ -28,6 +29,7 @@ from astrbot.core.tools.computer_tools.fs import (
     _sandbox_read_bytes,
     _sandbox_write_bytes,
     _unresolved_tool_path,
+    _write_allowed_roots,
     _write_guard,
 )
 from astrbot.core.tools.computer_tools.patch_engine import (
@@ -238,6 +240,12 @@ class ApplyPatchTool(FunctionTool):
                 return f"Error: {exc}"
             if has_history:
                 return await self._list_history(real_path)
+            if workspace_root is not None and (
+                notice := collect_directory_instructions(
+                    context, workspace_root, [Path(real_path)], before_write=True
+                )
+            ):
+                return notice
             return await self._rollback_to_backup(
                 real_path, backup_id, context=context, local_env=local_env
             )
@@ -356,6 +364,26 @@ class ApplyPatchTool(FunctionTool):
             return self._confirmation(plan)
         if dry_run:
             return self._preview(plan)
+        if workspace_root is not None:
+            targets = []
+            for name, real in resolved.items():
+                if name in link_deletes:
+                    link = Path(link_paths[name])
+                    target = link.parent.resolve() / link.name
+                    if restricted and not any(
+                        target.is_relative_to(root)
+                        for root in _write_allowed_roots(
+                            umo, workspace_root, extra_roots
+                        )
+                    ):
+                        return "Error: Write access is restricted for this link."
+                    targets.append(target)
+                else:
+                    targets.append(Path(real))
+            if notice := collect_directory_instructions(
+                context, workspace_root, targets, before_write=True
+            ):
+                return notice
         return await self._commit(
             plan,
             resolved,

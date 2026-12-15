@@ -879,6 +879,7 @@ class ChatSessionInboxMessage(TimestampMixin, SQLModel, table=True):
             "input_message_id": self.input_message_id,
             "detail_path": f"/#/chat/{self.session_id}",
             "sequence": self.sequence,
+            "delivery_mode": self.delivery_mode,
             "inbox_status": self.status,
             "processing_run_id": self.processing_run_id,
             "processing_status": self.processing_status

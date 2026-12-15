@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 
-from astrbot.core.db.po import DashboardAccount
+from astrbot.core.db.po import ChatSessionInboxMessage, DashboardAccount
 from astrbot.core.utils.auth_password import (
     hash_dashboard_password,
     validate_dashboard_password,
@@ -136,8 +136,21 @@ async def disable_account(
                 session.add(account)
                 await session.commit()
                 request.app.state.services.auth.accounts.invalidate_access(account_id)
+            # Quiet inputs have no live collector and still require revocation.
+            pending_sessions = set(
+                (
+                    await session.execute(
+                        select(ChatSessionInboxMessage.session_id)
+                        .where(
+                            ChatSessionInboxMessage.account_id == account_id,
+                            ChatSessionInboxMessage.status == "pending",
+                        )
+                        .distinct()
+                    )
+                ).scalars()
+            )
         chat = request.app.state.services.chat
-        for session_id in {
+        for session_id in pending_sessions | {
             run.session_id
             for run in chat.chat_runs.values()
             if run.username == account.resource_owner

@@ -354,6 +354,14 @@ class InternalAgentSubStage(Stage):
                     # Return it to the ordered inbox so a batch starts one turn.
                     await inbox.defer_session_input(event)
                     return
+            elif (
+                inbox is not None
+                and source is not None
+                and source.delivery_mode == "queue"
+            ):
+                # The runner seen at admission may have exited before dispatch.
+                await inbox.defer_session_input(event)
+                return
 
             try:
                 typing_requested = True

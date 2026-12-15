@@ -319,10 +319,10 @@ def can_use_platform_workspace(event: Any, plugin_context: Any) -> bool:
         plugin_context is not None
         and getattr(event, "role", None) == "admin"
         and not event.unified_msg_origin.startswith("webchat:")
-        and event.get_platform_name() != "webchat"
-        and event.get_extra("_api_key_allow_admin_role") is not False
         and str(event.get_sender_id())
         in plugin_context.get_config(umo=event.unified_msg_origin).get("admins_id", [])
+        and event.get_platform_name() != "webchat"
+        and event.get_extra("_api_key_allow_admin_role") is not False
     )
 
 
@@ -356,6 +356,7 @@ async def workspace_for_event(
             else:
                 root = Path(binding.value["val"])
                 selected = RunWorkspace(root, root, platform_bound=True)
+                selected.validate()
         except Exception as exc:
             event.run_workspace = WorkspaceUnavailable("Workspace unavailable")
             raise WorkspaceUnavailable("Workspace unavailable") from exc

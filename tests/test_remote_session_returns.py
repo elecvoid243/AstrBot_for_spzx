@@ -354,6 +354,8 @@ async def test_third_peer_same_session_identity_and_authorized_reply(
         results = [
             row["content"] for row in kwargs["contexts"] if row["role"] == "tool"
         ]
+        if "VERIFY_TEARDOWN" in json.dumps(kwargs["contexts"]):
+            return LLMResponse(role="assistant", completion_text="next turn saved")
         if not results:
             ready.set()
             return tool_call(
@@ -405,6 +407,7 @@ async def test_third_peer_same_session_identity_and_authorized_reply(
         assert isinstance(first_result, str) and isinstance(third_result, str)
         assert json.loads(third_result)["status"] == "accepted"
         await read_run_timeline(stream, target, run_id)
+        await wait_until(lambda: not m.service.chat_runs_by_session)
         assert matches == [
             {
                 "message_id": json.loads(first_result)["message_id"],
@@ -432,6 +435,17 @@ async def test_third_peer_same_session_identity_and_authorized_reply(
         ), replies
         response = await local[0].get(f"/api/v1/chat/sessions/{sid}", headers=headers)
         assert response.text.count("authorized acknowledgement") == 1
+        assert not history.json()["data"]["is_running"]
+        assert not history.json()["data"]["active_runs"]
+        # An end frame can precede the collector's last write. Exercise the
+        # same session again, then verify a new persisted turn and no live run.
+        next_run = await start_chat(m, target, "VERIFY_TEARDOWN")
+        await read_run_timeline(stream, target, next_run)
+        await wait_until(lambda: not m.service.chat_runs_by_session)
+        after = await m.client.get(f"/api/v1/chat/sessions/{target}", headers=m.headers)
+        assert not after.json()["data"]["is_running"]
+        assert not after.json()["data"]["active_runs"]
+        assert after.text.count("next turn saved") == 1
     finally:
         both.set()
         hub.disconnect(subscription)

@@ -319,8 +319,9 @@ async def test_proactive_agent_respects_runtime_and_safety_settings(
         ),
         patch.object(ama, "_decorate_llm_request", AsyncMock()),
         patch.object(ama, "_apply_kb", AsyncMock()),
-        patch.object(
-            ama, "_get_workspace_path_for_umo", AsyncMock(return_value=tmp_path)
+        patch(
+            "astrbot.core.workspace.get_astrbot_workspaces_path",
+            return_value=str(tmp_path),
         ),
         patch.object(ama, "AstrAgentContext"),
         patch.object(ama, "AgentRunner") as runner_cls,

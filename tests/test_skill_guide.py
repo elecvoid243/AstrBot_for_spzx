@@ -123,10 +123,7 @@ async def test_workspace_guide_includes_only_current_session_skills(monkeypatch,
     manager.list_workspace_skills.side_effect = lambda path: [a] if path == tmp_path / "a" else [b]
     monkeypatch.setattr("astrbot.core.skills.skill_manager.SkillManager", lambda: manager)
 
-    async def workspace(umo, context):
-        return tmp_path / umo
-
-    monkeypatch.setattr("astrbot.core.astr_main_agent._get_workspace_path_for_umo", workspace)
+    monkeypatch.setattr("astrbot.core.workspace.get_astrbot_workspaces_path", lambda: str(tmp_path))
     context = MagicMock()
     context.get_config.return_value = {"provider_settings": {"computer_use_runtime": "local"}}
     skills_a = await skill_guide.resolve_all_skills(context, "a")

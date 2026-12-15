@@ -58,7 +58,10 @@ from astrbot.core.provider.request_snapshot import (
     request_snapshot_scope,
     request_snapshots,
 )
-from astrbot.core.skills.skill_guide import inject_pending_guidance
+from astrbot.core.skills.skill_guide import (
+    inject_pending_guidance,
+    list_run_workspace_skills,
+)
 from astrbot.core.skills.skill_manager import (
     SkillInfo,
     SkillManager,
@@ -168,7 +171,6 @@ from astrbot.core.workspace import (
     WorkspaceUnavailable,
     history_origin,
     parse_webchat_umo,
-    resolve_workspace_root_for_umo,
     workspace_for_event,
 )
 
@@ -473,22 +475,6 @@ def _apply_prompt_prefix(req: ProviderRequest, cfg: dict) -> None:
         req.prompt = prefix.replace("{{prompt}}", req.prompt)
     else:
         req.prompt = f"{prefix}{req.prompt}"
-
-
-async def _get_workspace_path_for_umo(umo: str, plugin_context: Context) -> Path:
-    """Resolve the workspace path for the current request.
-
-    Args:
-        umo: Unified message origin.
-        plugin_context: Star context containing the database instance.
-
-    Returns:
-        Workspace path used as cwd.
-    """
-    db = getattr(plugin_context, "_db", None)
-    return await resolve_workspace_root_for_umo(
-        umo, db if isinstance(db, BaseDatabase) else None
-    )
 
 
 def _apply_workspace_instructions(
@@ -802,19 +788,13 @@ async def _ensure_persona_and_skills(
         and skill_manager
         and not isinstance(selected, WorkspaceUnavailable)
     ):
-        workspace_root = (
-            selected.cwd
-            if isinstance(selected, RunWorkspace)
-            else await _get_workspace_path_for_umo(
-                event.unified_msg_origin,
-                plugin_context,
-            )
-        )
-        workspace_skills.extend(
+        workspace_skills = [
             skill
-            for skill in skill_manager.list_workspace_skills(workspace_root)
+            for skill in await list_run_workspace_skills(
+                skill_manager, plugin_context, event.unified_msg_origin, selected
+            )
             if not skill.error
-        )
+        ]
 
     if skills or workspace_skills:
         persona_skills = persona.get("skills") if persona else None

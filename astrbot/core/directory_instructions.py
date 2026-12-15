@@ -92,44 +92,72 @@ def load_directory_instructions(
     Returns:
         A new instruction block and a non-blocking status message, either empty.
     """
-    source = scope / "AGENTS.md"
-    key = (event.unified_msg_origin, str(event.get_sender_id()), selected, source)
-    previous = _last_good.get(key)
-    warning = ""
-    try:
-        text = read_workspace_text(workspace, source)
-    except FileNotFoundError:
-        text = ""
-    except (UnsafeInstructionPath, RuntimeError):
-        _last_good.pop(key, None)
-        return "", f"Warning: skipped unsafe instruction path `{source}`."
-    except (OSError, UnicodeError):
-        warning = f"Warning: could not read directory instructions at `{source}`."
-        if not previous:
-            return "", warning
-        text = previous
-        warning += " Using cached instructions which may be stale."
-    else:
-        _last_good.pop(key, None)
-        if text and len(text) <= 131072:
-            _last_good[key] = text
-            if len(_last_good) > 64:
-                _last_good.popitem(last=False)
+    candidates = [(workspace, scope / "AGENTS.md")]
+    if (
+        scope == selected.cwd
+        and selected.active_worktree
+        and scope != selected.project_root
+    ):
+        candidates.append((selected.project_root, selected.project_root / "AGENTS.md"))
 
-    marker = f"Directory instructions from `{source}`"
-    retired = f"The instruction file `{source}` no longer applies."
+    # A fallback applies to this checkout, not to other targets in the project.
+    # Compare the most recent source for this scope, even if an older version
+    # of the same source is still visible earlier in the conversation.
     latest = ""
     for part in visible:
-        start = part.rfind(marker)
-        if part.rfind(retired) > start:
-            latest = ""
-        elif start >= 0:
-            latest = part[start:]
-    if not text:
-        _last_good.pop(key, None)
-        return "", retired if previous or latest else ""
-    block = DirectoryInstructions(source, scope, text).render()
-    return ("" if latest.startswith(block) else block), warning
+        position = -1
+        for _, source in candidates:
+            marker = f"Directory instructions from `{source}`\nApply within `{scope}`"
+            retired = (
+                f"The instruction file `{source}` no longer applies within `{scope}`."
+            )
+            start = part.rfind(marker)
+            if start > position:
+                latest = part[start:]
+                position = start
+            if part.rfind(retired) > position and latest.startswith(marker):
+                latest = ""
+
+    warnings = []
+    for boundary, source in candidates:
+        key = (event.unified_msg_origin, str(event.get_sender_id()), selected, source)
+        previous = _last_good.get(key)
+        try:
+            text = read_workspace_text(boundary, source)
+        except FileNotFoundError:
+            _last_good.pop(key, None)
+            if previous or latest.startswith(f"Directory instructions from `{source}`"):
+                warnings.append(
+                    f"The instruction file `{source}` no longer applies within `{scope}`."
+                )
+            continue
+        except (UnsafeInstructionPath, RuntimeError):
+            _last_good.pop(key, None)
+            warnings.append(f"Warning: skipped unsafe instruction path `{source}`.")
+            break
+        except (OSError, UnicodeError):
+            warnings.append(
+                f"Warning: could not read directory instructions at `{source}`."
+            )
+            if not previous:
+                break
+            text = previous
+            warnings[-1] += " Using cached instructions which may be stale."
+        else:
+            _last_good.pop(key, None)
+            if text and len(text) <= 131072:
+                _last_good[key] = text
+                if len(_last_good) > 64:
+                    _last_good.popitem(last=False)
+        if not text:
+            if previous or latest:
+                warnings.append(
+                    f"The instruction file `{source}` no longer applies within `{scope}`."
+                )
+            break
+        block = DirectoryInstructions(source, scope, text).render()
+        return ("" if latest.startswith(block) else block), "\n".join(warnings)
+    return "", "\n".join(warnings)
 
 
 def collect_directory_instructions(

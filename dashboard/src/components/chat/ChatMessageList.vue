@@ -31,7 +31,7 @@
         v-for="(msg, msgIndex) in messages"
         :key="msg.id || `${msgIndex}-${msg.created_at || ''}`"
         :message="msg"
-        v-slot="{ comments, rowRefs, activity, outcome, sourceLabel, remoteSource }"
+        v-slot="{ comments, rowRefs, activity, outcome, sourceLabel, remoteSource, boundSource }"
       >
       <div
         v-show="
@@ -93,6 +93,11 @@
                 <span class="agent-message-source-meta">{{ sourceLabel }} · {{ tm("delivery.remote") }} · {{ remoteSource.connection }}</span>
               </span>
             </button>
+            <div v-else-if="boundSource" class="agent-message-source">
+              <span class="agent-message-source-meta">
+                {{ sourceLabel }} · {{ tm("delivery.remote_unavailable") }}
+              </span>
+            </div>
             <div
               v-else-if="messageContent(msg).agent_source && (remoteHistory || messageContent(msg).agent_source?.remote)"
               class="agent-message-source"
@@ -333,8 +338,8 @@
                   aria-hidden="true"
                 ></div>
                 <SessionActivity
-                  v-for="tool in activity"
-                  :key="tool.id"
+                  v-for="(tool, index) in activity"
+                  :key="`${tool.id}-${index}`"
                   :tool="tool"
                   :inert="remoteHistory"
                 />
@@ -892,6 +897,7 @@ const MessageRow = defineComponent({
       activity: ToolCall[];
       sourceLabel: string;
       remoteSource?: SessionDestination;
+      boundSource: boolean;
       outcome?: ChatSessionCompletion | null;
       rowRefs: ReturnType<typeof normalizeRefs>;
     };
@@ -904,27 +910,34 @@ const MessageRow = defineComponent({
         : assistantFileComments(messageParts(row.message)),
     );
     const rowRefs = computed(() => normalizeRefs(messageContent(row.message).refs));
-    const activity = computed(() => isUserMessage(row.message) ? [] :
-      messageParts(row.message).flatMap((part) =>
-        part.tool_calls?.filter((tool) =>
-          tool.name !== "list_chat_sessions" && sessionTools.has(tool.name || ""),
-        ) ?? [],
-      ),
-    );
+    const activity = computed(() => {
+      if (isUserMessage(row.message)) return [];
+      const segments = agentWorkLayout.value.segments.get(row.message) ?? [row.message];
+      return segments.flatMap((segment) => messageParts(segment).flatMap((part) =>
+        part.type === "tool_call" && Array.isArray(part.tool_calls)
+          ? part.tool_calls.filter((tool) =>
+              tool.name !== "list_chat_sessions" && sessionTools.has(tool.name || ""),
+            )
+          : [],
+      ));
+    });
     // The slot has exactly one root, the original .message-row element.
     return () => {
       const content = messageContent(row.message);
       const source = content.agent_source;
-      const remoteSource = !props.remoteHistory && source?.remote && "target_id" in source &&
+      const remoteTarget = source?.remote && "target_id" in source &&
         typeof source.target_id === "string" && source.target_id.startsWith("remote:")
-        ? destinations?.value.get(source.target_id) : undefined;
+        ? source.target_id : "";
+      const remoteSource = !props.remoteHistory && remoteTarget
+        ? destinations?.value.get(remoteTarget) : undefined;
       const outcome = source?.kind === "completion" ? source.completion : null;
       const sourceLabel = outcome ? tm("delivery.system")
         : tm("message.agentSource") + (source?.message_id
           ? " · " + tm(content.delivery_mode === "queue" ? "delivery.silent" : "delivery.accepted")
           : "");
       return slots.default({
-        comments: comments.value, rowRefs: rowRefs.value, activity: activity.value, sourceLabel, outcome, remoteSource,
+        comments: comments.value, rowRefs: rowRefs.value, activity: activity.value,
+        sourceLabel, outcome, remoteSource, boundSource: Boolean(remoteTarget),
       })[0];
     };
   },
@@ -1842,6 +1855,7 @@ const agentWorkLayout = computed(() => {
   const emptyRows = new Set<number>();
   const splits = new Map<number, AgentWorkSplit>();
   const ownerByRow = new Map<number, number>();
+  const segments = new Map<ChatRecord, ChatRecord[]>();
   let branchStart = 0;
 
   for (let index = 0; index < rows.length; index += 1) {
@@ -1892,9 +1906,15 @@ const agentWorkLayout = computed(() => {
     );
     if (!split) continue;
     splits.set(finalIndex, split);
+    // A turn may save its tool calls in earlier segments before the final reply.
+    // Keep one progress summary on the visible row even when the work folds.
+    if (botIndexes.length > 1) {
+      for (const index of botIndexes) segments.set(rows[index], []);
+      segments.set(rows[finalIndex], botIndexes.map((index) => rows[index]));
+    }
     for (const index of members) ownerByRow.set(index, finalIndex);
   }
-  return { emptyRows, splits, ownerByRow };
+  return { emptyRows, splits, ownerByRow, segments };
 });
 
 provide(latestDeliveries, (props.variant === "main" && !props.remoteHistory && inject(latestDeliveries, null)) ||

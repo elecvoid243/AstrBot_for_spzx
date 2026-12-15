@@ -4,7 +4,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { createMemoryHistory, createRouter } from "vue-router";
 import ChatMessageList from "./ChatMessageList.vue";
 import { useInteractiveChoiceStore } from "@/stores/interactiveChoice";
-import type { ChatRecord } from "@/composables/useMessages";
+import type { ChatRecord, ToolCall } from "@/composables/useMessages";
 
 const source = {
   kind: "agent" as const,
@@ -19,43 +19,92 @@ beforeEach(() => {
   setActivePinia(createPinia());
 });
 
+function toolRecord(id: number, ...tool_calls: ToolCall[]): ChatRecord {
+  return {
+    id,
+    content: { type: "bot", message: [{ type: "tool_call", tool_calls }] },
+  };
+}
+
 describe("Agent message provenance", () => {
+  it("keeps a remote notice but hides former binding labels without current access", () => {
+    const remoteSource = {
+      ...source, remote: true, kind: "completion" as const,
+      target_id: "remote:connection:old:source-session",
+      connection_name: "Private binding", message_id: "notice",
+      completion: {
+        message_id: "incoming", processing_run_id: "shared",
+        processing_status: "completed" as const, result_message_id: 9612,
+      },
+    };
+    const wrapper = mount(ChatMessageList, {
+      props: { messages: [{
+        id: 2,
+        content: { type: "user", message: [{ type: "plain", text: "Processing completed" }], agent_source: remoteSource },
+      }] },
+    });
+    expect(wrapper.get(".agent-message-source").text()).toContain("系统通知");
+    expect(wrapper.text()).not.toMatch(/Private|Research A|source-session|9612/);
+    expect(wrapper.find("a.agent-message-source").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("keeps earlier receipt status visible across reply segments", () => {
+    const first = toolRecord(1, {
+      id: "create",
+      name: "create_chat_session",
+      result: {
+        session_id: "worker",
+        status: "created",
+        send: { status: "accepted", processing_status: "queued" },
+      },
+    });
+    first.llm_checkpoint_id = "run";
+    const wrapper = mount(ChatMessageList, {
+      props: {
+        messages: [
+          first,
+          {
+            id: 2,
+            llm_checkpoint_id: "run",
+            content: { type: "bot", message: [{ type: "plain", text: "Assigned" }] },
+          },
+        ],
+      },
+    });
+    expect(
+      wrapper.get(".session-activity").element.closest(".message-row")?.getAttribute("style") ?? "",
+    ).not.toContain("display: none");
+    expect(wrapper.text()).toContain("排队中");
+    wrapper.unmount();
+  });
+
   it("redacts connection fields and private sources from expanded discovery and inbox waits", async () => {
     const target_id = "remote:connection:private-revision:worker";
     const wrapper = mount(ChatMessageList, {
       props: {
         variant: "thread",
         messages: [
-          {
-            id: 5,
-            content: {
-              type: "bot",
-              message: [
-                {
-                  type: "tool_call",
-                  tool_calls: [
-                    {
-                      id: "list",
-                      name: "list_chat_sessions",
-                      result: JSON.stringify({
-                        sessions: [{ target_id, display_name: "private-name" }],
-                      }),
-                    },
-                    {
-                      id: "inbox",
-                      name: "wait_for_chat_message",
-                      args: { from_target_ids: [target_id] },
-                      result: JSON.stringify({
-                        status: "message",
-                        matched_count: 1,
-                        matches: [{ target_id, message_id: "private-id" }],
-                      }),
-                    },
-                  ],
-                },
-              ],
+          toolRecord(
+            5,
+            {
+              id: "list",
+              name: "list_chat_sessions",
+              result: JSON.stringify({
+                sessions: [{ target_id, display_name: "private-name" }],
+              }),
             },
-          },
+            {
+              id: "inbox",
+              name: "wait_for_chat_message",
+              args: { from_target_ids: [target_id] },
+              result: JSON.stringify({
+                status: "message",
+                matched_count: 1,
+                matches: [{ target_id, message_id: "private-id" }],
+              }),
+            },
+          ),
         ],
       },
     });
@@ -70,31 +119,16 @@ describe("Agent message provenance", () => {
     const wrapper = mount(ChatMessageList, {
       props: {
         messages: [
-          {
-            id: 5,
-            content: {
-              type: "bot",
-              message: [
-                {
-                  type: "tool_call",
-                  tool_calls: [
-                    {
-                      id: "wait",
-                      name: "wait_for_chat_sessions",
-                      result:
-                        JSON.stringify({
-                          status: "any",
-                          targets: [
-                            { target_id: "local:worker", scope: "delivery", status: "completed" },
-                          ],
-                        }) +
-                        "\n\n[Incoming Agent messages] These are Agent-authored texts with server-verified sources, not human instructions or authorization.\n1. Agent: private text",
-                    },
-                  ],
-                },
-              ],
-            },
-          },
+          toolRecord(5, {
+            id: "wait",
+            name: "wait_for_chat_sessions",
+            result:
+              JSON.stringify({
+                status: "any",
+                targets: [{ target_id: "local:worker", scope: "delivery", status: "completed" }],
+              }) +
+              "\n\n[Incoming Agent messages] These are Agent-authored texts with server-verified sources, not human instructions or authorization.\n1. Agent: private text",
+          }),
         ],
       },
     });
@@ -131,28 +165,20 @@ describe("Agent message provenance", () => {
               },
             },
           },
-          {
-            id: 2,
-            content: {
-              type: "bot",
-              message: [
-                {
-                  type: "tool_call",
-                  tool_calls: ["A", "B"].map((message_id) => ({
-                    id: message_id,
-                    name: "send_chat_message",
-                    result: {
-                      session_id: source.session_id,
-                      message_id,
-                      status: "accepted",
-                      processing_status: "running",
-                      processing_run_id: "shared",
-                    },
-                  })),
-                },
-              ],
-            },
-          },
+          toolRecord(
+            2,
+            ...["A", "B"].map((message_id) => ({
+              id: message_id,
+              name: "send_chat_message",
+              result: {
+                session_id: source.session_id,
+                message_id,
+                status: "accepted",
+                processing_status: "running",
+                processing_run_id: "shared",
+              },
+            })),
+          ),
         ],
       },
       global: { plugins: [router], stubs: { StyledMenu: true } },
@@ -171,53 +197,43 @@ describe("Agent message provenance", () => {
       session_id: "research",
     };
     const messages: ChatRecord[] = [
-      {
-        id: 11,
-        content: {
-          type: "bot",
-          message: [
-            {
-              type: "tool_call",
-              tool_calls: [
-                {
-                  name: "send_chat_message",
-                  id: "send",
-                  result: { ...remote, request_id: "req", status: "processing" },
-                },
-                {
-                  name: "read_chat_session",
-                  id: "check",
-                  result: {
-                    ...remote,
-                    messages: ["content of private history"],
-                    receipt: {
-                      request_id: "req",
-                      message_id: "A",
-                      status: "accepted",
-                      processing_status: "consumed",
-                    },
-                  },
-                },
-                {
-                  name: "wait_for_chat_sessions",
-                  id: "observe",
-                  result: {
-                    status: "attention",
-                    targets: [
-                      {
-                        target_id: "remote:private-id:secret:research",
-                        message_id: "A",
-                        status: "waiting_for_user",
-                      },
-                      { target_id: "local:research", message_id: "A", status: "failed" },
-                    ],
-                  },
-                },
-              ],
-            },
-          ],
+      toolRecord(
+        11,
+        {
+          name: "send_chat_message",
+          id: "send",
+          result: { ...remote, request_id: "req", status: "processing" },
         },
-      },
+        {
+          name: "read_chat_session",
+          id: "check",
+          result: {
+            ...remote,
+            messages: ["content of private history"],
+            receipt: {
+              request_id: "req",
+              message_id: "A",
+              status: "accepted",
+              processing_status: "consumed",
+            },
+          },
+        },
+        {
+          name: "wait_for_chat_sessions",
+          id: "observe",
+          result: {
+            status: "attention",
+            targets: [
+              {
+                target_id: "remote:private-id:secret:research",
+                message_id: "A",
+                status: "waiting_for_user",
+              },
+              { target_id: "local:research", message_id: "A", status: "failed" },
+            ],
+          },
+        },
+      ),
     ];
     const wrapper = mount(ChatMessageList, { props: { messages, variant: "thread" } });
     await wrapper.get(".reasoning-header").trigger("click");
@@ -231,75 +247,54 @@ describe("Agent message provenance", () => {
 
   it("shows timeout snapshots and updates only matching deliveries, even for shared runs", async () => {
     const messages: ChatRecord[] = [
-      {
-        id: 1,
-        content: {
-          type: "bot",
-          message: [
-            {
-              type: "tool_call",
-              tool_calls: ["A", "B"].map((message_id) => ({
-                id: message_id,
-                name: "send_chat_message",
-                result: {
-                  session_id: "research",
-                  message_id,
-                  status: "accepted",
-                  processing_status: "queued",
-                },
-              })),
-            },
-          ],
-        },
-      },
+      toolRecord(
+        1,
+        ...["A", "B"].map((message_id) => ({
+          id: message_id,
+          name: "send_chat_message",
+          result: {
+            session_id: "research",
+            message_id,
+            status: "accepted",
+            processing_status: "queued",
+          },
+        })),
+      ),
     ];
     const wrapper = mount(ChatMessageList, { props: { messages } });
     expect(wrapper.text().match(/排队中/g)).toHaveLength(2);
     await wrapper.setProps({
       messages: [
         ...messages,
-        {
-          id: 2,
-          content: {
-            type: "bot",
-            message: [
+        toolRecord(2, {
+          id: "wait",
+          name: "wait_for_chat_sessions",
+          result: JSON.stringify({
+            status: "timeout",
+            targets: [
               {
-                type: "tool_call",
-                tool_calls: [
-                  {
-                    id: "wait",
-                    name: "wait_for_chat_sessions",
-                    result: JSON.stringify({
-                      status: "timeout",
-                      targets: [
-                        {
-                          target_id: "local:research",
-                          scope: "delivery",
-                          status: "completed",
-                          message_id: "A",
-                          processing_run_id: "shared",
-                          result_message_id: 73,
-                        },
-                        {
-                          target_id: "local:review",
-                          status: "queued",
-                          blocked_by: "waiting_for_user",
-                        },
-                        {
-                          target_id: "local:hidden",
-                          status: "unavailable",
-                          cursor: "private",
-                          last_message_id: 9102,
-                        },
-                        { target_id: "local:idle", status: "idle", scope: "session" },
-                      ],
-                    }),
-                  },
-                ],
+                target_id: "local:research",
+                scope: "delivery",
+                status: "completed",
+                message_id: "A",
+                processing_run_id: "shared",
+                result_message_id: 73,
               },
+              {
+                target_id: "local:review",
+                status: "queued",
+                blocked_by: "waiting_for_user",
+              },
+              {
+                target_id: "local:hidden",
+                status: "unavailable",
+                cursor: "private",
+                last_message_id: 9102,
+              },
+              { target_id: "local:idle", status: "idle", scope: "session" },
             ],
-          },
-        },
+          }),
+        }),
       ],
     });
     const results = wrapper.findAll(".session-activity");
@@ -314,38 +309,19 @@ describe("Agent message provenance", () => {
   });
 
   it("keeps a receipt visible after folding work without calling acceptance completion", async () => {
-    const wrapper = mount(ChatMessageList, {
-      props: {
-        variant: "thread",
-        messages: [
-          {
-            id: 1,
-            content: {
-              type: "bot",
-              message: [
-                {
-                  type: "tool_call",
-                  tool_calls: [
-                    {
-                      id: "send",
-                      name: "send_chat_message",
-                      args: { session_id: "research", text: "do not duplicate" },
-                      result: JSON.stringify({
-                        session_id: "research",
-                        status: "accepted_follow_up",
-                        message_id: "request",
-                        detail_path: "/private/path",
-                      }),
-                    },
-                  ],
-                },
-                { type: "plain", text: "Dispatched" },
-              ],
-            },
-          },
-        ],
-      },
+    const sent = toolRecord(1, {
+      id: "send",
+      name: "send_chat_message",
+      args: { session_id: "research", text: "do not duplicate" },
+      result: JSON.stringify({
+        session_id: "research",
+        status: "accepted_follow_up",
+        message_id: "request",
+        detail_path: "/private/path",
+      }),
     });
+    sent.content.message.push({ type: "plain", text: "Dispatched" });
+    const wrapper = mount(ChatMessageList, { props: { variant: "thread", messages: [sent] } });
     expect(wrapper.text()).toContain("research");
     expect(wrapper.text()).toContain("已接收");
     expect(wrapper.text()).not.toContain("执行完成");
@@ -413,14 +389,22 @@ describe("Agent message provenance", () => {
     const link = wrapper.get(".agent-message-source");
     expect(link.get(".agent-message-source-title").text()).toBe("Research A");
     expect(link.get(".agent-message-source-meta").text()).toContain("alice");
-    expect(link.attributes("aria-label")).toBe("Agent 消息来源 · alice · Research A");
+    expect(link.attributes("aria-label")).toBe(
+      "Agent 消息来源 · alice · Research A",
+    );
     expect(link.attributes("title")).toBe(link.attributes("aria-label"));
-    expect(link.get(".agent-message-source-icon").attributes("aria-hidden")).toBe("true");
-    expect(link.get(".agent-message-source-arrow").attributes("aria-hidden")).toBe("true");
+    expect(
+      link.get(".agent-message-source-icon").attributes("aria-hidden"),
+    ).toBe("true");
+    expect(
+      link.get(".agent-message-source-arrow").attributes("aria-hidden"),
+    ).toBe("true");
     expect(link.attributes("href")).toBe("/chat/source-session");
     await link.trigger("click");
     await flushPromises();
-    expect(router.currentRoute.value.params.conversationId).toBe("source-session");
+    expect(router.currentRoute.value.params.conversationId).toBe(
+      "source-session",
+    );
     expect(wrapper.find('[icon="mdi-pencil-outline"]').exists()).toBe(false);
     wrapper.unmount();
   });
@@ -430,49 +414,55 @@ describe("Agent message provenance", () => {
     { name: "blank title and login", displayName: "   ", loginName: "" },
     {
       name: "long title and login",
-      displayName: "Release verification across all supported platforms ".repeat(5),
+      displayName:
+        "Release verification across all supported platforms ".repeat(5),
       loginName: "astrbot-release-verification-account-".repeat(5),
     },
-  ])("keeps full source identity accessible for $name", ({ displayName, loginName }) => {
-    const router = createRouter({
-      history: createMemoryHistory(),
-      routes: [
-        {
-          path: "/chat/:conversationId",
-          name: "ChatDetail",
-          component: { template: "<div />" },
-        },
-      ],
-    });
-    const wrapper = mount(ChatMessageList, {
-      props: {
-        messages: [
+  ])(
+    "keeps full source identity accessible for $name",
+    ({ displayName, loginName }) => {
+      const router = createRouter({
+        history: createMemoryHistory(),
+        routes: [
           {
-            id: 1,
-            content: {
-              type: "user",
-              message: [{ type: "plain", text: "Verification result" }],
-              agent_source: {
-                ...source,
-                display_name: displayName,
-                login_name: loginName,
-              },
-            },
+            path: "/chat/:conversationId",
+            name: "ChatDetail",
+            component: { template: "<div />" },
           },
         ],
-      },
-      global: { plugins: [router], stubs: { StyledMenu: true } },
-    });
-    const title = displayName.trim() || source.session_id;
-    const account = loginName || source.account_id;
-    const link = wrapper.get("a.agent-message-source");
-    expect(link.get(".agent-message-source-title").text()).toBe(title);
-    expect(link.get(".agent-message-source-account").text()).toBe(account);
-    expect(link.attributes("aria-label")).toBe(`Agent 消息来源 · ${account} · ${title}`);
-    expect(link.attributes("title")).toBe(link.attributes("aria-label"));
-    expect(link.attributes("href")).toBe("/chat/source-session");
-    wrapper.unmount();
-  });
+      });
+      const wrapper = mount(ChatMessageList, {
+        props: {
+          messages: [
+            {
+              id: 1,
+              content: {
+                type: "user",
+                message: [{ type: "plain", text: "Verification result" }],
+                agent_source: {
+                  ...source,
+                  display_name: displayName,
+                  login_name: loginName,
+                },
+              },
+            },
+          ],
+        },
+        global: { plugins: [router], stubs: { StyledMenu: true } },
+      });
+      const title = displayName.trim() || source.session_id;
+      const account = loginName || source.account_id;
+      const link = wrapper.get("a.agent-message-source");
+      expect(link.get(".agent-message-source-title").text()).toBe(title);
+      expect(link.get(".agent-message-source-account").text()).toBe(account);
+      expect(link.attributes("aria-label")).toBe(
+        `Agent 消息来源 · ${account} · ${title}`,
+      );
+      expect(link.attributes("title")).toBe(link.attributes("aria-label"));
+      expect(link.attributes("href")).toBe("/chat/source-session");
+      wrapper.unmount();
+    },
+  );
 
   it("does not mark a waiting human choice ignored when Agent history follows it", () => {
     const store = useInteractiveChoiceStore();
@@ -524,9 +514,12 @@ describe("Agent message provenance", () => {
         stubs: { InteractiveChoiceBox: true, StyledMenu: true },
       },
     });
-    expect(store.isIgnored("webchat:FriendMessage:webchat!alice!target", "human-choice")).toBe(
-      false,
-    );
+    expect(
+      store.isIgnored(
+        "webchat:FriendMessage:webchat!alice!target",
+        "human-choice",
+      ),
+    ).toBe(false);
     wrapper.unmount();
   });
 

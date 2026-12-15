@@ -133,7 +133,8 @@ export function deliveryUpdates(messages: ChatRecord[]) {
     }
     if (content?.type !== "bot" || !Array.isArray(content.message)) continue;
     for (const part of content.message) {
-      for (const tool of part.tool_calls ?? []) {
+      if (part.type !== "tool_call" || !Array.isArray(part.tool_calls)) continue;
+      for (const tool of part.tool_calls) {
         if (!sessionTools.has(tool.name || "") || !tool.result) continue;
         for (const row of sessionActivity(tool).rows) {
           if (row.message) {

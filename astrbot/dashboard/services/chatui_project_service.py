@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import os
 from pathlib import Path
 
@@ -7,6 +8,7 @@ from sqlmodel import col, select
 
 from astrbot.core.db import BaseDatabase
 from astrbot.core.db.po import ChatSessionCreation, PlatformSession, WebChatThread
+from astrbot.core.git_workspace import git_status
 from astrbot.core.utils.datetime_utils import to_utc_isoformat
 from astrbot.core.utils.webchat_access import dashboard_account_context
 from astrbot.core.workspace import (
@@ -104,6 +106,9 @@ class ChatUIProjectService:
             "directory": str(selected.cwd) if project else None,
             "cwd": str(selected.cwd),
             "running_cwd": active_run_directory(umo),
+            "git_status": await asyncio.to_thread(git_status, selected.cwd)
+            if project
+            else None,
             "agents_md": bool(project and (selected.cwd / "AGENTS.md").is_file()),
         }
 

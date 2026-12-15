@@ -80,6 +80,7 @@ export function useSpcodeProjectStatus() {
       directory: data.directory,
       cwd: data.cwd,
       runningCwd: data.running_cwd,
+      gitStatus: data.git_status,
       umo: data.umo,
       fetchedAt: Date.now(),
       agentsMd: Boolean(data.agents_md),
@@ -119,6 +120,7 @@ export function useSpcodeProjectStatus() {
       // A different directory means any previous AGENTS.md answer is
       // stale; the next refresh supplies the authoritative value.
       agentsMd: base.directory === directory ? base.agentsMd : false,
+      gitStatus: base.directory === directory ? base.gitStatus : null,
     };
     entries.set(umo, next);
     // Mirror a copy: the shared ref must never alias a cache entry, or a

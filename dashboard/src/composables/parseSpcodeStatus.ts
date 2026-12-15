@@ -5,7 +5,10 @@
  * Author: elecvoid243
  */
 
+import type { ChatWorkspace } from "@/api/v1";
+
 export interface SpcodeProjectStatus {
+  gitStatus?: ChatWorkspace["git_status"];
   loaded: boolean;
   cwd?: string;
   runningCwd?: string | null;

@@ -161,3 +161,57 @@ async def test_pending_directory_belongs_to_the_next_run(ordinary_chat, tmp_path
         unregister_active_runner(umo, active.agent_runner)
     state = (await client.get(URL, headers=headers, params={"umo": umo})).json()["data"]
     assert state["running_cwd"] is None and state["cwd"] == str(second)
+
+
+@pytest.mark.asyncio
+async def test_native_workspace_detects_git_only_for_loaded_projects(
+    ordinary_chat, tmp_path, monkeypatch
+):
+    """Detect a repository separately from Git availability without creating one.
+
+    Args:
+        ordinary_chat: Authenticated Dashboard and database.
+        tmp_path: Isolated project and Git repository.
+        monkeypatch: Temporarily remove Git from the backend PATH.
+    """
+    import asyncio
+    import shutil
+    import subprocess
+
+    client, _, _, _, admin, _ = ordinary_chat
+    headers = {"Authorization": f"Bearer {admin['token']}"}
+    sid = (await client.get("/api/v1/chat/sessions/new", headers=headers)).json()[
+        "data"
+    ]["session_id"]
+    umo = f"webchat:FriendMessage:webchat!{admin['resource_owner']}!{sid}"
+    root = tmp_path / "new project"
+    module = root / "docs"
+    module.mkdir(parents=True)
+    git = shutil.which("git")
+    with monkeypatch.context() as env:
+        env.setenv("PATH", str(tmp_path / "empty"))
+        initial = await client.get(URL, headers=headers, params={"umo": umo})
+        assert initial.json()["data"]["git_status"] is None
+        loaded = await client.post(
+            URL, headers=headers, json={"umo": umo, "directory": str(module)}
+        )
+        assert loaded.json()["data"]["git_status"] == "missing"
+        assert loaded.json()["data"]["cwd"] == str(module)
+        restored = await client.get(URL, headers=headers, params={"umo": umo})
+        assert restored.json()["data"]["git_status"] == "missing"
+        assert not list(module.iterdir())
+    if not git:
+        pytest.skip("Git unavailable for the real repository case")
+    ordinary = await client.get(URL, headers=headers, params={"umo": umo})
+    assert ordinary.json()["data"]["git_status"] == "not_repository"
+    assert not list(module.iterdir())
+    await asyncio.to_thread(
+        subprocess.run, [git, "init", "--quiet", str(root)], check=True
+    )
+    repo = await client.get(URL, headers=headers, params={"umo": umo})
+    assert repo.json()["data"]["git_status"] == "repository"
+    assert repo.json()["data"]["cwd"] == str(module)
+    exited = await client.post(
+        URL, headers=headers, json={"umo": umo, "directory": None}
+    )
+    assert exited.json()["data"]["git_status"] is None

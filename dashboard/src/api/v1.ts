@@ -931,6 +931,7 @@ export interface ChatWorkspace {
   directory: string | null;
   cwd: string;
   running_cwd: string | null;
+  git_status: "repository" | "not_repository" | "missing" | "unavailable" | null;
   agents_md: boolean;
 }
 

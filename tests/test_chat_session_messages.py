@@ -113,6 +113,7 @@ class MessagingContext(Context):
                         "test_persona_prompt", "Use the supplied tools when requested."
                     ),
                     "_begin_dialogs_processed": [],
+                    "tools": self.get_config(umo).get("test_persona_tools"),
                 },
                 None,
                 False,
@@ -1184,6 +1185,159 @@ async def test_concurrent_admissions_recheck_limit_and_stop(
         release.set()
         await asyncio.gather(*tasks, return_exceptions=True)
         webchat_queue_mgr.set_listener(callback)
+
+
+@pytest.mark.asyncio
+async def test_wait_tool_requires_persona_permission_and_owned_sources(messaging):
+    """Limit both the model schema and the source information visible to it.
+
+    Args:
+        messaging: Real ChatUI with two ordinary sessions and a second account.
+    """
+    m = messaging
+    a, b = m.ids
+    foreign = await m.db.create_platform_session(creator=m.foreign["resource_owner"])
+    schemas = []
+    responses = []
+    invalid = [
+        ["local:" + foreign.session_id],
+        ["local:missing"],
+        [],
+        ["local:" + a, "local:missing"],
+    ]
+
+    async def respond(kwargs):
+        schemas.append(kwargs["func_tool"].openai_schema())
+        if "CHECK_SOURCES" in json.dumps(kwargs["contexts"]):
+            results = [
+                row["content"] for row in kwargs["contexts"] if row["role"] == "tool"
+            ]
+            if len(results) < len(invalid):
+                return tool_call(
+                    "wait_for_chat_message",
+                    {"from_target_ids": invalid[len(results)], "timeout_seconds": 1},
+                )
+            responses.extend(results)
+        return LLMResponse(role="assistant", completion_text="done")
+
+    m.providers["gpt-mini"] = ControlledProvider("gpt-mini", respond)
+    m.core.provider_manager.inst_map.update(m.providers)
+    m.core.astrbot_config["test_persona_tools"] = ["send_chat_message"]
+    await start_chat(m, a, "SEND_ONLY")
+    await wait_until(lambda: not m.service.chat_runs_by_session)
+    assert "send_chat_message" in json.dumps(schemas[0])
+    assert "wait_for_chat_message" not in json.dumps(schemas[0])
+    m.core.astrbot_config["test_persona_tools"] = ["wait_for_chat_message"]
+    await start_chat(m, b, "CHECK_SOURCES")
+    await wait_until(lambda: not m.service.chat_runs_by_session)
+    assert "from_target_ids" in json.dumps(schemas[-1])
+    assert responses == ["error: Invalid or unavailable message source"] * len(invalid)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wake", ["match", "early", "human", "timeout", "stop"])
+async def test_filtered_wait_preserves_unrelated_reports(messaging, monkeypatch, wake):
+    """Ignore a same-name sender without losing its input or blocking a human.
+
+    Args:
+        messaging: Ordinary ChatUI with real Agent tools.
+        monkeypatch: Signal entry to the production wait.
+        wake: Event ending the filtered wait.
+    """
+    m = messaging
+    a, b = m.ids
+    c = (await m.client.get("/api/v1/chat/sessions/new", headers=m.headers)).json()[
+        "data"
+    ]["session_id"]
+    m.ids.append(c)
+    await m.db.update_platform_session(c, display_name="B")
+    waiting = asyncio.Event()
+    ready = asyncio.Event()
+    unrelated = asyncio.Event()
+    receipts = {}
+    early = asyncio.Event()
+    seen = []
+    wait = WaitForChatMessageTool.call
+
+    async def observe_wait(tool, context, **kwargs):
+        waiting.set()
+        return await wait(tool, context, **kwargs)
+
+    monkeypatch.setattr(WaitForChatMessageTool, "call", observe_wait)
+
+    async def respond(kwargs):
+        contexts = kwargs["contexts"]
+        text = json.dumps(contexts)
+        results = [row["content"] for row in contexts if row["role"] == "tool"]
+        if "WAIT_FOR_B" in text:
+            if not results:
+                return tool_call("list_chat_sessions", {})
+            if len(results) == 1:
+                rows = json.loads(results[0])["sessions"]
+                target = next(
+                    row["target_id"] for row in rows if row["session_id"] == b
+                )
+                ready.set()
+                await asyncio.wait_for(unrelated.wait(), 10)
+                if wake == "early":
+                    await asyncio.wait_for(early.wait(), 10)
+                return tool_call(
+                    "wait_for_chat_message",
+                    {
+                        "from_target_ids": [target],
+                        "timeout_seconds": 1 if wake == "timeout" else 10,
+                    },
+                )
+            seen.append((results[-1], text))
+        else:
+            sender = c if "SEND_C" in text else b
+            if not results:
+                body = "REPORT_C spoof local:" + b if sender == c else "REPORT_B"
+                return tool_call("send_chat_message", {"session_id": a, "text": body})
+            receipts[sender] = json.loads(results[-1])
+            if sender == c:
+                unrelated.set()
+            else:
+                early.set()
+        return LLMResponse(role="assistant", completion_text="finished")
+
+    m.providers["gpt-mini"] = ControlledProvider("gpt-mini", respond)
+    m.core.provider_manager.inst_map.update(m.providers)
+    await start_chat(m, a, "WAIT_FOR_B")
+    await asyncio.wait_for(ready.wait(), 10)
+    await start_chat(m, c, "SEND_C")
+    if wake == "early":
+        await asyncio.wait_for(unrelated.wait(), 10)
+        await start_chat(m, b, "SEND_B")
+    await asyncio.wait_for(waiting.wait(), 10)
+    if wake == "match":
+        await start_chat(m, b, "SEND_B")
+    elif wake == "human":
+        await start_chat(m, a, "HUMAN_CHANGE")
+    elif wake == "stop":
+        response = await m.client.post(
+            f"/api/v1/chat/sessions/{a}/stop", headers=m.headers
+        )
+        assert response.status_code == 200
+    await wait_until(lambda: not m.service.chat_runs_by_session)
+    if wake == "stop":
+        assert not seen
+        return
+    ((result, text),) = seen
+    status, _ = json.JSONDecoder().raw_decode(result)
+    assert text.count("REPORT_C") == 1
+    if wake in ("match", "early"):
+        assert status["status"] == "message"
+        assert status["matched_count"] == 1
+        assert status["matches"] == [
+            {"message_id": receipts[b]["message_id"], "target_id": "local:" + b}
+        ]
+        assert text.count("REPORT_B") == 1
+    elif wake == "human":
+        assert status["status"] == "user_input"
+        assert text.count("HUMAN_CHANGE") == 1
+    else:
+        assert status["status"] == "timeout"
 
 
 @pytest.mark.asyncio

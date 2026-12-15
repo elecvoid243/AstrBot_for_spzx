@@ -8,9 +8,9 @@ from unittest.mock import AsyncMock
 import pytest
 
 from astrbot.builtin_stars.session_messages.tools import WaitForChatMessageTool
+from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.runners.base import AgentState
 from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
-from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.astr_agent_tool_exec import FunctionToolExecutor
 
 pytestmark = pytest.mark.asyncio
@@ -24,7 +24,7 @@ def waiting_context():
     runner._follow_up_event = asyncio.Event()
     runner._uncaptured_user_input = False
     runner._chat_message_waiters = 0
-    runner._chat_message_agent_arrived = False
+    runner._chat_message_arrivals = {}
     runner._chat_message_user_arrived = False
     runner._pending_follow_ups = []
     runner._all_follow_ups = []
@@ -47,7 +47,13 @@ async def test_pending_agent_and_user_messages_are_delivered_once(waiting_contex
     runner.follow_up(message_text="human instruction")
 
     result = json.loads(await WaitForChatMessageTool().call(context))
-    assert result == {"status": "message", "agent_message": True, "user_input": True}
+    assert result == {
+        "status": "message",
+        "agent_message": True,
+        "user_input": True,
+        "matched_count": 1,
+        "matches": [],
+    }
     # Waiting only reports readiness: normal delivery preserves order and ownership.
     content = runner._merge_follow_up_notice("tool status")
     assert content.index("1. Agent: agent says hello") < content.index(
@@ -62,7 +68,9 @@ async def test_input_arriving_during_wait_wakes_with_appropriate_status(
     waiting_context, is_agent
 ):
     runner, context = waiting_context
-    task = asyncio.create_task(WaitForChatMessageTool().call(context, timeout_seconds=1))
+    task = asyncio.create_task(
+        WaitForChatMessageTool().call(context, timeout_seconds=1)
+    )
     await asyncio.sleep(0)
     assert not task.done()
     runner.follow_up(message_text="arrived", agent_message=is_agent)
@@ -71,29 +79,39 @@ async def test_input_arriving_during_wait_wakes_with_appropriate_status(
         "status": "message" if is_agent else "user_input",
         "agent_message": is_agent,
         "user_input": not is_agent,
+        "matched_count": int(is_agent),
+        "matches": [],
     }
     assert "arrived" in runner._merge_follow_up_notice("result")
 
 
-async def test_timeout_does_not_stop_runner_and_later_input_is_received(waiting_context):
+async def test_timeout_does_not_stop_runner_and_later_input_is_received(
+    waiting_context,
+):
     runner, context = waiting_context
-    assert json.loads(await WaitForChatMessageTool().call(context, timeout_seconds=1)) == {
-        "status": "timeout"
-    }
+    assert json.loads(
+        await WaitForChatMessageTool().call(context, timeout_seconds=1)
+    ) == {"status": "timeout", "matched_count": 0, "matches": []}
     assert not runner.done()
     runner.follow_up(message_text="late reply", agent_message=True)
-    assert json.loads(await WaitForChatMessageTool().call(context))["status"] == "message"
+    assert (
+        json.loads(await WaitForChatMessageTool().call(context))["status"] == "message"
+    )
 
 
 async def test_cancellation_propagates_and_next_wait_still_works(waiting_context):
     runner, context = waiting_context
-    task = asyncio.create_task(WaitForChatMessageTool().call(context, timeout_seconds=30))
+    task = asyncio.create_task(
+        WaitForChatMessageTool().call(context, timeout_seconds=30)
+    )
     await asyncio.sleep(0)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
     runner.follow_up(message_text="after cancel", agent_message=True)
-    assert json.loads(await WaitForChatMessageTool().call(context))["status"] == "message"
+    assert (
+        json.loads(await WaitForChatMessageTool().call(context))["status"] == "message"
+    )
 
 
 async def test_non_chat_context_cannot_wait(waiting_context):

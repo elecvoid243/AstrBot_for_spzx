@@ -119,17 +119,29 @@ def build_goal_turn_event(
     if isinstance(allow_admin, bool):
         new_event.set_extra("_api_key_allow_admin_role", allow_admin)
     principal = event.get_extra("_dashboard_account")
-    chain = event.get_extra("_session_message_chain")
-    if chain is not None:
-        # Automatic goal continuations must retain the same message counter and
-        # user stop boundary instead of opening another automatic message chain.
-        new_event.set_extra("_session_message_chain", chain)
     if (
         isinstance(event, WebChatMessageEvent)
         and isinstance(principal, DashboardPrincipal)
         and principal.resource_owner == event.get_sender_id()
     ):
         new_event.set_extra("_dashboard_account", principal)
+        # Snapshot only consumed inputs. Keep the original authorities so that
+        # later sends and stops affect every turn sharing the same budget.
+        session_id = event.session_id.rsplit("!", 1)[-1]
+        sources = event.get_extra("_session_message_sources", {})
+        if all(
+            source.account == principal and session_id in source.chain.sessions
+            for source in sources.values()
+        ):
+            chain = event.get_extra("_session_message_chain")
+            if chain is not None and session_id in chain.sessions:
+                new_event.set_extra("_session_message_chain", chain)
+            if sources:
+                new_event.set_extra("_session_message_sources", sources.copy())
+                new_event.set_extra(
+                    "_session_message_human_boundary",
+                    event.get_extra("_session_message_human_boundary"),
+                )
         # The trusted ordinary-account role overrides sender-ID matching,
         # including a stale role copied from an already processed event.
         if principal.role == "user":

@@ -268,6 +268,7 @@ def try_capture_follow_up(event: AstrMessageEvent) -> FollowUpCapture | None:
             elif human:
                 # Keep prior IDs available for explicit replies at their original limit.
                 runner_event.set_extra("_session_message_human_boundary", len(sources))
+                runner_event.set_extra("_session_message_human_task", True)
                 runner_event.set_extra("_session_message_chain", None)
                 runner_event.set_extra("_session_message_admission_chain", None)
 

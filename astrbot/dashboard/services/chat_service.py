@@ -4199,7 +4199,9 @@ class ChatService:
         else:
             chain = event.get_extra("_session_message_chain")
             if not isinstance(chain, SessionMessageChain):
-                if event.get_extra("internal_turn") and boundary is None:
+                if event.get_extra("internal_turn") and not event.get_extra(
+                    "_session_message_human_task"
+                ):
                     raise ChatServiceError(
                         "An automatic turn requires a consumed Agent message"
                     )

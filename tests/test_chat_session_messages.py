@@ -1169,6 +1169,8 @@ async def test_receipt_is_not_reply_authority_until_follow_up_is_consumed(messag
     Args:
         messaging: Real ChatUI execution with a paused receiving model.
     """
+    from astrbot.core.goal.goal_service import build_goal_turn_event
+
     m = messaging
     a, b = m.ids
     m.core.astrbot_config["session_messages"]["max_chain_sends"] = 1
@@ -1176,6 +1178,7 @@ async def test_receipt_is_not_reply_authority_until_follow_up_is_consumed(messag
     sent = asyncio.Event()
     receipt = {}
     outcomes = []
+    snapshots = []
 
     async def respond(kwargs):
         contexts = kwargs["contexts"]
@@ -1183,6 +1186,8 @@ async def test_receipt_is_not_reply_authority_until_follow_up_is_consumed(messag
         if "RECEIVER_START" in json.dumps(contexts):
             ready.set()
             await asyncio.wait_for(sent.wait(), 10)
+            if not results:
+                snapshots.append(build_goal_turn_event(m.events[0], "continue", "goal"))
             if len(results) < 2:
                 return tool_call(
                     "send_chat_message",
@@ -1213,6 +1218,19 @@ async def test_receipt_is_not_reply_authority_until_follow_up_is_consumed(messag
     assert before.startswith("error: reply_to_message_id")
     assert "RECEIVER_INPUT" in before and receipt["message_id"] in before
     assert "limit reached" in after
+    # A goal snapshot taken before consumption cannot borrow a later arrival.
+    with pytest.raises(ChatServiceError, match="reply_to_message_id"):
+        await m.service.send_session_message(
+            snapshots[0], a, "too early", reply_to_message_id=receipt["message_id"]
+        )
+    with pytest.raises(ChatServiceError, match="automatic turn"):
+        await m.service.send_session_message(snapshots[0], a, "no new budget")
+    continuation = build_goal_turn_event(m.events[0], "continue", "goal")
+    for reference in (None, receipt["message_id"]):
+        with pytest.raises(ChatServiceError, match="limit reached"):
+            await m.service.send_session_message(
+                continuation, a, "still exhausted", reply_to_message_id=reference
+            )
 
 
 @pytest.mark.asyncio

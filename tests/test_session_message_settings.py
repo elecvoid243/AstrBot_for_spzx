@@ -273,12 +273,18 @@ async def test_toggle_does_not_cancel_started_execution(creation):
 
 
 @pytest.mark.asyncio
-async def test_human_follow_up_starts_fresh_chain_on_active_agent_recipient(creation):
+@pytest.mark.parametrize("send_reply", [True, False])
+async def test_human_follow_up_starts_fresh_chain_on_active_agent_recipient(
+    creation, send_reply
+):
     """A real human can start a new chain while the recipient is still executing.
 
     Args:
         creation: Real main Agent tool loop, adapter and ordinary follow-up path.
+        send_reply: Whether the human task has already opened its own budget.
     """
+    from astrbot.core.goal.goal_service import build_goal_turn_event
+
     m, context, _ = creation
     a, b = m.ids
     started = asyncio.Event()
@@ -306,6 +312,10 @@ async def test_human_follow_up_starts_fresh_chain_on_active_agent_recipient(crea
         if "human requested reply" in text:
             return LLMResponse(role="assistant", completion_text="reply accepted")
         if "fresh human follow-up" in text:
+            if not send_reply:
+                return LLMResponse(
+                    role="assistant", completion_text="no reply requested"
+                )
             return tool_call(
                 "send_chat_message", {"session_id": a, "text": "human requested reply"}
             )
@@ -313,7 +323,7 @@ async def test_human_follow_up_starts_fresh_chain_on_active_agent_recipient(crea
 
     m.providers["gpt-mini"] = ControlledProvider("gpt-mini", respond)
     m.core.astrbot_config["session_messages"]["max_chain_sends"] = 1
-    await m.service.send_session_message(
+    receipt = await m.service.send_session_message(
         context.context.event, b, "initial Agent input"
     )
     old_chain = context.context.event.get_extra("_session_message_chain")
@@ -328,6 +338,15 @@ async def test_human_follow_up_starts_fresh_chain_on_active_agent_recipient(crea
     )
     assert response.status_code == 200
     await wait_until(lambda: not m.service.chat_runs_by_session)
+    continuation = build_goal_turn_event(m.events[0], "continue", "goal")
+    with pytest.raises(ChatServiceError, match="limit reached"):
+        await m.service.send_session_message(
+            continuation, a, "explicit reply", reply_to_message_id=receipt["message_id"]
+        )
+    if not send_reply:
+        with pytest.raises(ChatServiceError, match="automatic turn"):
+            await m.service.send_session_message(continuation, a, "no fresh budget")
+        return
     new_chain = m.events[0].get_extra("_session_message_chain")
     assert new_chain is not old_chain
     assert old_chain.count == new_chain.count == 1

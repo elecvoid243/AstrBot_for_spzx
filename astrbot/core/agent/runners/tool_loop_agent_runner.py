@@ -191,6 +191,8 @@ class FollowUpTicket:
     resolved: asyncio.Event = field(default_factory=asyncio.Event)
     image_urls: tuple[str, ...] = ()
     agent_message: bool = False
+    message_id: str | None = None
+    source_target_id: str | None = None
     on_consume: T.Callable[[], None] | None = None
 
 
@@ -750,7 +752,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self._session_wait_signals: set[asyncio.Event] = set()
         self._uncaptured_user_input = False
         self._chat_message_waiters = 0
-        self._chat_message_agent_arrived = False
+        self._chat_message_arrivals: dict[object, list[FollowUpTicket]] = {}
         self._chat_message_user_arrived = False
         self._pending_system_notices: list[str] = []
         """Dashboard-originated notices (e.g. user shell-session actions),
@@ -3145,7 +3147,8 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self._pending_follow_ups.append(ticket)
         if getattr(self, "_chat_message_waiters", 0):
             if agent_message:
-                self._chat_message_agent_arrived = True
+                for arrivals in self._chat_message_arrivals.values():
+                    arrivals.append(ticket)
             else:
                 self._chat_message_user_arrived = True
                 self.interrupt_session_waits()

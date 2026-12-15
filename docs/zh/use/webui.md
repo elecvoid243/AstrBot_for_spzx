@@ -437,6 +437,8 @@ AstrBot WebUI支持基于 TOTP（Time-based One-Time Password）的双因素认�
 
 ![带可点击来源卡片的 Agent 消息](./images/chat-session-messages.jpg)
 
+使用 `wait_for_chat_message` 等待任意 Agent 来信，或在 `from_target_ids` 中传入 `list_chat_sessions` 返回的一个或多个 `target_id`，任一来源匹配即返回。已到达但尚未处理的匹配消息也算在内。目前只支持按本地来源筛选，传入远端标识会返回暂不支持的错误。无关消息会保留，真人输入或停止可随时打断等待。`timeout_seconds` 默认为 30 秒（可设 1 至 3600 秒），超时不会停止对方。结果中的 `matched_count` 是匹配总数，`matches` 最多列出 32 组 `message_id` 和 `target_id`。未能验证绑定的远端来信只能唤醒未筛选的等待，来源标识为 `null`。正文只通过正常输入流程交付一次。
+
 发送回执的 `message_id` 与接收方看到的 `agent_source.message_id` 标识同一条来信。回复或转派时，可将它作为 `reply_to_message_id` 传给 `send_chat_message`，或在本地调用 `create_chat_session` 时与首条 `text` 一起传入。预算归属唯一时可省略。只有本轮执行实际读到的来信可以引用，复制历史编号不能恢复额度。真人追加的新任务可开启新预算，同一执行中明确引用旧来信仍按原额度计数。数字形式的 `input_message_id` 用于定位历史输入。
 
 运行中的会话可以同时接收多个独立会话的汇报，包括来自直接绑定实例的消息。Agent 按接收顺序读取，可能分批处理。如果 B、C、D 各自独立启动任务，回复 B 只消耗 B 的预算。停止 B 或耗尽其额度后，C 和 D 仍可继续。停止接收会话后，所有受影响的消息链都不能自动重启它。

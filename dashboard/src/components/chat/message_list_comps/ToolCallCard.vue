@@ -24,7 +24,13 @@
       </v-icon>
     </button>
 
-    <div v-if="imageAttachmentIds.length" class="tool-call-images">
+    <SessionActivity
+      v-if="sessionTools.has(toolCall.name)"
+      :tool="resolvedResult ? { ...toolCall, result: resolvedResult } : toolCall"
+      :inert="inert"
+      :expanded="isExpanded"
+    />
+    <div v-else-if="imageAttachmentIds.length" class="tool-call-images">
       <ToolCallImage
         v-for="id in imageAttachmentIds"
         :key="id"
@@ -41,7 +47,7 @@
       {{ collapsedResultPreview }}
     </div>
 
-    <div v-if="isExpanded" class="tool-call-details">
+    <div v-if="isExpanded && !sessionTools.has(toolCall.name)" class="tool-call-details">
       <div v-if="toolCall.id" class="tool-call-detail-row">
         <span class="detail-label">ID:</span>
         <code class="detail-value">
@@ -188,6 +194,8 @@ import {
 } from "@/utils/fileChangeTool";
 import DiffPreview from "./DiffPreview.vue";
 import ToolResultView from "./ToolResultView.vue";
+import SessionActivity from "./SessionActivity.vue";
+import { sessionTools, withoutFollowUps } from "../sessionActivity";
 import ToolCallImage from "./ToolCallImage.vue";
 import CopyableText from "./__shared__/CopyableText.vue";
 import { SPCODE_ICONS } from "./spcode_tools/icons";
@@ -238,9 +246,9 @@ const resultRef = computed(() => {
   const ref = props.toolCall.result_ref;
   return ref && typeof ref === "object" ? ref : null;
 });
-const resultPreview = computed(() => String(props.toolCall.result_preview || ""));
+const resultPreview = computed(() => withoutFollowUps(String(props.toolCall.result_preview || "")));
 const displayResult = computed(
-  () => resolvedResult.value || String(props.toolCall.result ?? ""),
+  () => withoutFollowUps(resolvedResult.value || String(props.toolCall.result ?? "")),
 );
 const hasResult = computed(
   () =>
@@ -477,7 +485,7 @@ const loadFullResult = async () => {
 watch(
   isExpanded,
   (expanded) => {
-    if (expanded) void loadFullResult();
+    if (expanded && !props.inert) void loadFullResult();
   },
   { immediate: true },
 );

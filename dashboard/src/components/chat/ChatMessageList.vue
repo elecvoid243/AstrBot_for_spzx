@@ -31,7 +31,7 @@
         v-for="(msg, msgIndex) in messages"
         :key="msg.id || `${msgIndex}-${msg.created_at || ''}`"
         :message="msg"
-        v-slot="{ comments, rowRefs }"
+        v-slot="{ comments, rowRefs, activity, outcome, sourceLabel, remoteSource, boundSource }"
       >
       <div
         v-show="
@@ -82,10 +82,25 @@
             </button>
           </div>
           <template v-else>
-            <div
-              v-if="messageContent(msg).agent_source && (remoteHistory || messageContent(msg).agent_source?.remote)"
+            <button
+              v-if="remoteSource"
+              type="button"
               class="agent-message-source"
-              :title="messageContent(msg).agent_source!.session_id"
+              @click="remoteSource.open()"
+            >
+              <span class="agent-message-source-copy">
+                <span class="agent-message-source-title">{{ remoteSource.name }} ↗</span>
+                <span class="agent-message-source-meta">{{ sourceLabel }} · {{ tm("delivery.remote") }} · {{ remoteSource.connection }}</span>
+              </span>
+            </button>
+            <div v-else-if="boundSource" class="agent-message-source">
+              <span class="agent-message-source-meta">
+                {{ sourceLabel }} · {{ tm("delivery.remote_unavailable") }}
+              </span>
+            </div>
+            <div
+              v-else-if="messageContent(msg).agent_source && (remoteHistory || messageContent(msg).agent_source?.remote)"
+              class="agent-message-source"
             >
               <span class="agent-message-source-copy">
                 <span class="agent-message-source-title">{{
@@ -93,12 +108,14 @@
                   messageContent(msg).agent_source!.session_id
                 }}</span>
                 <span class="agent-message-source-meta"
-                  >{{ tm("message.agentSource") }} ·
+                  >{{ sourceLabel }} · {{ tm("delivery.remote") }} ·
                   {{
                     messageContent(msg).agent_source!.connection_name ||
                     messageContent(msg).agent_source!.login_name
                   }}
-                  · {{ messageContent(msg).agent_source!.session_id }}</span
+                  <span v-if="!messageContent(msg).agent_source!.message_id">
+                    · {{ messageContent(msg).agent_source!.session_id }}
+                  </span></span
                 >
               </span>
             </div>
@@ -111,14 +128,14 @@
                   conversationId: messageContent(msg).agent_source!.session_id,
                 },
               }"
-              :aria-label="`${tm('message.agentSource')} · ${
+              :aria-label="`${sourceLabel} · ${
                 messageContent(msg).agent_source!.login_name ||
                 messageContent(msg).agent_source!.account_id
               } · ${
                 messageContent(msg).agent_source!.display_name?.trim() ||
                 messageContent(msg).agent_source!.session_id
               }`"
-              :title="`${tm('message.agentSource')} · ${
+              :title="`${sourceLabel} · ${
                 messageContent(msg).agent_source!.login_name ||
                 messageContent(msg).agent_source!.account_id
               } · ${
@@ -139,7 +156,7 @@
                   messageContent(msg).agent_source!.session_id
                 }}</span>
                 <span class="agent-message-source-meta">
-                  <span>{{ tm("message.agentSource") }}</span>
+                  <span>{{ sourceLabel }}</span>
                   <span aria-hidden="true">·</span>
                   <span class="agent-message-source-account">{{
                     messageContent(msg).agent_source!.login_name ||
@@ -235,6 +252,14 @@
                 }}</ThinkingIndicator>
               </div>
 
+              <div v-else-if="outcome" class="session-outcome">
+                <strong>{{ tm(`delivery.${outcome.processing_status}`) }}</strong>
+                <span v-if="outcome.result_message_id && !remoteHistory && (!messageContent(msg).agent_source?.remote || remoteSource)">
+                  · {{ tm("delivery.history", { id: outcome.result_message_id }) }}
+                </span>
+                <div>{{ tm("delivery.outcomeHint") }}</div>
+              </div>
+
               <template v-else-if="isEditingMessage(msg)">
                 <div class="inline-message-editor">
                   <textarea
@@ -283,6 +308,7 @@
                   @click="toggleAgentWork(msg, msgIndex)"
                 >
                   <Check
+                    v-if="!activity.length"
                     class="agent-work-pill-icon"
                     :size="14"
                     :stroke-width="1.8"
@@ -290,7 +316,7 @@
                   />
                   <span class="agent-work-pill-label">
                     <template
-                      v-for="(label, index) in agentWorkLabel(msg)"
+                      v-for="(label, index) in activity.length ? [tm('delivery.work')] : agentWorkLabel(msg)"
                       :key="index"
                     >
                       <span v-if="index" class="agent-work-pill-duration">{{
@@ -311,6 +337,12 @@
                   class="agent-work-divider"
                   aria-hidden="true"
                 ></div>
+                <SessionActivity
+                  v-for="(tool, index) in activity"
+                  :key="`${tool.id}-${index}`"
+                  :tool="tool"
+                  :inert="remoteHistory"
+                />
                 <template
                   v-for="entry in visibleBlocks(msg, msgIndex)"
                   :key="`block-${entry.index}-${entry.block.kind}`"
@@ -782,6 +814,7 @@
 import {
   computed,
   defineComponent,
+  inject,
   nextTick,
   provide,
   onMounted,
@@ -806,6 +839,8 @@ import ReasoningBlock from "@/components/chat/message_list_comps/ReasoningBlock.
 import AssistantFileCommentsCard from "@/components/chat/message_list_comps/AssistantFileCommentsCard.vue";
 import FileChangeSummaryCard from "@/components/chat/message_list_comps/FileChangeSummaryCard.vue";
 import ToolCallCard from "@/components/chat/message_list_comps/ToolCallCard.vue";
+import SessionActivity from "./message_list_comps/SessionActivity.vue";
+import { deliveryUpdates, latestDeliveries, sessionDestinations, sessionTools, type SessionDestination } from "./sessionActivity";
 import SubAgentRunBlock from "@/components/chat/message_list_comps/SubAgentRunBlock.vue";
 import ToolCallItem from "@/components/chat/message_list_comps/ToolCallItem.vue";
 import IPythonToolBlock from "@/components/chat/message_list_comps/IPythonToolBlock.vue";
@@ -816,6 +851,7 @@ import { parseImageComments } from "@/utils/imageAnnotations";
 import UserPlainMessagePart from "@/components/chat/message_list_comps/UserPlainMessagePart.vue";
 import RemoteMessageResource from "./RemoteMessageResource.vue";
 import type { RemoteResourceScope } from "@/api/remoteConnections";
+import type { ChatSessionCompletion } from "@/api/generated/openapi-v1/types.gen";
 import InteractiveChoiceBox from "@/components/chat/message_list_comps/InteractiveChoiceBox.vue";
 import LlmRequestInjectionsPanel from "@/components/chat/LlmRequestInjectionsPanel.vue";
 import {
@@ -843,6 +879,7 @@ import type {
   ChatContent,
   ChatRecord,
   ChatThread,
+  ToolCall,
   MessagePart,
 } from "@/composables/useMessages";
 import { useI18n, useModuleI18n } from "@/i18n/composables";
@@ -857,18 +894,52 @@ const MessageRow = defineComponent({
   slots: Object as SlotsType<{
     default: {
       comments: AssistantFileComment[];
+      activity: ToolCall[];
+      sourceLabel: string;
+      remoteSource?: SessionDestination;
+      boundSource: boolean;
+      outcome?: ChatSessionCompletion | null;
       rowRefs: ReturnType<typeof normalizeRefs>;
     };
   }>,
   setup(row, { slots }) {
+    const destinations = inject(sessionDestinations, null);
     const comments = computed(() =>
       isUserMessage(row.message)
         ? []
         : assistantFileComments(messageParts(row.message)),
     );
     const rowRefs = computed(() => normalizeRefs(messageContent(row.message).refs));
+    const activity = computed(() => {
+      if (isUserMessage(row.message)) return [];
+      const segments = agentWorkLayout.value.segments.get(row.message) ?? [row.message];
+      return segments.flatMap((segment) => messageParts(segment).flatMap((part) =>
+        part.type === "tool_call" && Array.isArray(part.tool_calls)
+          ? part.tool_calls.filter((tool) =>
+              tool.name !== "list_chat_sessions" && sessionTools.has(tool.name || ""),
+            )
+          : [],
+      ));
+    });
     // The slot has exactly one root, the original .message-row element.
-    return () => slots.default({ comments: comments.value, rowRefs: rowRefs.value })[0];
+    return () => {
+      const content = messageContent(row.message);
+      const source = content.agent_source;
+      const remoteTarget = source?.remote && "target_id" in source &&
+        typeof source.target_id === "string" && source.target_id.startsWith("remote:")
+        ? source.target_id : "";
+      const remoteSource = !props.remoteHistory && remoteTarget
+        ? destinations?.value.get(remoteTarget) : undefined;
+      const outcome = source?.kind === "completion" ? source.completion : null;
+      const sourceLabel = outcome ? tm("delivery.system")
+        : tm("message.agentSource") + (source?.message_id
+          ? " · " + tm(content.delivery_mode === "queue" ? "delivery.silent" : "delivery.accepted")
+          : "");
+      return slots.default({
+        comments: comments.value, rowRefs: rowRefs.value, activity: activity.value,
+        sourceLabel, outcome, remoteSource, boundSource: Boolean(remoteTarget),
+      })[0];
+    };
   },
 });
 
@@ -1784,6 +1855,7 @@ const agentWorkLayout = computed(() => {
   const emptyRows = new Set<number>();
   const splits = new Map<number, AgentWorkSplit>();
   const ownerByRow = new Map<number, number>();
+  const segments = new Map<ChatRecord, ChatRecord[]>();
   let branchStart = 0;
 
   for (let index = 0; index < rows.length; index += 1) {
@@ -1797,7 +1869,7 @@ const agentWorkLayout = computed(() => {
     const checkpoint = user
       ? content.follow_up_checkpoint_id
       : row.llm_checkpoint_id;
-    if (user && !checkpoint) continue;
+    if (user && (!checkpoint || content.agent_source)) continue;
     if (
       !user &&
       !content.isLoading &&
@@ -1834,10 +1906,19 @@ const agentWorkLayout = computed(() => {
     );
     if (!split) continue;
     splits.set(finalIndex, split);
+    // A turn may save its tool calls in earlier segments before the final reply.
+    // Keep one progress summary on the visible row even when the work folds.
+    if (botIndexes.length > 1) {
+      for (const index of botIndexes) segments.set(rows[index], []);
+      segments.set(rows[finalIndex], botIndexes.map((index) => rows[index]));
+    }
     for (const index of members) ownerByRow.set(index, finalIndex);
   }
-  return { emptyRows, splits, ownerByRow };
+  return { emptyRows, splits, ownerByRow, segments };
 });
+
+provide(latestDeliveries, (props.variant === "main" && !props.remoteHistory && inject(latestDeliveries, null)) ||
+  computed(() => deliveryUpdates(props.messages)));
 
 const foldedRowIndexes = computed(() => {
   const { emptyRows, ownerByRow } = agentWorkLayout.value;
@@ -2496,6 +2577,8 @@ function formatDuration(seconds: number) {
 
 .agent-message-source-meta {
   display: flex;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
   align-items: center;
   gap: 4px;
   color: var(--chat-muted);
@@ -2503,8 +2586,9 @@ function formatDuration(seconds: number) {
   line-height: 15px;
 }
 
-.agent-message-source-meta > span:not(.agent-message-source-account) {
-  flex-shrink: 0;
+.session-outcome {
+  font-size: 13px;
+  line-height: 1.6;
 }
 
 .agent-message-source-arrow {

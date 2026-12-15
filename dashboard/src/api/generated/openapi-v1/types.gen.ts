@@ -328,6 +328,18 @@ export type ChatAgentMessageSource = {
     instance_name?: (string) | null;
 };
 
+export type ChatBranchWorkspace = {
+    mode: 'inherit' | 'new';
+    branch?: string;
+    path?: string;
+    /**
+     * Regenerate a suggested branch on collision.
+     */
+    automatic?: boolean;
+};
+
+export type mode2 = 'inherit' | 'new';
+
 export type ChatChunkUploadRequest = {
     upload_id: string;
     chunk_index: number;
@@ -745,7 +757,7 @@ export type ChatUiThinkingEffortPreset = {
     slider?: ChatUiThinkingEffortSlider;
 };
 
-export type mode2 = 'levels' | 'slider';
+export type mode3 = 'levels' | 'slider';
 
 /**
  * Full thinking-effort definition submitted by the ChatUI preset editor. `active_preset` is normalized to the first preset when it names nothing; omitting `value` keeps the stored selection.
@@ -1617,7 +1629,7 @@ export type RemoteExposureRequest = {
     session_ids?: Array<(string)>;
 };
 
-export type mode3 = 'all' | 'selected';
+export type mode4 = 'all' | 'selected';
 
 export type RemoteTextRequest = {
     text?: string;
@@ -1928,7 +1940,7 @@ export type TrialRunRequest = {
 
 export type kind5 = 'workflow' | 'autonomous';
 
-export type mode4 = 'full' | 'single' | 'partial';
+export type mode5 = 'full' | 'single' | 'partial';
 
 export type TrialSource = {
     content?: ({
@@ -4308,7 +4320,21 @@ export type RegenerateChatMessageResponse = (unknown);
 
 export type RegenerateChatMessageError = unknown;
 
+export type GetChatBranchOptionsData = {
+    path: {
+        session_id: string;
+    };
+};
+
+export type GetChatBranchOptionsResponse = (SuccessEnvelope);
+
+export type GetChatBranchOptionsError = unknown;
+
 export type BranchChatMessageData = {
+    /**
+     * Dashboard administrators can choose a checkout. Omit to inherit the session selection.
+     */
+    body?: ChatBranchWorkspace;
     path: {
         message_id: string;
         session_id: string;

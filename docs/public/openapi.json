@@ -3321,6 +3321,17 @@
             }
           }
         ],
+        "requestBody": {
+          "required": false,
+          "description": "Dashboard administrators can choose a checkout. Omit to inherit the session selection.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatBranchWorkspace"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "$ref": "#/components/responses/Ok"
@@ -9970,6 +9981,33 @@
           }
         },
         "additionalProperties": false
+      },
+      "ChatBranchWorkspace": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "mode"
+        ],
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "inherit",
+              "new"
+            ]
+          },
+          "branch": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "automatic": {
+            "type": "boolean",
+            "default": false,
+            "description": "Regenerate a suggested branch on collision."
+          }
+        }
       },
       "ChatProjectRequest": {
         "type": "object",

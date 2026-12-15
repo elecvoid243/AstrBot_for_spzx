@@ -4013,6 +4013,19 @@ paths:
         "200":
           description: Server-sent chat stream or an error envelope
 
+  /api/v1/chat/sessions/{session_id}/branch-options:
+    get:
+      tags: [Chat]
+      summary: Preview Git checkout choices for branching an owned session
+      operationId: getChatBranchOptions
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
   /api/v1/chat/sessions/{session_id}/messages/{message_id}/branch:
     post:
       tags: [Chat]
@@ -4026,6 +4039,13 @@ paths:
           required: true
           schema:
             type: string
+      requestBody:
+        required: false
+        description: Dashboard administrators can choose a checkout. Omit to inherit the session selection.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatBranchWorkspace"
       responses:
         "200":
           $ref: "#/components/responses/Ok"
@@ -13071,6 +13091,23 @@ components:
         flags:
           $ref: "#/components/schemas/ChatFlags"
       additionalProperties: false
+
+    ChatBranchWorkspace:
+      type: object
+      additionalProperties: false
+      required: [mode]
+      properties:
+        mode:
+          type: string
+          enum: [inherit, new]
+        branch:
+          type: string
+        path:
+          type: string
+        automatic:
+          type: boolean
+          default: false
+          description: Regenerate a suggested branch on collision.
 
     ChatProjectRequest:
       type: object

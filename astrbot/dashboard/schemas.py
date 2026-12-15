@@ -202,6 +202,15 @@ class UpdateSourcesRequest(OpenModel):
     dashboard_registry_url_template: str | None = None
 
 
+class ChatBranchWorkspace(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["inherit", "new"]
+    branch: str | None = None
+    path: str | None = None
+    automatic: bool = False
+
+
 class ChatWorktreeManagement(BaseModel):
     umo: str
     action: Literal["add", "lock", "unlock", "remove"]

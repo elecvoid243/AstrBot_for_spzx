@@ -17,6 +17,7 @@ import {
   type BackupUploadSessionRequest,
   type BotConfigRequest,
   type BotRegistrationRequest,
+  type ChatBranchWorkspace,
   type ChatChunkUploadRequest,
   type ChatMessagePatchRequest,
   type ChatMessageRegenerateRequest,
@@ -924,6 +925,16 @@ export const remoteChatApi = {
   },
 };
 
+export type { ChatBranchWorkspace };
+export interface ChatBranchOptions {
+  git: true;
+  source: string;
+  main_root: string;
+  head: string;
+  branch: string;
+  path: string;
+}
+
 export interface ChatWorkspace {
   umo: string;
   project: {
@@ -1298,9 +1309,13 @@ export const chatApi = {
     return `/api/v1/chat/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(String(messageId))}/regenerate`;
   },
 
-  branchMessage(sessionId: string, messageId: string | number) {
+  branchOptions(sessionId: string) {
+    return typed<ChatBranchOptions | {git:false}>(openApiV1.getChatBranchOptions({path:{session_id:sessionId}}));
+  },
+  branchMessage(sessionId: string, messageId: string | number, workspace?: ChatBranchWorkspace) {
     return typed<any>(
       openApiV1.branchChatMessage({
+        body: workspace,
         path: { session_id: sessionId, message_id: String(messageId) },
       }) as any,
     );

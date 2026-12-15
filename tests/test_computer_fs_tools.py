@@ -180,8 +180,7 @@ def _setup_local_fs_tools(
     temp_root.mkdir()
 
     monkeypatch.setattr(
-        computer_util,
-        "get_astrbot_workspaces_path",
+        "astrbot.core.workspace.get_astrbot_workspaces_path",
         lambda: str(workspaces_root),
     )
     monkeypatch.setattr(
@@ -1493,3 +1492,90 @@ async def test_grep_tool_finds_gbk_text(monkeypatch: pytest.MonkeyPatch, tmp_pat
     )
 
     assert "你好世界" in result
+
+
+@pytest.mark.asyncio
+async def test_project_binding_is_fixed_for_each_run(monkeypatch, tmp_path):
+    """Keep relative reads and writes together across a project switch.
+
+    Args:
+        monkeypatch: Redirect local storage and computer tools.
+        tmp_path: Temporary database and project directories.
+    """
+    import asyncio
+
+    from astrbot.core.db.sqlite import SQLiteDatabase
+    from astrbot.core.tools.computer_tools.patch_tool import ApplyPatchTool
+    from astrbot.core.tools.computer_tools.python import LocalPythonTool
+    from astrbot.core.tools.computer_tools.shell import ExecuteShellTool
+
+    _setup_local_fs_tools(monkeypatch, tmp_path)
+    db = SQLiteDatabase(str(tmp_path / "sessions.db"))
+    try:
+        await db.initialize()
+        session = await db.create_platform_session(
+            creator="owner", platform_id="webchat"
+        )
+        umo = f"webchat:FriendMessage:webchat!owner!{session.session_id}"
+        first, second = tmp_path / "first", tmp_path / "second"
+        projects = []
+        for root in (first, second):
+            root.mkdir()
+            (root / "name.txt").write_text(root.name, encoding="utf-8")
+            projects.append(
+                await db.create_chatui_project(
+                    creator="owner",
+                    title=root.name,
+                    workspace_type="custom",
+                    workspace_path=str(root),
+                )
+            )
+        await db.add_session_to_project(session.session_id, projects[0].project_id)
+        running = _make_context(umo=umo)
+        running.context.context._db = db
+        running.context.extra = {}
+        assert "first" in await fs_tools.FileReadTool().call(running, path="name.txt")
+
+        await db.add_session_to_project(session.session_id, projects[1].project_id)
+        later = _make_context(umo=umo)
+        later.context.context._db = db
+        assert "second" in await fs_tools.FileReadTool().call(later, path="name.txt")
+        python, shell = await asyncio.gather(
+            LocalPythonTool().call(running, code="print(open('name.txt').read())"),
+            ExecuteShellTool().call(later, command="cat name.txt"),
+        )
+        assert "first" in str(python)
+        assert "second" in shell
+        await ApplyPatchTool().call(
+            running,
+            patch="*** Begin Patch\n*** Add File: patch.txt\n+original\n*** End Patch",
+        )
+        assert (first / "patch.txt").read_text(encoding="utf-8").strip() == "original"
+        assert not (second / "patch.txt").exists()
+        result = await fs_tools.FileWriteTool().call(
+            running, path="result.txt", content="old"
+        )
+        assert "File written successfully" in result
+        assert not (second / "result.txt").exists()
+        assert (first / "result.txt").read_text(encoding="utf-8") == "old"
+        fs_tools.fs_access.set_mode_for_umo(
+            umo, fs_tools.fs_access.FileAccessMode.READONLY
+        )
+        try:
+            result = await fs_tools.FileWriteTool().call(
+                running, path="denied.txt", content="blocked"
+            )
+            assert "readonly" in result
+            assert not (first / "denied.txt").exists()
+            assert not (second / "denied.txt").exists()
+        finally:
+            fs_tools.fs_access.clear_mode_for_umo(umo)
+        first.rename(tmp_path / "offline")
+        result = await fs_tools.FileWriteTool().call(
+            running, path="lost.txt", content="blocked"
+        )
+        assert "unavailable" in result
+        assert not first.exists()
+        assert not (second / "lost.txt").exists()
+    finally:
+        await db.engine.dispose()

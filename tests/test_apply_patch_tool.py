@@ -39,7 +39,7 @@ def workspace(tmp_path, monkeypatch):
     workspaces = tmp_path / "workspaces"
     workspaces.mkdir()
     monkeypatch.setattr(
-        computer_util, "get_astrbot_workspaces_path", lambda: str(workspaces)
+        "astrbot.core.workspace.get_astrbot_workspaces_path", lambda: str(workspaces)
     )
     monkeypatch.setattr(
         fs_tools.fs_access,

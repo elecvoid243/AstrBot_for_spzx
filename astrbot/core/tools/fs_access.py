@@ -33,6 +33,7 @@ from astrbot.core.utils.astrbot_path import (
     get_astrbot_system_tmp_path,
     get_astrbot_temp_path,
 )
+from astrbot.core.workspace import RunWorkspace
 
 if TYPE_CHECKING:
     from astrbot.core.agent.run_context import ContextWrapper
@@ -393,8 +394,17 @@ def get_mode(context: ToolContext) -> FileAccessMode:
 async def extra_write_roots(context: ToolContext) -> tuple[Path, ...]:
     """Configured + plugin dynamic + per-umo custom roots for this context."""
     umo = context.context.event.unified_msg_origin
+    selected = getattr(context.context, "run_workspace", None) or getattr(
+        context.context.event, "run_workspace", None
+    )
+    project = (
+        (selected.project_root,)
+        if isinstance(selected, RunWorkspace) and selected.project_root != selected.cwd
+        else ()
+    )
     return (
-        configured_extra_roots(_config_for(context))
+        project
+        + configured_extra_roots(_config_for(context))
         + get_dynamic_roots(umo)
         + await get_custom_roots(umo)
     )

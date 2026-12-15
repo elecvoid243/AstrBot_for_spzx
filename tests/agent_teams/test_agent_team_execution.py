@@ -23,7 +23,6 @@ from astrbot.core.agent_team_execution import (
 from astrbot.core.agent_team_tools import AgentTeamToolRegistry, build_team_tools
 from astrbot.core.astr_main_agent import (
     _ensure_persona_and_skills,
-    normalize_umo_for_workspace,
 )
 from astrbot.core.event_bus import EventBus
 from astrbot.core.pipeline.process_stage.method.agent_sub_stages import third_party
@@ -37,6 +36,7 @@ from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.platform.sources.webchat.webchat_adapter import WebChatAdapter
 from astrbot.core.platform.sources.webchat.webchat_queue_mgr import WebChatQueueMgr
 from astrbot.core.provider.entities import ProviderRequest
+from astrbot.core.workspace import normalize_umo_for_workspace
 from astrbot.dashboard.services.agent_team_ports import build_ports_for_test
 
 UMO = "webchat:FriendMessage:conv-1"
@@ -384,7 +384,7 @@ class FakePluginContext:
     def get_llm_tool_manager(self):
         return self._tool_manager
 
-    def get_config(self) -> dict:
+    def get_config(self, umo=None) -> dict:
         # No subagent_orchestrator section: the subagent block short-circuits.
         return {}
 
@@ -455,9 +455,11 @@ def skills_env(tmp_path, monkeypatch):
         "astrbot.core.skills.skill_manager.get_astrbot_plugin_path",
         lambda: str(plugins_dir),
     )
-    import astrbot.core.astr_main_agent as ama
 
-    monkeypatch.setattr(ama, "get_astrbot_workspaces_path", lambda: str(workspaces_dir))
+    monkeypatch.setattr(
+        "astrbot.core.workspace.get_astrbot_workspaces_path",
+        lambda: str(workspaces_dir),
+    )
     return workspaces_dir
 
 

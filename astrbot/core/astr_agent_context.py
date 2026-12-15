@@ -6,6 +6,7 @@ from pydantic.dataclasses import dataclass
 from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.star.context import Context
+from astrbot.core.workspace import RunWorkspace, WorkspaceUnavailable
 
 
 @dataclass
@@ -23,6 +24,8 @@ class AstrAgentContext:
     the agent loop will be recorded to this trace instead of event.trace.
     This prevents concurrent subagent and main agent tool calls from mixing up
     trace records."""
+    run_workspace: RunWorkspace | WorkspaceUnavailable | None = Field(default=None)
+    """Directory selection pinned when building the agent."""
 
 
 AgentContextWrapper = ContextWrapper[AstrAgentContext]

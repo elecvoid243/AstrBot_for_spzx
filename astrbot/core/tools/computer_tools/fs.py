@@ -508,10 +508,10 @@ class FileReadTool(FunctionTool):
             and fs_access.get_mode(context) is fs_access.FileAccessMode.WORKSPACE
         ):
             extra_read_roots = await fs_access.extra_write_roots(context)
-        current_workspace_root = (
-            await workspace_root_for_context(context) if local_env else None
-        )
         try:
+            current_workspace_root = (
+                await workspace_root_for_context(context) if local_env else None
+            )
             normalized_path = (
                 _normalize_rw_path(
                     path,
@@ -603,10 +603,10 @@ class FileWriteTool(FunctionTool):
             return _READONLY_WRITE_ERROR
         local_env = is_local_runtime(context)
         restricted, extra_write_roots = await _write_guard(context)
-        current_workspace_root = (
-            await workspace_root_for_context(context) if local_env else None
-        )
         try:
+            current_workspace_root = (
+                await workspace_root_for_context(context) if local_env else None
+            )
             normalized_path = (
                 _normalize_rw_path(
                     path,
@@ -999,10 +999,10 @@ class FileEditTool(FunctionTool):
         restricted, extra_write_roots = await _write_guard(context)
         history_mgr = get_history_manager()
 
-        current_workspace_root = (
-            await workspace_root_for_context(context) if local_env else None
-        )
         try:
+            current_workspace_root = (
+                await workspace_root_for_context(context) if local_env else None
+            )
             if local_env:
                 normalized_path = _normalize_rw_path(
                     path,
@@ -1410,12 +1410,6 @@ class GrepTool(FunctionTool):
             else []
         )
         if not normalized:
-            if restricted:
-                return [
-                    str(root)
-                    for root in _read_allowed_roots(umo, current_workspace_root)
-                    + tuple(extra_read_roots)
-                ]
             if local_env:
                 return [str(current_workspace_root or _workspace_root(umo))]
             return ["."]
@@ -1473,10 +1467,10 @@ class GrepTool(FunctionTool):
             and fs_access.get_mode(context) is fs_access.FileAccessMode.WORKSPACE
         ):
             extra_read_roots = await fs_access.extra_write_roots(context)
-        current_workspace_root = (
-            await workspace_root_for_context(context) if local_env else None
-        )
         try:
+            current_workspace_root = (
+                await workspace_root_for_context(context) if local_env else None
+            )
             search_paths = (
                 self._normalize_search_paths(
                     path,

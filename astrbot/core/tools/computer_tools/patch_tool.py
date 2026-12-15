@@ -216,9 +216,12 @@ class ApplyPatchTool(FunctionTool):
         local_env = is_local_runtime(context)
         restricted, extra_roots = await _write_guard(context)
         umo = str(context.context.event.unified_msg_origin)
-        workspace_root = (
-            await workspace_root_for_context(context) if local_env else None
-        )
+        try:
+            workspace_root = (
+                await workspace_root_for_context(context) if local_env else None
+            )
+        except PermissionError as exc:
+            return f"Error: {exc}"
 
         if has_history or has_rollback:
             try:

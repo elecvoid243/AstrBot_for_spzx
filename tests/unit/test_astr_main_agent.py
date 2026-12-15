@@ -37,6 +37,7 @@ from astrbot.core.skills import skill_manager
 from astrbot.core.skills.skill_manager import SkillInfo
 from astrbot.core.star.context import Context
 from astrbot.core.star.star import StarMetadata
+from astrbot.core.workspace import normalize_umo_for_workspace
 
 
 @pytest.fixture
@@ -1408,7 +1409,7 @@ class TestEnsurePersonaAndSkills:
             encoding="utf-8",
         )
 
-        workspace_root = workspaces_dir / module.normalize_umo_for_workspace(
+        workspace_root = workspaces_dir / normalize_umo_for_workspace(
             mock_event.unified_msg_origin
         )
         workspace_skill_dir = workspace_root / "skills" / "workspace-skill"
@@ -1430,8 +1431,7 @@ class TestEnsurePersonaAndSkills:
         )
 
         monkeypatch.setattr(
-            module,
-            "get_astrbot_workspaces_path",
+            "astrbot.core.workspace.get_astrbot_workspaces_path",
             lambda: str(workspaces_dir),
         )
         monkeypatch.setattr(
@@ -1480,7 +1480,7 @@ class TestEnsurePersonaAndSkills:
         for path in (data_dir, global_skills_dir, plugins_dir):
             path.mkdir(parents=True, exist_ok=True)
 
-        workspace_root = workspaces_dir / module.normalize_umo_for_workspace(
+        workspace_root = workspaces_dir / normalize_umo_for_workspace(
             mock_event.unified_msg_origin
         )
         workspace_skill_dir = workspace_root / "skills" / "workspace-skill"
@@ -1491,8 +1491,7 @@ class TestEnsurePersonaAndSkills:
         )
 
         monkeypatch.setattr(
-            module,
-            "get_astrbot_workspaces_path",
+            "astrbot.core.workspace.get_astrbot_workspaces_path",
             lambda: str(workspaces_dir),
         )
         monkeypatch.setattr(
@@ -1543,7 +1542,7 @@ class TestEnsurePersonaAndSkills:
         for path in (data_dir, global_skills_dir, plugins_dir):
             path.mkdir(parents=True, exist_ok=True)
 
-        workspace_root = workspaces_dir / module.normalize_umo_for_workspace(
+        workspace_root = workspaces_dir / normalize_umo_for_workspace(
             mock_event.unified_msg_origin
         )
         workspace_skill_dir = workspace_root / "skills" / "workspace-skill"
@@ -1554,8 +1553,7 @@ class TestEnsurePersonaAndSkills:
         )
 
         monkeypatch.setattr(
-            module,
-            "get_astrbot_workspaces_path",
+            "astrbot.core.workspace.get_astrbot_workspaces_path",
             lambda: str(workspaces_dir),
         )
         monkeypatch.setattr(
@@ -2064,7 +2062,7 @@ class TestBuildMainAgent:
         """
         global_root = tmp_path / "global-skills"
         workspaces_root = tmp_path / "workspaces"
-        workspace_root = workspaces_root / ama.normalize_umo_for_workspace(
+        workspace_root = workspaces_root / normalize_umo_for_workspace(
             mock_event.unified_msg_origin
         )
         for root, names in (
@@ -2078,7 +2076,8 @@ class TestBuildMainAgent:
                     f"---\ndescription: {name} instructions.\n---\n", encoding="utf-8"
                 )
         monkeypatch.setattr(
-            ama, "get_astrbot_workspaces_path", lambda: str(workspaces_root)
+            "astrbot.core.workspace.get_astrbot_workspaces_path",
+            lambda: str(workspaces_root),
         )
         monkeypatch.setattr(
             skill_manager, "get_astrbot_data_path", lambda: str(tmp_path)

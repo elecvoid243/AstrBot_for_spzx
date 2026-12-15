@@ -6,8 +6,10 @@ from astrbot.core.astr_agent_context import AstrAgentContext
 from astrbot.core.db import BaseDatabase
 from astrbot.core.utils.astrbot_path import get_astrbot_workspaces_path
 from astrbot.core.workspace import (
+    RunWorkspace,
+    WorkspaceUnavailable,
     normalize_umo_for_workspace,
-    resolve_workspace_root_for_umo,
+    workspace_for_event,
 )
 
 
@@ -36,14 +38,17 @@ async def workspace_root_for_context(
     Returns:
         Workspace root used as cwd.
     """
-    umo = context.context.event.unified_msg_origin
     db = getattr(context.context.context, "_db", None)
-    if not isinstance(db, BaseDatabase):
-        return workspace_root(umo)
-    try:
-        return await resolve_workspace_root_for_umo(umo, db)
-    except Exception:
-        return workspace_root(umo)
+    event = context.context.event
+    selected = getattr(context.context, "run_workspace", None)
+    if isinstance(selected, RunWorkspace):
+        selected.validate()
+        return selected.cwd
+    if isinstance(selected, WorkspaceUnavailable):
+        raise WorkspaceUnavailable("Workspace unavailable")
+    return (
+        await workspace_for_event(event, db if isinstance(db, BaseDatabase) else None)
+    ).cwd
 
 
 def is_local_runtime(context: ContextWrapper[AstrAgentContext]) -> bool:

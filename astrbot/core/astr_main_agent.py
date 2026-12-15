@@ -136,7 +136,6 @@ from astrbot.core.tools.web_search_tools import (
 )
 from astrbot.core.utils.astrbot_path import (
     get_astrbot_system_tmp_path,
-    get_astrbot_workspaces_path,
 )
 from astrbot.core.utils.file_extract import extract_file_moonshotai
 from astrbot.core.utils.image_input import prepare_request_images
@@ -160,8 +159,10 @@ from astrbot.core.utils.quoted_message_parser import (
 from astrbot.core.utils.string_utils import normalize_and_dedupe_strings
 from astrbot.core.utils.webchat_access import DashboardPrincipal
 from astrbot.core.workspace import (
-    normalize_umo_for_workspace,
+    RunWorkspace,
+    WorkspaceUnavailable,
     resolve_workspace_root_for_umo,
+    workspace_for_event,
 )
 
 LLM_ERROR_MESSAGE_EXTRA_KEY = "_llm_error_message"
@@ -477,16 +478,10 @@ async def _get_workspace_path_for_umo(umo: str, plugin_context: Context) -> Path
     Returns:
         Workspace path used as cwd.
     """
-    fallback_root = (
-        Path(get_astrbot_workspaces_path()) / normalize_umo_for_workspace(umo)
-    ).resolve(strict=False)
     db = getattr(plugin_context, "_db", None)
-    if not isinstance(db, BaseDatabase):
-        return fallback_root
-    try:
-        return await resolve_workspace_root_for_umo(umo, db)
-    except Exception:
-        return fallback_root
+    return await resolve_workspace_root_for_umo(
+        umo, db if isinstance(db, BaseDatabase) else None
+    )
 
 
 async def _apply_workspace_extra_prompt(
@@ -494,9 +489,13 @@ async def _apply_workspace_extra_prompt(
     req: ProviderRequest,
     plugin_context: Context,
 ) -> None:
-    workspace_root = await _get_workspace_path_for_umo(
-        event.unified_msg_origin,
-        plugin_context,
+    selected = getattr(event, "run_workspace", None)
+    if isinstance(selected, WorkspaceUnavailable):
+        return
+    workspace_root = (
+        selected.project_root
+        if isinstance(selected, RunWorkspace)
+        else await _get_workspace_path_for_umo(event.unified_msg_origin, plugin_context)
     )
     extra_prompts: list[str] = []
     extra_prompt_path = workspace_root / "EXTRA_PROMPT.md"
@@ -781,10 +780,19 @@ async def _ensure_persona_and_skills(
     except Exception:
         logger.exception("Failed to list skills while preparing LLM request.")
     workspace_skills: list[SkillInfo] = []
-    if runtime == "local" and skill_manager:
-        workspace_root = await _get_workspace_path_for_umo(
-            event.unified_msg_origin,
-            plugin_context,
+    selected = getattr(event, "run_workspace", None)
+    if (
+        runtime == "local"
+        and skill_manager
+        and not isinstance(selected, WorkspaceUnavailable)
+    ):
+        workspace_root = (
+            selected.cwd
+            if isinstance(selected, RunWorkspace)
+            else await _get_workspace_path_for_umo(
+                event.unified_msg_origin,
+                plugin_context,
+            )
         )
         workspace_skills.extend(
             skill
@@ -2219,6 +2227,14 @@ async def build_main_agent(
     if req is None:
         return None
 
+    event.run_workspace = None
+    db = getattr(plugin_context, "_db", None)
+    try:
+        await workspace_for_event(event, db if isinstance(db, BaseDatabase) else None)
+    except WorkspaceUnavailable:
+        logger.warning(
+            "Workspace unavailable for %s", event.unified_msg_origin, exc_info=True
+        )
     for_discovery = config.tool_schema_mode == "tool_discovery"
     if for_discovery and req.func_tool is not None:
         # A caller can reuse its tool set across requests with different modes.
@@ -2356,7 +2372,10 @@ async def build_main_agent(
 
     agent_runner = AgentRunner()
     astr_agent_ctx = AstrAgentContext(
-        context=plugin_context, event=event, extra={"main_agent_runner": agent_runner}
+        context=plugin_context,
+        event=event,
+        extra={"main_agent_runner": agent_runner},
+        run_workspace=event.run_workspace,
     )
 
     if config.add_cron_tools:
@@ -2440,20 +2459,22 @@ async def build_main_agent(
         # reminder) so later requests re-send the exact bytes the provider
         # already cached, and the fresh copy in every new user message always
         # carries the current path.
-        workspace_root = await _get_workspace_path_for_umo(
-            event.unified_msg_origin,
-            plugin_context,
-        )
+        selected = event.run_workspace
         workspace_reminder = (
-            "<system_reminder>\n"
-            f"Current workspace: `{workspace_root}`. "
-            "`astrbot_execute_shell` and `astrbot_execute_python` use it as "
-            "their working directory. `astrbot_file_read_tool`, "
-            "`astrbot_file_write_tool`, `astrbot_file_edit_tool`, and "
-            "`astrbot_grep_tool` resolve relative paths from it. Prefer relative "
-            "paths within the workspace; do not assume this behavior for other "
-            "tools.\n"
-            "</system_reminder>"
+            (
+                "<system_reminder>\n"
+                f"Current workspace: `{selected.cwd}`. "
+                "`astrbot_execute_shell` and `astrbot_execute_python` use it as "
+                "their working directory. `astrbot_file_read_tool`, "
+                "`astrbot_file_write_tool`, `astrbot_file_edit_tool`, "
+                "`astrbot_grep_tool`, `astrbot_file_remove`, and `astrbot_apply_patch` "
+                "resolve relative paths from it. Prefer relative "
+                "paths within the workspace; do not assume this behavior for other "
+                "tools.\n"
+                "</system_reminder>"
+            )
+            if isinstance(selected, RunWorkspace)
+            else "<system_reminder>Workspace unavailable. Local workspace operations are paused.</system_reminder>"
         )
         req.extra_user_content_parts.append(TextPart(text=workspace_reminder))
         _record_prompt_provenance(req, "environment", workspace_reminder)

@@ -336,11 +336,11 @@ async def delete_account_data(app, account: DashboardAccount) -> None:
     for umo in origins:
         active_event_registry.stop_all(umo)
         tasks.update(active_event_registry._background_tasks.get(umo, {}))
-    for run in list(chat.chat_runs.values()):
+    for run_id, run in list(chat.chat_runs.items()):
         if run.username == owner:
             ids.add(run.session_id)
-            chat.pending_session_chains.pop(run.run_id, None)
-            chat._pending_grant_checks.pop(run.run_id, None)
+            chat.pending_session_chains.pop(run_id, None)
+            chat._pending_grant_checks.pop(run_id, None)
             if run.task and not run.task.done():
                 run.task.cancel()
                 tasks.add(run.task)

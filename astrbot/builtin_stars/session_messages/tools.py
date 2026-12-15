@@ -1114,18 +1114,7 @@ class SendChatMessageTool(FunctionTool[AstrAgentContext]):
                     ) from None
                 if result["status"] == "unknown":
                     # An unverified request ID is local and discloses no remote data.
-                    return json.dumps(
-                        {
-                            key: result[key]
-                            for key in (
-                                "status",
-                                "session_id",
-                                "connection_id",
-                                "connection_revision",
-                                "request_id",
-                            )
-                        }
-                    )
+                    return json.dumps(result, ensure_ascii=False)
                 # Receipt disclosure needs a fresh target-access check.
                 from urllib.parse import quote
 

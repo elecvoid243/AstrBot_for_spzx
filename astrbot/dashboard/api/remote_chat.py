@@ -350,7 +350,20 @@ async def send_remote_agent_message(
         raise ApiError("Request identity already used", status_code=409)
     if receipt is None:
         if len(service.receipts) >= 1024:
-            raise ApiError("Admission is busy", status_code=400)
+            # Accepted Agent admissions can be reconstructed from the inbox.
+            # Never evict in-flight writes or uncertain decisions.
+            completed = next(
+                (
+                    key
+                    for key, value in service.receipts.items()
+                    if key[1].startswith("agent:")
+                    and value["status"] in ("accepted", "rejected")
+                ),
+                None,
+            )
+            if completed is None:
+                raise ApiError("Admission is busy", status_code=400)
+            del service.receipts[completed]
         receipt = {
             "status": "processing",
             "digest": digest,

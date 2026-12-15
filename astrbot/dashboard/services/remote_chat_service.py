@@ -132,7 +132,9 @@ class RemoteChatService:
             # never proves receipt, even if it contains identical text.
             raw = page.get("receipt")
             verified = {"request_id": request_id, "status": "unknown"}
-            if isinstance(raw, dict) and raw.get("request_id") == request_id:
+            if not isinstance(raw, dict) or raw.get("request_id") != request_id:
+                verified["request_receipts_supported"] = False
+            else:
                 if raw.get("status") in ("rejected", "processing"):
                     verified["status"] = raw["status"]
                 elif (
@@ -309,39 +311,47 @@ class RemoteChatService:
             )
             async with self.db.get_db() as connection, connection.begin():
                 connection.add(request)
-        try:
-            result = await self.agent_connection(
-                event,
-                connection_id,
-                connection_revision,
-                "channels/" + channel_id + "/messages",
-                payload={
-                    "session_id": session_id,
-                    "text": text,
-                    "request_id": request.request_id,
-                    **({"delivery_mode": "queue"} if delivery_mode == "queue" else {}),
-                },
-            )
-        except RemoteChatAcceptanceUnknown:
-            return {**location, "request_id": request.request_id, "status": "unknown"}
-        if not isinstance(result, dict) or result.get("status") not in {
+            if event.get_extra("agent_stop_requested") or chain.is_stopped_for(
+                session_id
+            ):
+                raise ChatServiceError(
+                    "This automatic message chain was stopped by the user"
+                )
+            receipt: dict = {**location, "request_id": request.request_id}
+            if opened.get("supports_request_receipts") is not True:
+                receipt["request_receipts_supported"] = False
+            try:
+                result = await self.agent_connection(
+                    event,
+                    connection_id,
+                    connection_revision,
+                    "channels/" + channel_id + "/messages",
+                    payload={
+                        "session_id": session_id,
+                        "text": text,
+                        "request_id": request.request_id,
+                        **(
+                            {"delivery_mode": "queue"}
+                            if delivery_mode == "queue"
+                            else {}
+                        ),
+                    },
+                )
+            except RemoteChatAcceptanceUnknown:
+                return {**receipt, "status": "unknown"}
+        if not isinstance(result, dict) or result.get("status") not in (
             "accepted",
             "rejected",
-            "unknown",
             "processing",
-        }:
-            return {**location, "request_id": request.request_id, "status": "unknown"}
-        receipt = {
-            **{
+        ):
+            return {**receipt, "status": "unknown"}
+        receipt.update(
+            {
                 key: result[key]
                 for key in ("status", "message_id", "run_id", "error")
                 if key in result and isinstance(result[key], str)
-            },
-            **location,
-            "request_id": request.request_id,
-        }
-        if opened.get("supports_request_receipts") is not True:
-            receipt["request_receipts_supported"] = False
+            }
+        )
         if result.get("delivery_mode") in ("auto", "queue"):
             receipt["delivery_mode"] = result["delivery_mode"]
         # Older peers omit the saved input ID; a wrong type is not a baseline.

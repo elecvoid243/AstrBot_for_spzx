@@ -186,3 +186,61 @@ async def test_request_reconciliation_after_both_instances_restart(
             assert set(methods) == {"GET"}
     finally:
         current_tool_invocation.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_legacy_history_cannot_prove_a_lost_admission(remote_tools, monkeypatch):
+    """History containing the text is insufficient when request lookup is unsupported.
+
+    Args:
+        remote_tools: A direct binding with its own receiver database.
+        monkeypatch: Emulate a legacy peer that ignores the request lookup field.
+    """
+    from astrbot.builtin_stars.session_messages.tools import ReadChatSessionTool
+    from astrbot.dashboard.responses import ApiError
+
+    (local, remote, _), context, bindings, _ = remote_tools
+    service = local[1].asgi_app.state.services.remote_chat
+    session = await remote[3].create_platform_session(remote[4]["resource_owner"])
+    original = service.read_connection
+    writes = 0
+
+    async def legacy(*args, **kwargs):
+        nonlocal writes
+        result = await original(*args, **kwargs)
+        if args[2] == "agent/channels":
+            return {key: result[key] for key in ("channel_id", "limit")}
+        if args[2].endswith("/messages"):
+            writes += 1
+            raise ApiError(
+                "Lost response",
+                status_code=502,
+                data={"code": "remote_acceptance_unknown"},
+            )
+        if args[2].endswith("/history"):
+            result.pop("receipt", None)
+        return result
+
+    monkeypatch.setattr(service, "read_connection", legacy)
+    selector = {
+        "session_id": session.session_id,
+        "connection_id": bindings[0]["connection_id"],
+        "connection_revision": bindings[0]["revision"],
+    }
+    try:
+        raw = await SendChatMessageTool().call(context, text="legacy text", **selector)
+        assert isinstance(raw, str) and raw.startswith("{"), raw
+        receipt = json.loads(raw)
+        assert receipt["status"] == "unknown"
+        assert receipt["request_receipts_supported"] is False
+        raw = await ReadChatSessionTool().call(
+            context, request_id=receipt["request_id"], **selector
+        )
+        assert isinstance(raw, str) and "legacy text" in raw, raw
+        assert json.loads(raw)["receipt"]["status"] == "unknown"
+        assert writes == 1
+    finally:
+        tasks = list(service.control_tasks)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)

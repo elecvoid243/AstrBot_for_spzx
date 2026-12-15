@@ -15,10 +15,6 @@ export interface SpcodeProjectStatus {
   allLoadedCount: number;
   /** Local timestamp of the last successful refresh (ms). */
   fetchedAt: number | null;
-  /** Backend process boot id (2026-09-01): unique per AstrBot process /
-   * plugin load. Used to invalidate the "session already loaded" dirty
-   * tag after a backend restart. */
-  bootId: string | null;
   /** Whether the project's AGENTS.md is currently injected into the
    * system prompt (2026-11-07). */
   agentsMd: boolean;
@@ -31,6 +27,5 @@ export const EMPTY_STATUS: SpcodeProjectStatus = {
   umo: null,
   allLoadedCount: 0,
   fetchedAt: null,
-  bootId: null,
   agentsMd: false,
 };

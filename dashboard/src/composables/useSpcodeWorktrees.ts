@@ -202,7 +202,7 @@ function fetchWorktreesShared(
  * switcher across all three tabs (diff / files / history), so
  * tying its refresh cadence to a specific tab would be wrong.
  */
-export function useSpcodeWorktrees(): UseSpcodeWorktrees {
+export function useSpcodeWorktrees(enabled: () => boolean = () => true): UseSpcodeWorktrees {
   const state = ref<WorktreesFetchState>({ kind: 'idle' })
   const session = useSpcodeSession({ requireScoped: true })
   let abortController: AbortController | null = null
@@ -214,7 +214,7 @@ export function useSpcodeWorktrees(): UseSpcodeWorktrees {
   let isMounted = true
 
   async function refresh(): Promise<void> {
-    if (!isMounted) return
+    if (!isMounted || !enabled()) return
 
     // Wait for this component's conversation instead of querying the
     // plugin's legacy instance-wide fallback during initial rendering.

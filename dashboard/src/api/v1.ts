@@ -924,6 +924,15 @@ export const remoteChatApi = {
   },
 };
 
+export interface ChatWorkspace {
+  umo: string;
+  project: { project_id: string; title: string; emoji?: string } | null;
+  loaded: boolean;
+  directory: string | null;
+  cwd: string;
+  agents_md: boolean;
+}
+
 export const chatApi = {
   prepareWorkspace(sessionId: string) {
     return typed<{ path: string }>(
@@ -1304,6 +1313,12 @@ export const chatApi = {
   },
   sendThreadMessageUrl(threadId: string) {
     return `/api/v1/chat/threads/${encodeURIComponent(threadId)}/messages`;
+  },
+  getWorkspace(umo: string) {
+    return typed<ChatWorkspace>(openApiV1.getChatWorkspace({ query: { umo } }));
+  },
+  changeWorkspace(umo: string, directory: string | null) {
+    return typed<ChatWorkspace>(openApiV1.changeChatWorkspace({ body: { umo, directory } }));
   },
   browseHostDirectories(query: { path?: string; drives?: boolean } = {}) {
     return typed<

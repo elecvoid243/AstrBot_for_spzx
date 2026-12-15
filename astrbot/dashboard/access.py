@@ -92,6 +92,8 @@ PROJECT_THREAD_OPERATIONS = {
         {"session_id", "request_id", "revision", "guidance"},
         set(),
     ),
+    "get_chat_workspace": (set(), {"umo"}),
+    "change_chat_workspace": ({"umo", "directory"}, set()),
     "list_chat_projects": (set(), set()),
     "list_dashboard_chat_projects": (set(), set()),
     "create_chat_project": (PROJECT_FIELDS, set()),

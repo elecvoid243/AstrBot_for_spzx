@@ -37,7 +37,7 @@ import { useSpcodeVivadoStatus } from "@/composables/useSpcodeVivadoStatus";
 import { useSpcodeWorktrees } from "@/composables/useSpcodeWorktrees";
 import type { SpcodeGitWorktree } from "@/composables/parseSpcodeWorktrees";
 
-const props = withDefaults(defineProps<{ consumerOnly?: boolean }>(), { consumerOnly: false });
+const props = withDefaults(defineProps<{ consumerOnly?: boolean; pluginEnabled?: boolean }>(), { consumerOnly: false, pluginEnabled: true });
 
 const { status } = useSpcodeProjectStatus();
 const { tm } = useModuleI18n("features/chat");
@@ -280,7 +280,7 @@ function openCodegraphManager(): void {
 // 下拉;激活的分支直接渲染在胶囊标签上。
 // 数据与操作复用 useSpcodeWorktrees(GET /spcode/git-worktrees +
 // POST /spcode/worktree-activate)。
-const worktrees = useSpcodeWorktrees();
+const worktrees = useSpcodeWorktrees(() => props.pluginEnabled && status.value.loaded);
 const isSelectingWorktree = ref(false);
 
 const worktreeList = computed(() => {
@@ -616,13 +616,13 @@ function handleManageProject(): void {
               }}</span>
             </button>
 
-            <button v-if="!props.consumerOnly" type="button" class="sp-menu-row" @click="menuOpen = false; emit('work-without-project')">
+            <button v-if="status.loaded" type="button" class="sp-menu-row" @click="menuOpen = false; emit('work-without-project')">
               <v-icon size="14" class="sp-menu-row__icon">mdi-close</v-icon>
               <span class="sp-menu-row__label">{{ tm("spcodeProjectLoad.indicator.workWithoutProject") }}</span>
             </button>
 
             <!-- ── LLM 工作树（仅已加载项目时） ── -->
-            <template v-if="status.loaded">
+            <template v-if="status.loaded && props.pluginEnabled">
               <div class="sp-menu-divider"></div>
               <div class="sp-menu-title">
                 {{ tm("spcodeProjectLoad.indicator.worktreeMenuTitle") }}
@@ -703,7 +703,7 @@ function handleManageProject(): void {
               </div>
             </template>
 
-            <template v-if="!props.consumerOnly">
+            <template v-if="!props.consumerOnly && props.pluginEnabled">
             <!-- ── 服务 ── -->
             <div class="sp-menu-divider"></div>
             <div class="sp-menu-title">

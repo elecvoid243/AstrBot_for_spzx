@@ -160,20 +160,8 @@ describe("useSpcodeWorktrees POST umo contract", () => {
     async (_name, endpoint, invoke) => {
       // Session B owns the shared status (e.g. the user was looking at it
       // a moment ago).
-      getMock.mockResolvedValue({
-        data: {
-          data: {
-            loaded: true,
-            directory: "C:/proj/b",
-            loaded_at: 1,
-            umo: UMO_B,
-            all_loaded_count: 1,
-            boot_id: "4000-b",
-          },
-        },
-      } as never);
       const spcodeStatus = useSpcodeProjectStatus();
-      await spcodeStatus.refresh(UMO_B);
+      spcodeStatus.setLoaded(UMO_B, "C:/proj/b");
       spcodeStatus.setActiveUmo(UMO_B);
 
       // The sidebar belongs to session A. The composable must run in a

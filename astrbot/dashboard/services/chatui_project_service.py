@@ -17,8 +17,10 @@ from astrbot.core.workspace import (
     normalize_workspace_path,
     parse_webchat_umo,
     resolve_project_workspace_root,
+    resolve_run_workspace,
     workspace_path_to_root,
 )
+from astrbot.dashboard.schemas import ChatWorkspaceChange
 
 _WORKSPACE_FILE_MAX_BYTES = 512 * 1024
 
@@ -30,6 +32,77 @@ class ChatUIProjectServiceError(Exception):
 class ChatUIProjectService:
     def __init__(self, db: BaseDatabase) -> None:
         self.db = db
+
+    async def chat_workspace(
+        self, username: str, umo: str, *, change: ChatWorkspaceChange | None = None
+    ) -> dict:
+        """Query or change one owned session's persisted project binding.
+
+        Args:
+            username: Authenticated resource owner.
+            umo: Exact WebChat session origin.
+            change: Omit for status. A null directory exits the project.
+
+        Returns:
+            The confirmed project and current working directory.
+
+        Raises:
+            ChatUIProjectServiceError: Invalid owner, session, or directory.
+        """
+        parsed = parse_webchat_umo(umo)
+        if not parsed or parsed[0] != username:
+            raise ChatUIProjectServiceError("Permission denied")
+        session = await self._get_owned_session(username, parsed[1])
+        kind = "GroupMessage" if session.is_group else "FriendMessage"
+        if (
+            session.platform_id != "webchat"
+            or umo != f"webchat:{kind}:webchat!{username}!{session.session_id}"
+        ):
+            raise ChatUIProjectServiceError("Permission denied")
+        current = await self.db.get_project_by_session(session.session_id, creator=None)
+        if current and current.creator != username:
+            raise ChatUIProjectServiceError("Permission denied")
+        if change is not None:
+            if change.directory is None:
+                if current:
+                    await self.db.remove_session_from_project(session.session_id)
+            else:
+                path = Path(change.directory.strip())
+                if not path.is_absolute():
+                    raise ChatUIProjectServiceError(
+                        "An absolute project path is required"
+                    )
+                target = await self.create_project(
+                    username,
+                    {
+                        "title": path.name or str(path),
+                        "workspace_type": WORKSPACE_TYPE_CUSTOM,
+                        "workspace_path": str(path),
+                    },
+                )
+                if not target["resolved_workspace_path"]:
+                    raise ChatUIProjectServiceError("Project workspace is unavailable")
+                if not current or current.project_id != target["project_id"]:
+                    await self.db.add_session_to_project(
+                        session.session_id, target["project_id"]
+                    )
+        try:
+            selected = await resolve_run_workspace(umo, self.db)
+        except (ValueError, OSError, RuntimeError) as exc:
+            raise ChatUIProjectServiceError(str(exc)) from exc
+        project = (
+            await self.get_project(username, selected.project_id)
+            if selected.project_id
+            else None
+        )
+        return {
+            "umo": umo,
+            "project": project,
+            "loaded": project is not None,
+            "directory": str(selected.cwd) if project else None,
+            "cwd": str(selected.cwd),
+            "agents_md": bool(project and (selected.cwd / "AGENTS.md").is_file()),
+        }
 
     async def create_project(self, username: str, data: object) -> dict:
         payload = self._as_payload(data)

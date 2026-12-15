@@ -124,23 +124,21 @@ describe("ProjectLoadDialog project mode", () => {
     expect(payload).toMatchObject({
       mode: "project",
       path: "C:/projects/demo",
-      force: true,
-      legacyText: "/project load C:/projects/demo replace",
     });
+    expect(payload.legacyText).toBeUndefined();
+    expect(payload.force).toBeUndefined();
     expect(payload.noAgentsmd).toBeUndefined();
     expect(payload.noCodegraph).toBeUndefined();
     expect(payload.create).toBeUndefined();
     expect(payload.gitInit).toBeUndefined();
   });
 
-  it("quotes a whitespace path", async () => {
+  it("preserves spaces in the selected directory", async () => {
     const wrapper = mountDialog();
     await openDialog(wrapper);
 
     const payload = await submitPayload(wrapper, "C:/projects/my app");
-    expect(payload.legacyText).toBe(
-      '/project load "C:/projects/my app" replace',
-    );
+    expect(payload.legacyText).toBeUndefined();
     expect(payload.path).toBe("C:/projects/my app");
   });
 });
@@ -190,7 +188,7 @@ describe("ProjectLoadDialog in-app file browser", () => {
       unknown
     >;
     expect(payload.path).toBe("C:/picked/dir");
-    expect(payload.legacyText).toBe("/project load C:/picked/dir replace");
+    expect(payload.legacyText).toBeUndefined();
   });
 });
 

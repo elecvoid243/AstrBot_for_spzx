@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse
 
 from astrbot.dashboard.async_utils import run_maybe_async
 from astrbot.dashboard.responses import error, ok
-from astrbot.dashboard.schemas import ChatProjectRequest
+from astrbot.dashboard.schemas import ChatProjectRequest, ChatWorkspaceChange
 from astrbot.dashboard.services.chatui_project_service import (
     ChatUIProjectService,
     ChatUIProjectServiceError,
@@ -110,6 +110,32 @@ def browse_host_directories(
         return error("permission_denied")
     except (OSError, RuntimeError, ValueError):
         return error("path_not_found")
+
+
+@router.get("/chat/workspace")
+async def get_chat_workspace(
+    umo: str,
+    username: str = Depends(require_dashboard_user),
+    service: ChatUIProjectService = Depends(get_service),
+):
+    return await _run(lambda: service.chat_workspace(username, umo))
+
+
+@router.post("/chat/workspace")
+async def change_chat_workspace(
+    request: Request,
+    payload: ChatWorkspaceChange,
+    username: str = Depends(require_dashboard_user),
+    service: ChatUIProjectService = Depends(get_service),
+):
+    if (
+        payload.directory is not None
+        and request.state.dashboard_account.role != "admin"
+    ):
+        raise HTTPException(403, "Administrator access required")
+    return await _run(
+        lambda: service.chat_workspace(username, payload.umo, change=payload)
+    )
 
 
 @router.get("/chat/projects")

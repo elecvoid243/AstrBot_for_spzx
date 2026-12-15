@@ -125,7 +125,6 @@ beforeEach(() => {
     umo: "session:test",
     allLoadedCount: 1,
     fetchedAt: 1,
-    bootId: null,
     agentsMd: false,
   };
 });

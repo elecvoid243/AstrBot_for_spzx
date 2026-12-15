@@ -2,14 +2,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { defineComponent, h } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { createVuetify } from "vuetify";
-import { mount } from "@vue/test-utils";
+import { flushPromises, mount } from "@vue/test-utils";
 import {
   chatApi,
   commandApi,
   configProfileApi,
   configRouteApi,
+  pluginApi,
+  pluginExtensionApi,
 } from "@/api/v1";
-vi.mock("@/stores/auth", () => ({ useAuthStore: () => ({ role: "user" }) }));
+vi.mock("@/stores/auth", () => ({
+  useAuthStore: () => ({ role: localStorage.getItem("role") || "user" }),
+}));
 import ChatInput from "./ChatInput.vue";
 
 const Button = defineComponent({
@@ -24,24 +28,39 @@ const Tooltip = defineComponent({
   },
 });
 
+const stubs = {
+  VBtn: Button,
+  VTooltip: Tooltip,
+  VTextarea: true,
+  VProgressLinear: true,
+  VListItemTitle: true,
+  VListItem: true,
+  VProgressCircular: true,
+  VOverlay: true,
+  ProjectLoadDialog: true,
+  ThinkingEffortLevelsDialog: true,
+  QuickMessagesDialog: true,
+  CommentsPreviewDialog: true,
+};
+
 beforeEach(() => {
   setActivePinia(createPinia());
   localStorage.clear();
+  vi.spyOn(chatApi, "getUiSettings").mockResolvedValue({
+    data: { status: "ok", data: { can_edit: false } },
+  } as never);
+  vi.spyOn(chatApi, "listModels").mockResolvedValue({
+    data: { status: "ok", data: [] },
+  } as never);
+  vi.spyOn(chatApi, "listConfigs").mockResolvedValue({
+    data: { status: "ok", data: { info_list: [] } },
+  } as never);
 });
 
 describe("shared ChatInput for ordinary accounts", () => {
   it("sends text through the existing composer and does not initialize management APIs", async () => {
     const profileList = vi.spyOn(configProfileApi, "list");
     const routes = vi.spyOn(configRouteApi, "list");
-    const settings = vi.spyOn(chatApi, "getUiSettings").mockResolvedValue({
-      data: { status: "ok", data: { can_edit: false } },
-    } as never);
-    vi.spyOn(chatApi, "listModels").mockResolvedValue({
-      data: { status: "ok", data: [] },
-    } as never);
-    vi.spyOn(chatApi, "listConfigs").mockResolvedValue({
-      data: { status: "ok", data: { info_list: [] } },
-    } as never);
     const commands = vi.spyOn(commandApi, "list");
     const wrapper = mount(ChatInput, {
       props: {
@@ -55,20 +74,7 @@ describe("shared ChatInput for ordinary accounts", () => {
       },
       global: {
         plugins: [createVuetify()],
-        stubs: {
-          VBtn: Button,
-          VTooltip: Tooltip,
-          VTextarea: true,
-          VProgressLinear: true,
-          VListItemTitle: true,
-          VListItem: true,
-          VProgressCircular: true,
-          VOverlay: true,
-          ProjectLoadDialog: true,
-          ThinkingEffortLevelsDialog: true,
-          QuickMessagesDialog: true,
-          CommentsPreviewDialog: true,
-        },
+        stubs,
       },
     });
     await wrapper.get('button[aria-label="发送"]').trigger("click");
@@ -78,13 +84,68 @@ describe("shared ChatInput for ordinary accounts", () => {
       false,
     );
     expect(wrapper.find(".composer-toolbar__left").exists()).toBe(true);
-    expect(wrapper.findComponent({ name: "ProviderModelMenu" }).exists()).toBe(false);
-    expect(wrapper.findComponent({ name: "QuickMessagesChip" }).props("canEdit")).toBe(true);
+    expect(wrapper.findComponent({ name: "ProviderModelMenu" }).exists()).toBe(
+      false,
+    );
+    expect(
+      wrapper.findComponent({ name: "QuickMessagesChip" }).props("canEdit"),
+    ).toBe(true);
     expect(profileList).not.toHaveBeenCalled();
     expect(routes).not.toHaveBeenCalled();
-    expect(settings).toHaveBeenCalledTimes(1);
+    expect(chatApi.getUiSettings).toHaveBeenCalledTimes(1);
     expect(commands).not.toHaveBeenCalled();
     wrapper.unmount();
     vi.restoreAllMocks();
   });
+});
+
+it("loads from the composer without a plugin or a previously created conversation", async () => {
+  localStorage.setItem("role", "admin");
+  vi.spyOn(commandApi, "list").mockResolvedValue({
+    data: { status: "ok", data: [] },
+  } as never);
+  vi.spyOn(pluginApi, "list").mockResolvedValue({
+    data: { status: "ok", data: [] },
+  } as never);
+  vi.spyOn(pluginExtensionApi, "get").mockResolvedValue({
+    data: { status: "ok", data: {} },
+  } as never);
+  const project = { project_id: "reused", title: "Existing" };
+  const change = vi.spyOn(chatApi, "changeWorkspace").mockImplementation(
+    async (umo) =>
+      ({
+        data: {
+          status: "ok",
+          data: { umo, loaded: true, directory: "C:/demo", project },
+        },
+      }) as never,
+  );
+  const wrapper = mount(ChatInput, {
+    props: {
+      prompt: "",
+      ensureProjectSession: async () => "created",
+      stagedImagesUrl: [],
+      stagedAudioUrl: "",
+      disabled: false,
+      enableStreaming: true,
+      isRecording: false,
+      isRunning: false,
+    },
+    global: {
+      plugins: [createVuetify()],
+      stubs,
+    },
+  });
+  expect(wrapper.find(".input-area__status-row__left").exists()).toBe(true);
+  const dialog = wrapper.findAllComponents({ name: "ProjectLoadDialog" })[0];
+  dialog.vm.$emit("submit", { mode: "project", path: "C:/demo" });
+  await flushPromises();
+  expect(change).toHaveBeenCalledWith(
+    expect.stringMatching(/!created$/),
+    "C:/demo",
+  );
+  expect(wrapper.emitted("project-changed")).toEqual([["created", project]]);
+  expect(wrapper.emitted("send")).toBeUndefined();
+  wrapper.unmount();
+  vi.restoreAllMocks();
 });

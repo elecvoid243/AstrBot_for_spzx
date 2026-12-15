@@ -4353,6 +4353,44 @@ paths:
         "200":
           $ref: "#/components/responses/Ok"
 
+  /api/v1/chat/workspace:
+    get:
+      tags: [Chat]
+      summary: Get an owned Dashboard session's project and working directory
+      operationId: getChatWorkspace
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: umo
+          in: query
+          required: true
+          schema: {type: string}
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+    post:
+      tags: [Chat]
+      summary: Load a project directory as an administrator or leave the session's project
+      operationId: changeChatWorkspace
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [umo, directory]
+              properties:
+                umo: {type: string}
+                directory:
+                  type: string
+                  nullable: true
+                  description: Absolute directory path. Null leaves the project.
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
   /api/v1/chat/projects:
     get:
       tags: [Chat]

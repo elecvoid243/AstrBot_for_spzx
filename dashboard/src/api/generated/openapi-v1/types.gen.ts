@@ -4493,6 +4493,30 @@ export type BrowseHostDirectoriesResponse = (SuccessEnvelope);
 
 export type BrowseHostDirectoriesError = unknown;
 
+export type GetChatWorkspaceData = {
+    query: {
+        umo: string;
+    };
+};
+
+export type GetChatWorkspaceResponse = (SuccessEnvelope);
+
+export type GetChatWorkspaceError = unknown;
+
+export type ChangeChatWorkspaceData = {
+    body: {
+        umo: string;
+        /**
+         * Absolute directory path. Null leaves the project.
+         */
+        directory: (string) | null;
+    };
+};
+
+export type ChangeChatWorkspaceResponse = (SuccessEnvelope);
+
+export type ChangeChatWorkspaceError = unknown;
+
 export type ListChatProjectsResponse = (SuccessEnvelope);
 
 export type ListChatProjectsError = unknown;

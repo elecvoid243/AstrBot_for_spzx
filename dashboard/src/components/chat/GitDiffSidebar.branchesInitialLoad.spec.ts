@@ -187,7 +187,6 @@ function seedStatus(loaded: boolean, directory: string | null): void {
     umo: UMO,
     allLoadedCount: loaded ? 1 : 0,
     fetchedAt: Date.now(),
-    bootId: null,
     agentsMd: false,
   };
 }

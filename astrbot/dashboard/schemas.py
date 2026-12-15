@@ -202,6 +202,13 @@ class UpdateSourcesRequest(OpenModel):
     dashboard_registry_url_template: str | None = None
 
 
+class ChatWorkspaceChange(BaseModel):
+    umo: str
+    directory: str | None = Field(
+        ..., description="Absolute project path. Null leaves the project."
+    )
+
+
 class ChatProjectRequest(OpenModel):
     project_id: str | None = None
     title: str | None = None

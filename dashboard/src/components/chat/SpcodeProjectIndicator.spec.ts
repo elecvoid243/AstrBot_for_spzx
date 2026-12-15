@@ -4,7 +4,7 @@
 // integrated from the removed SpcodeCodegraphChip / SpcodeVivadoStatusChip).
 // Updated: 2026-10-03 — single-capsule redesign: services + worktree side
 // buttons folded into the capsule's unified dropdown (.sp-capsule).
-import { flushPromises, mount } from "@vue/test-utils";
+import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
 import { defineComponent, nextTick } from "vue";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -19,6 +19,8 @@ import { useSpcodeVivadoStatus } from "@/composables/useSpcodeVivadoStatus";
 import { useTcMemoryStatus } from "@/composables/useTcMemoryStatus";
 import SpcodeProjectIndicator from "./SpcodeProjectIndicator.vue";
 import { pluginExtensionApi } from "@/api/v1";
+
+enableAutoUnmount(afterEach);
 
 // Minimal stubs: v-tooltip renders its activator slot directly; v-menu
 // forwards an onClick to its activator so tests can toggle the popover.
@@ -147,6 +149,22 @@ describe("SpcodeProjectIndicator progress states", () => {
     const wrapper = mount(SpcodeProjectIndicator, { global: { stubs } });
     expect(wrapper.text()).toContain("未加载项目");
     expect(wrapper.find(".sp-capsule--failed").exists()).toBe(false);
+  });
+
+  it("keeps native switch and exit controls without optional plugin requests", async () => {
+    useSpcodeProjectStatus().setLoaded("webchat:FriendMessage:webchat!owner!id", "C:/demo");
+    vi.mocked(pluginExtensionApi.get).mockClear();
+    const wrapper = mount(SpcodeProjectIndicator, { props: { pluginEnabled: false }, global: { stubs } });
+    await wrapper.get(".sp-capsule").trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".sp-svc-row").exists()).toBe(false);
+    expect(pluginExtensionApi.get).not.toHaveBeenCalled();
+    const buttons = wrapper.findAll("button.sp-menu-row");
+    await buttons[0].trigger("click");
+    expect(wrapper.emitted("open-load-dialog")).toBeTruthy();
+    await wrapper.get(".sp-capsule").trigger("click");
+    await wrapper.findAll("button.sp-menu-row")[1].trigger("click");
+    expect(wrapper.emitted("work-without-project")).toBeTruthy();
   });
 
   it("shows only the basename of a loaded project path", () => {
@@ -486,7 +504,6 @@ describe("SpcodeProjectIndicator worktree activation", () => {
       umo: "webchat-1",
       allLoadedCount: 1,
       fetchedAt: 1,
-      bootId: null,
       agentsMd: false,
     };
   }

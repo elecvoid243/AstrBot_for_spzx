@@ -10,14 +10,14 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 
 vi.mock("@/api/v1", () => ({
-  pluginExtensionApi: { get: vi.fn(), post: vi.fn() },
+  chatApi: { getWorkspace: vi.fn(), changeWorkspace: vi.fn() },
 }));
 
 import { accountSessionRevision } from "@/utils/accountSession";
-import { pluginExtensionApi } from "@/api/v1";
+import { chatApi } from "@/api/v1";
 import { useSpcodeProjectStatus } from "./useSpcodeProjectStatus";
 
-const getMock = vi.mocked(pluginExtensionApi.get);
+const getMock = vi.mocked(chatApi.getWorkspace);
 
 const UMO = "webchat:FriendMessage:webchat!astrbot!cid-123";
 
@@ -38,7 +38,6 @@ describe("useSpcodeProjectStatus null-umo guard", () => {
     expect(status.value.loaded).toBe(false);
     expect(status.value.directory).toBeNull();
     expect(status.value.umo).toBeNull();
-    expect(status.value.allLoadedCount).toBe(0);
     expect(getMock).not.toHaveBeenCalled();
   });
 
@@ -61,7 +60,6 @@ describe("useSpcodeProjectStatus null-umo guard", () => {
           loaded_at: 123.4,
           umo: UMO,
           all_loaded_count: 2,
-          boot_id: "4000-1234567890",
         },
       },
     } as never);
@@ -70,53 +68,45 @@ describe("useSpcodeProjectStatus null-umo guard", () => {
     await refresh(UMO);
 
     expect(getMock).toHaveBeenCalledTimes(1);
-    expect(getMock.mock.calls[0][1]).toEqual({ params: { umo: UMO } });
+    expect(getMock).toHaveBeenCalledWith(UMO);
     expect(status.value.loaded).toBe(true);
     expect(status.value.directory).toBe("C:/proj/demo");
     expect(status.value.umo).toBe(UMO);
-    expect(status.value.allLoadedCount).toBe(2);
     // 2026-09-01: backend boot id is parsed and drives stale-tag detection.
-    expect(status.value.bootId).toBe("4000-1234567890");
   });
 
-  it("bootId stays null when the backend omits it", async () => {
-    getMock.mockResolvedValue({
+  it("a late status read cannot undo a confirmed project change", async () => {
+    const state = useSpcodeProjectStatus();
+    let finish!: (value: never) => void;
+    getMock.mockReturnValueOnce(
+      new Promise<never>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const pending = state.refresh(UMO);
+    vi.mocked(chatApi.changeWorkspace).mockResolvedValueOnce({
       data: {
+        status: "ok",
         data: {
-          loaded: false,
-          directory: null,
-          loaded_at: null,
           umo: UMO,
-          all_loaded_count: 0,
-        },
-      },
-    } as never);
-    const { status, refresh } = useSpcodeProjectStatus();
-    await refresh(UMO);
-    expect(status.value.bootId).toBeNull();
-  });
-
-  it("reset() and setUnloaded() keep the observed bootId", async () => {
-    getMock.mockResolvedValue({
-      data: {
-        data: {
           loaded: true,
-          directory: "C:/proj/demo",
-          loaded_at: 123.4,
-          umo: UMO,
-          all_loaded_count: 1,
-          boot_id: "4000-abc",
+          directory: "C:/canonical",
+          project: { project_id: "p" },
         },
       },
     } as never);
-    const { status, refresh, setUnloaded, reset } = useSpcodeProjectStatus();
-    await refresh(UMO);
-    expect(status.value.bootId).toBe("4000-abc");
-
-    setUnloaded();
-    expect(status.value.bootId).toBe("4000-abc");
-    reset();
-    expect(status.value.bootId).toBe("4000-abc");
+    const project = await state.change(UMO, "C:/alias");
+    expect(project?.project_id).toBe("p");
+    finish(statusPayload(UMO, "C:/old"));
+    await pending;
+    expect(state.status.value.directory).toBe("C:/canonical");
+    vi.mocked(chatApi.changeWorkspace).mockResolvedValueOnce({
+      data: { status: "error", message: "unavailable" },
+    } as never);
+    await expect(state.change(UMO, "C:/missing")).rejects.toThrow(
+      "unavailable",
+    );
+    expect(state.status.value.directory).toBe("C:/canonical");
   });
 
   it("concurrent refresh(umo) calls share a single GET", async () => {
@@ -128,14 +118,12 @@ describe("useSpcodeProjectStatus null-umo guard", () => {
           loaded_at: 123.4,
           umo: UMO,
           all_loaded_count: 1,
-          boot_id: "4000-abc",
         },
       },
     } as never);
     const { status, refresh } = useSpcodeProjectStatus();
     await Promise.all([refresh(UMO), refresh(UMO), refresh(UMO)]);
     expect(getMock).toHaveBeenCalledTimes(1);
-    expect(status.value.bootId).toBe("4000-abc");
   });
 });
 
@@ -153,7 +141,6 @@ function statusPayload(umo: string, directory: string) {
         loaded_at: 1,
         umo,
         all_loaded_count: 1,
-        boot_id: "4000-abc",
       },
     },
   } as never;
@@ -251,7 +238,6 @@ describe("useSpcodeProjectStatus session scoping", () => {
     const result = await refresh(UMO_A);
 
     expect(result.directory).toBe("C:/proj/a");
-    expect(result.bootId).toBe("4000-abc");
   });
 
   it("a refresh for a non-active umo still returns its own status", async () => {

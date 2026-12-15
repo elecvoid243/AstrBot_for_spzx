@@ -84,7 +84,12 @@ from astrbot.core.utils.history_saver import persist_agent_history
 from astrbot.core.utils.image_ref_utils import is_supported_image_ref
 from astrbot.core.utils.string_utils import normalize_and_dedupe_strings
 from astrbot.core.utils.webchat_access import DashboardPrincipal
-from astrbot.core.workspace import WorkspaceUnavailable
+from astrbot.core.workspace import (
+    PlatformWorkspaceDenied,
+    WorkspaceUnavailable,
+    command_history_origin,
+    history_origin,
+)
 
 # Fork request guard: fork only when the estimated inherited
 # prefix stays at or below this fraction of the subagent provider's
@@ -208,7 +213,11 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         event = (
             getattr(run_context_context, "event", None) if run_context_context else None
         )
-        session_id = getattr(event, "unified_msg_origin", None) if event else None
+        session_id = (
+            history_origin(event)
+            if event and getattr(event, "unified_msg_origin", None)
+            else None
+        )
         if not session_id:
             return None
 
@@ -458,7 +467,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             if (
                 resolved_agent_name
                 and SubAgentManager.get_subagent_status(
-                    run_context.context.event.unified_msg_origin, resolved_agent_name
+                    history_origin(run_context.context.event), resolved_agent_name
                 )
                 == SubAgentStatus.RUNNING
             ):
@@ -498,7 +507,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             if (
                 direct_agent_name
                 and SubAgentManager.get_subagent_status(
-                    run_context.context.event.unified_msg_origin, direct_agent_name
+                    history_origin(run_context.context.event), direct_agent_name
                 )
                 == SubAgentStatus.RUNNING
             ):
@@ -713,6 +722,10 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             if hasattr(ctx, "get_llm_tool_manager")
             else llm_tools
         )
+        if runtime == "local" and isinstance(
+            getattr(event, "run_workspace", None), PlatformWorkspaceDenied
+        ):
+            runtime = "none"
         runtime_computer_tools = cls._get_runtime_computer_tools(
             runtime,
             tool_mgr,
@@ -765,7 +778,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         try:
             from astrbot.core.subagent_tools import SEND_SHARED_CONTEXT_TOOL
 
-            session_id = event.unified_msg_origin
+            session_id = history_origin(event)
             session = SubAgentManager.get_session(session_id)
             if session and session.shared_context_enabled:
                 toolset.add_tool(SEND_SHARED_CONTEXT_TOOL)
@@ -913,7 +926,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
 
         ctx = run_context.context.context
         event = run_context.context.event
-        umo = event.unified_msg_origin
+        umo = history_origin(event)
         agent_name = getattr(tool.agent, "name", "unknown")
 
         session = SubAgentManager.get_session(umo)
@@ -966,10 +979,10 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                 else None
             )
             or main_provider_id
-            or await ctx.get_current_chat_provider_id(umo)
+            or await ctx.get_current_chat_provider_id(event.unified_msg_origin)
         )
 
-        config = ctx.get_config(umo=umo)
+        config = ctx.get_config(umo=event.unified_msg_origin)
         prov_settings: dict = config.get("provider_settings", {})
 
         # Build the subagent's own instruction block once. Fork mode reuses it
@@ -1479,9 +1492,9 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                     ).chain
                     config_manager = getattr(ctx, "astrbot_config_mgr", None)
                     profile = (
-                        config_manager.get_conf(umo, live=True)
+                        config_manager.get_conf(event.unified_msg_origin, live=True)
                         if config_manager is not None
-                        else ctx.get_config(umo=umo)
+                        else ctx.get_config(umo=event.unified_msg_origin)
                     )
                     latest = SubAgentPolicy.from_profile(profile)
                     next_provider_id = prov_id
@@ -1514,7 +1527,10 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                             admitted = latest.dynamic_enabled
                             override = tool.provider_id or latest.default_provider_id
                         next_provider_id = (
-                            override or await ctx.get_current_chat_provider_id(umo)
+                            override
+                            or await ctx.get_current_chat_provider_id(
+                                event.unified_msg_origin
+                            )
                         )
                         provider = await ctx.provider_manager.get_provider_by_id(
                             next_provider_id
@@ -1738,7 +1754,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         event = run_context.context.event
         if active_event_registry.get_background_stop_signal(event).is_set():
             return
-        umo = event.unified_msg_origin
+        umo = history_origin(event)
         agent_name = getattr(tool.agent, "name", None)
 
         if tool_args.get("context_mode") == "fork":
@@ -1842,7 +1858,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         )
 
         event = run_context.context.event
-        umo = event.unified_msg_origin
+        umo = history_origin(event)
         agent_name = getattr(tool.agent, "name", None)
 
         # Create trace span for background subagent execution
@@ -2029,6 +2045,11 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             message_type=session.message_type,
         )
         cron_event.role = event.role
+        if history_origin(event) != event.unified_msg_origin:
+            # Synthetic group events otherwise use the room ID as their sender.
+            cron_event.message_obj.sender = copy(event.message_obj.sender)
+            if await command_history_origin(cron_event, ctx) != history_origin(event):
+                return
         cfg = ctx.get_config(umo=event.unified_msg_origin) or {}
         provider_settings = cfg.get("provider_settings") or {}
         persona_config = (

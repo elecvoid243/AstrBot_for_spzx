@@ -32,6 +32,7 @@ from astrbot.core.agent.message import (
     retain_discovered_tool_ids,
 )
 from astrbot.core.astr_main_agent import MainAgentBuildConfig, build_main_agent
+from astrbot.core.workspace import command_history_origin, history_origin
 
 if TYPE_CHECKING:
     from astrbot.core.agent.tool import ToolSet
@@ -63,7 +64,8 @@ class Main(star.Star):
             )
             return
 
-        cid = await self.context.conversation_manager.get_curr_conversation_id(umo)
+        owner = await command_history_origin(event, self.context)
+        cid = await self.context.conversation_manager.get_curr_conversation_id(owner)
         if not cid:
             event.set_result(
                 MessageEventResult().message(
@@ -72,7 +74,7 @@ class Main(star.Star):
             )
             return
 
-        conv = await self.context.conversation_manager.get_conversation(umo, cid)
+        conv = await self.context.conversation_manager.get_conversation(owner, cid)
         compression_config = self._core_compression_config(umo)
 
         # Rebuild the same request context the automatic compression flow
@@ -81,6 +83,9 @@ class Main(star.Star):
         # requests and hits the provider's prefix cache. On assembly failure,
         # fall back to the raw stored history.
         assembled = await self._assemble_builtin_request(event, umo)
+        if history_origin(event) != owner:
+            event.set_result(event.plain_result("工作区已变化，请重新执行压缩。"))
+            return
         if assembled is not None:
             contexts, system_prompt, chat_func_tool, llm_params = assembled
         else:
@@ -113,7 +118,7 @@ class Main(star.Star):
             # conversation here so the summary request is still attributable to
             # this session as a ``compression`` snapshot.
             session_id=cid,
-            umo=umo,
+            umo=owner,
         )
         window = int(provider.provider_config.get("max_context_tokens", 0) or 0)
         if window <= 0:
@@ -171,7 +176,7 @@ class Main(star.Star):
             messages_to_save.append(m)
         new_history = dump_messages_with_checkpoints(messages_to_save)
         await self.context.conversation_manager.update_conversation(
-            umo,
+            owner,
             cid,
             new_history,
         )

@@ -163,8 +163,10 @@ from astrbot.core.utils.quoted_message_parser import (
 from astrbot.core.utils.string_utils import normalize_and_dedupe_strings
 from astrbot.core.utils.webchat_access import DashboardPrincipal
 from astrbot.core.workspace import (
+    PlatformWorkspaceDenied,
     RunWorkspace,
     WorkspaceUnavailable,
+    history_origin,
     parse_webchat_umo,
     resolve_workspace_root_for_umo,
     workspace_for_event,
@@ -356,7 +358,7 @@ async def _get_session_conv(
         RuntimeError: The pinned member context was deleted or cannot be created.
     """
     conv_mgr = plugin_context.conversation_manager
-    umo = event.unified_msg_origin
+    umo = history_origin(event)
     execution = event.get_extra("agent_team_execution")
     if conversation_id := getattr(execution, "conversation_id", None):
         conversation = await conv_mgr.get_conversation(umo, conversation_id)
@@ -1562,7 +1564,7 @@ async def _apply_subagent_manager_tools(
             policy.dynamic_enabled if policy else dynamic_cfg.get("enabled", False)
         )
 
-        session_id = event.unified_msg_origin
+        session_id = history_origin(event)
         # Register static subagents from config into SubAgentManager for unified management
         so.register_static_subagents_to_manager(session_id, handoffs)
 
@@ -2225,6 +2227,21 @@ async def build_main_agent(
             )
         return None
 
+    event.run_workspace = None
+    db = getattr(plugin_context, "_db", None)
+    try:
+        await workspace_for_event(
+            event,
+            db if isinstance(db, BaseDatabase) else None,
+            plugin_context=plugin_context,
+        )
+    except PlatformWorkspaceDenied:
+        pass
+    except WorkspaceUnavailable:
+        logger.warning(
+            "Workspace unavailable for %s", event.unified_msg_origin, exc_info=True
+        )
+
     collected_request = req is None or (
         any(isinstance(part, Reply) for part in event.message_obj.message)
         and not any(
@@ -2241,18 +2258,24 @@ async def build_main_agent(
     if req is None:
         return None
 
-    event.run_workspace = None
-    db = getattr(plugin_context, "_db", None)
-    try:
-        await workspace_for_event(
-            event,
-            db if isinstance(db, BaseDatabase) else None,
-            plugin_context=plugin_context,
-        )
-    except WorkspaceUnavailable:
-        logger.warning(
-            "Workspace unavailable for %s", event.unified_msg_origin, exc_info=True
-        )
+    # Requests prepared by a handler may predate a project load or unload.
+    # Never persist an administrator's result to a shared group conversation.
+    owner = history_origin(event)
+    previous = getattr(req.conversation, "user_id", None)
+    if any(
+        isinstance(key, str) and key.startswith("platform-workspace/") and key != owner
+        for key in (previous, req.session_id)
+    ):
+        # A prepared request can also carry private prompts and tool results.
+        _set_llm_error_message(event, "工作区访问权限已变化，请重新发送消息。")
+        return None
+    if (
+        req.conversation is not None
+        and previous != owner
+        and owner != event.unified_msg_origin
+    ):
+        req.conversation = await _get_session_conv(event, plugin_context)
+        req.contexts = json.loads(req.conversation.history)
     for_discovery = config.tool_schema_mode == "tool_discovery"
     if for_discovery and req.func_tool is not None:
         # A caller can reuse its tool set across requests with different modes.
@@ -2371,8 +2394,8 @@ async def build_main_agent(
 
     await _apply_kb(event, req, plugin_context, config)
 
-    if not req.session_id:
-        req.session_id = event.unified_msg_origin
+    if not req.session_id or owner != event.unified_msg_origin:
+        req.session_id = owner
 
     _plugin_tool_fix(event, req)
     await _apply_web_search_tools(event, req, plugin_context)
@@ -2382,7 +2405,9 @@ async def build_main_agent(
 
     if config.computer_use_runtime == "sandbox":
         _apply_sandbox_tools(config, req, req.session_id)
-    elif config.computer_use_runtime == "local":
+    elif config.computer_use_runtime == "local" and not isinstance(
+        event.run_workspace, PlatformWorkspaceDenied
+    ):
         _apply_local_env_tools(req, plugin_context, event.unified_msg_origin)
 
     if config.context_limit_reached_strategy == "token_budget":

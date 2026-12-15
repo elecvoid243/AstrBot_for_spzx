@@ -31,6 +31,7 @@ from astrbot.core.utils.astrbot_path import (
     get_astrbot_system_tmp_path,
     get_astrbot_temp_path,
 )
+from astrbot.core.workspace import PlatformWorkspaceDenied
 
 
 def _file_send_allowed_roots(
@@ -147,6 +148,11 @@ class SendMessageToUserTool(FunctionTool[AstrAgentContext]):
         if not path:
             raise FileNotFoundError(f"{component_type} path is empty")
 
+        if isinstance(
+            getattr(context.context.event, "run_workspace", None),
+            PlatformWorkspaceDenied,
+        ):
+            raise PermissionError("Platform workspace access denied")
         current_workspace_root = (
             await workspace_root_for_context(context)
             if is_local_runtime(context)

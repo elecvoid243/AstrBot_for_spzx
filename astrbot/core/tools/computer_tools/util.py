@@ -6,6 +6,7 @@ from astrbot.core.astr_agent_context import AstrAgentContext
 from astrbot.core.db import BaseDatabase
 from astrbot.core.utils.astrbot_path import get_astrbot_workspaces_path
 from astrbot.core.workspace import (
+    PlatformWorkspaceDenied,
     RunWorkspace,
     WorkspaceUnavailable,
     can_use_platform_workspace,
@@ -107,6 +108,17 @@ def check_admin_permission(
         umo=context.context.event.unified_msg_origin
     )
     provider_settings = cfg.get("provider_settings", {})
+    selected = getattr(context.context, "run_workspace", None) or getattr(
+        context.context.event, "run_workspace", None
+    )
+    if isinstance(selected, PlatformWorkspaceDenied) or (
+        isinstance(selected, RunWorkspace)
+        and selected.platform_bound
+        and not can_use_platform_workspace(
+            context.context.event, context.context.context
+        )
+    ):
+        return "error: Platform workspace access denied."
     require_admin = provider_settings.get("computer_use_require_admin", True)
     is_admin = context.context.event.role == "admin"
     execution = current_team_execution.get()

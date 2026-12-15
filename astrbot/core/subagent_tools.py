@@ -33,6 +33,7 @@ from astrbot.core.subagent_manager import (
     SubAgentManager,
 )
 from astrbot.core.subagent_policy import current_subagent_policy
+from astrbot.core.workspace import history_origin
 
 
 @dataclass
@@ -143,7 +144,7 @@ class CreateSubAgentTool(FunctionTool):
         workdir = kwargs.get("workdir")
         provider_id = kwargs.get("provider_id")
 
-        session_id = context.context.event.unified_msg_origin
+        session_id = history_origin(context.context.event)
         if workdir:
             from astrbot.core.tools.computer_tools.util import (
                 workspace_root_for_context,
@@ -204,7 +205,7 @@ class RemoveSubagentTool(FunctionTool):
         name = kwargs.get("name", "")
         if not name:
             return "Error: name required"
-        session_id = context.context.event.unified_msg_origin
+        session_id = history_origin(context.context.event)
         remove_status = SubAgentManager.remove_subagent(session_id, name)
         if remove_status.startswith(RET_SUBAGENT_REMOVED):
             return f"Cleaned {name} Subagent"
@@ -231,7 +232,7 @@ class ListSubagentsTool(FunctionTool):
 
     async def call(self, context, **kwargs) -> str:
         include_status = kwargs.get("include_status", True)
-        session_id = context.context.event.unified_msg_origin
+        session_id = history_origin(context.context.event)
         session = SubAgentManager.get_session(session_id)
         if not session or not session.subagents:
             return "No subagents available."
@@ -306,7 +307,7 @@ class ResetSubAgentTool(FunctionTool):
         name = kwargs.get("name", "")
         if not name:
             return "Error: name required"
-        session_id = context.context.event.unified_msg_origin
+        session_id = history_origin(context.context.event)
         reset_status = SubAgentManager.clear_subagent_history(session_id, name)
         if reset_status == RET_HISTORY_CLEARED:
             return f"Subagent {name} was reset"
@@ -349,7 +350,7 @@ class BroadCastSharedContextTool(FunctionTool):
         target = kwargs.get("target", "all")
         if not content:
             return "Error: content is required"
-        session_id = context.context.event.unified_msg_origin
+        session_id = history_origin(context.context.event)
         add_status = SubAgentManager.add_shared_context(
             session_id, "System", context_type, content, target
         )
@@ -400,7 +401,7 @@ Not used for informing the main agent, return the results directly instead.
         sender = kwargs.get("sender", "YourName")
         if not content:
             return "Error: content is required"
-        session_id = context.context.event.unified_msg_origin
+        session_id = history_origin(context.context.event)
         add_status = SubAgentManager.add_shared_context(
             session_id, sender, context_type, content, target
         )
@@ -425,7 +426,7 @@ inter-agent messages, and system announcements."""
     )
 
     async def call(self, context, **kwargs) -> str:
-        session_id = context.context.event.unified_msg_origin
+        session_id = history_origin(context.context.event)
         shared_context = SubAgentManager.get_shared_context(session_id)
 
         if not shared_context:
@@ -501,7 +502,7 @@ parameter
         poll_interval = kwargs.get("poll_interval", 5)
         if poll_interval > 60 or poll_interval <= 0:
             return "Error: poll_interval is invalid. Must be between 1 and 60"
-        session_id = context.context.event.unified_msg_origin
+        session_id = history_origin(context.context.event)
         session = SubAgentManager.get_session(session_id)
 
         if not session:
@@ -691,7 +692,7 @@ class OrchestrateTasksTool(FunctionTool):
             return "Error: DAG orchestration is disabled."
         tasks_data = kwargs.get("tasks", [])
         max_parallel = kwargs.get("max_parallel", 5)
-        session_id = context.context.event.unified_msg_origin
+        session_id = history_origin(context.context.event)
 
         if not tasks_data:
             return "Error: At least one task is required."

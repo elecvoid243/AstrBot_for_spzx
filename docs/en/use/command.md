@@ -15,6 +15,7 @@ The following commands are shipped with AstrBot and loaded by default:
 - `/help`: View currently enabled commands and AstrBot version information.
 - `/sid`: View current message source information, including UMO, user ID, platform ID, message type, and session ID. This is commonly used when configuring admins, allowlists, or routing rules.
 - `/name`: Set a display alias for the current UMO, which means one concrete group or private-chat message source on a platform, so it is easier to recognize in WebUI. This command requires admin permission.
+- `/project` AstrBot administrators can load, inspect, or unload a workspace for the current message origin.
 - `/reset`: Create and switch to a new conversation, just like `/new`.
 - `/stop`: Stop Agent tasks currently running in the current session.
 - `/new`: Create and switch to a new conversation.
@@ -49,6 +50,18 @@ Common uses:
 - Add an admin: run `/sid` to get the `UID`, then add it in WebUI under `Config -> Access Control -> Administrators -> Administrator IDs`.
 - Configure allowlists: select the profile used by your bot in `Config`, then add the `UMO` or group ID under `Access Control -> Whitelist -> Whitelist ID List` to control which sessions can use the bot.
 - Configure routing rules: use `UMO` to distinguish different platforms, groups, or private chats.
+
+### `/project`
+
+On messaging platforms outside ChatUI, AstrBot administrators can select an existing directory on the host running AstrBot.
+
+- `/project load <absolute path>` loads a directory. Paths may contain spaces, as in `/project load D:\Team Docs`. If loading fails, the previous binding stays in place.
+- `/project status` shows the current path and its availability.
+- `/project unload` removes the binding and keeps the files.
+
+AstrBot saves the binding by unified message origin (UMO). It survives conversation changes and restarts. Loading a directory does not create a ChatUI project.
+
+In a shared group, replies to administrators and command responses remain visible to the group. While a workspace is loaded, other members can chat, but local commands, file operations and sending local files are unavailable to them. Administrator conversations, tool results and compressed summaries stay separate from ordinary group conversations even after the workspace is unloaded.
 
 ### `/name`
 

@@ -679,8 +679,9 @@ class InternalAgentSubStage(Stage):
                             from astrbot.core.subagent_manager import (
                                 SubAgentManager,
                             )
+                            from astrbot.core.workspace import history_origin
 
-                            session_id = event.unified_msg_origin
+                            session_id = history_origin(event)
                             if build_cfg.subagent_orchestrator.get(
                                 "dynamic_agents", {}
                             ).get("auto_cleanup_per_turn", True):

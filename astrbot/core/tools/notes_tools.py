@@ -24,6 +24,7 @@ from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.tool import FunctionTool, ToolExecResult
 from astrbot.core.astr_agent_context import AstrAgentContext
 from astrbot.core.tools.registry import builtin_tool
+from astrbot.core.workspace import history_origin
 
 
 def _umo(context: ContextWrapper[AstrAgentContext]) -> str:
@@ -35,7 +36,7 @@ def _umo(context: ContextWrapper[AstrAgentContext]) -> str:
     Returns:
         The unified message origin of the current event.
     """
-    return str(context.context.event.unified_msg_origin)
+    return history_origin(context.context.event)
 
 
 @builtin_tool

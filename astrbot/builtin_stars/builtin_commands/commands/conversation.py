@@ -16,6 +16,7 @@ from astrbot.core.agent.runners.deerflow.deerflow_api_client import DeerFlowAPIC
 from astrbot.core.db.po import ProviderStat
 from astrbot.core.utils.active_event_registry import active_event_registry
 from astrbot.core.utils.llm_metadata import LLM_METADATAS
+from astrbot.core.workspace import command_history_origin
 
 THIRD_PARTY_AGENT_RUNNER_KEY = {
     "dify": "dify_conversation_id",
@@ -157,9 +158,10 @@ class ConversationCommands:
             return
 
         active_event_registry.stop_all(message.unified_msg_origin, exclude=message)
-        cpersona = await self._get_current_persona_id(message.unified_msg_origin)
+        owner = await command_history_origin(message, self.context)
+        cpersona = await self._get_current_persona_id(owner)
         cid = await self.context.conversation_manager.new_conversation(
-            message.unified_msg_origin,
+            owner,
             message.get_platform_id(),
             persona_id=cpersona,
         )
@@ -173,7 +175,8 @@ class ConversationCommands:
     async def cmd_context(self, message: AstrMessageEvent) -> None:
         """显示当前会话上下文窗口的 token 占用情况"""
         umo = message.unified_msg_origin
-        cid = await self.context.conversation_manager.get_curr_conversation_id(umo)
+        owner = await command_history_origin(message, self.context)
+        cid = await self.context.conversation_manager.get_curr_conversation_id(owner)
 
         if not cid:
             message.set_result(
@@ -183,7 +186,7 @@ class ConversationCommands:
             )
             return
 
-        conv = await self.context.conversation_manager.get_conversation(umo, cid)
+        conv = await self.context.conversation_manager.get_conversation(owner, cid)
         if not conv:
             message.set_result(
                 MessageEventResult().message("\u274c 无法获取会话信息。")
@@ -249,8 +252,8 @@ class ConversationCommands:
 
     async def stats(self, message: AstrMessageEvent) -> None:
         """显示当前会话的 Token 用量统计。"""
-        umo = message.unified_msg_origin
-        cid = await self.context.conversation_manager.get_curr_conversation_id(umo)
+        owner = await command_history_origin(message, self.context)
+        cid = await self.context.conversation_manager.get_curr_conversation_id(owner)
 
         if not cid:
             message.set_result(

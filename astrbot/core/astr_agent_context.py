@@ -1,3 +1,4 @@
+from pathlib import Path
 from typing import Any
 
 from pydantic import Field
@@ -26,6 +27,8 @@ class AstrAgentContext:
     trace records."""
     run_workspace: RunWorkspace | WorkspaceUnavailable | None = Field(default=None)
     """Directory selection pinned when building the agent."""
+    subagent_workdir: Path | None = None
+    """Explicit child cwd. This is never an additional permission grant."""
 
 
 AgentContextWrapper = ContextWrapper[AstrAgentContext]

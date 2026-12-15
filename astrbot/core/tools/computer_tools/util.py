@@ -28,27 +28,51 @@ def workspace_root(umo: str) -> Path:
 
 
 async def workspace_root_for_context(
-    context: ContextWrapper[AstrAgentContext],
+    context: ContextWrapper[AstrAgentContext], *, workdir: Path | None = None
 ) -> Path:
     """Resolve the workspace root for a tool call context.
 
     Args:
         context: Tool call context.
+        workdir: Proposed explicit directory at creation or delegation.
 
     Returns:
         Workspace root used as cwd.
+
+    Raises:
+        WorkspaceUnavailable: The pinned directory disappeared or changed.
+        PermissionError: The explicit directory is outside current permissions.
     """
     db = getattr(context.context.context, "_db", None)
     event = context.context.event
     selected = getattr(context.context, "run_workspace", None)
-    if isinstance(selected, RunWorkspace):
-        selected.validate()
-        return selected.cwd
     if isinstance(selected, WorkspaceUnavailable):
         raise WorkspaceUnavailable("Workspace unavailable")
-    return (
-        await workspace_for_event(event, db if isinstance(db, BaseDatabase) else None)
-    ).cwd
+    if isinstance(selected, RunWorkspace):
+        selected.validate()
+    else:
+        selected = await workspace_for_event(
+            event, db if isinstance(db, BaseDatabase) else None
+        )
+    workdir = workdir or getattr(context.context, "subagent_workdir", None)
+    if not isinstance(workdir, Path):
+        return selected.cwd
+
+    # Check the original grants before the child cwd can become a tool root.
+    from astrbot.core.tools import fs_access
+
+    if not workdir.is_relative_to(selected.cwd):
+        if check_admin_permission(context, "Subagent workdir"):
+            raise PermissionError("Subagent workdir access denied")
+        await fs_access.load_mode_for_umo(event.unified_msg_origin)
+        if fs_access.get_mode(context) is not fs_access.FileAccessMode.FULL:
+            roots = await fs_access.write_roots(
+                context, current_workspace_root=selected.cwd
+            )
+            if not any(workdir.is_relative_to(root) for root in roots):
+                raise PermissionError("Subagent workdir access denied")
+    RunWorkspace(workdir, workdir).validate()
+    return workdir
 
 
 def is_local_runtime(context: ContextWrapper[AstrAgentContext]) -> bool:

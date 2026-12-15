@@ -206,6 +206,7 @@ class TestConsumeRouting:
         service.chat_runs = {}
         service.chat_runs_by_session = {}
         service.running_convs = {}
+        service.pending_session_chains = {}
         saved = []
 
         async def _save(

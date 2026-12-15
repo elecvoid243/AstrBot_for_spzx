@@ -7,8 +7,6 @@ dynamically created subagents at runtime.
 
 from __future__ import annotations
 
-import os.path
-import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -24,7 +22,6 @@ from astrbot.core.agent.handoff import HandoffTool
 from astrbot.core.astr_main_agent_resources import LLM_SAFETY_MODE_SYSTEM_PROMPT
 from astrbot.core.star.star import star_registry
 from astrbot.core.subagent_policy import current_subagent_policy
-from astrbot.core.utils.astrbot_path import get_astrbot_workspaces_path
 
 if TYPE_CHECKING:
     import asyncio
@@ -375,15 +372,16 @@ DAG Orchestration automatically delegate subagents. When you have 2+ independent
 
     @classmethod
     def build_subagent_system_prompt(
-        cls, session_id: str, agent_name: str, runtime: str
+        cls, session_id: str, agent_name: str, runtime: str, workdir: Path | None
     ) -> str:
         parts = []
         rule = cls._build_rule_prompt()
-        workdir = cls._build_workdir_prompt(session_id, agent_name)
         if rule:
             parts.append(rule)
         if workdir:
-            parts.append(workdir)
+            parts.append(
+                f"# Working Directory\nYour working directory is `{workdir}`. Use it for relative paths."
+            )
         skills = cls._build_subagent_skills_prompt(session_id, agent_name, runtime)
         if skills:
             parts.append(skills)
@@ -705,36 +703,6 @@ DAG Orchestration automatically delegate subagents. When you have 2+ independent
 
         lines.append("---")
         return "\n".join(lines)
-
-    @classmethod
-    def _build_workdir_prompt(cls, session_id: str, agent_name: str = None) -> str:
-        """为subagent注入工作目录信息"""
-        session = cls.get_session(session_id)
-        normalized_umo = (
-            re.sub(r"[^A-Za-z0-9._-]+", "_", session_id.strip()) or "unknown"
-        )
-
-        if not session:
-            return ""
-        try:
-            workdir = session.subagents[agent_name].workdir
-            if workdir is None:
-                workdir = (
-                    Path(get_astrbot_workspaces_path()) / normalized_umo / agent_name
-                ).resolve(strict=False)
-
-        except Exception:
-            workdir = (
-                Path(get_astrbot_workspaces_path()) / normalized_umo / agent_name
-            ).resolve(strict=False)
-
-        if not os.path.exists(workdir):
-            os.makedirs(workdir)
-        workdir_prompt = (
-            "# Working Directory\n"
-            + f"Your working directory is `{workdir}`. Unless specified by the user, all generated files are saved by default in this directory.\n"
-        )
-        return workdir_prompt
 
     @classmethod
     def _build_time_prompt(cls) -> str:

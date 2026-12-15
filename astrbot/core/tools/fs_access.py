@@ -402,6 +402,11 @@ async def extra_write_roots(context: ToolContext) -> tuple[Path, ...]:
         if isinstance(selected, RunWorkspace) and selected.project_root != selected.cwd
         else ()
     )
+    if isinstance(selected, RunWorkspace) and isinstance(
+        getattr(context.context, "subagent_workdir", None), Path
+    ):
+        # The child cwd replaces the tool default, not the parent worktree grant.
+        project += (selected.cwd,)
     return (
         project
         + configured_extra_roots(_config_for(context))

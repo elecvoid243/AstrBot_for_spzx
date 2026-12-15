@@ -948,10 +948,6 @@ def handoff_env(monkeypatch):
     sessions = dict(SubAgentManager._sessions)
     SubAgentManager._sessions.clear()
     timeout = SubAgentManager._execution_timeout
-    prev_workdir_prompt = SubAgentManager._build_workdir_prompt
-    SubAgentManager._build_workdir_prompt = classmethod(
-        lambda cls, session_id, agent_name=None: ""
-    )
     queue_stub = _RecordingQueueStub()
     queue_stub.progress_events = []
     monkeypatch.setattr(
@@ -969,7 +965,6 @@ def handoff_env(monkeypatch):
     SubAgentManager._sessions.clear()
     SubAgentManager._sessions.update(sessions)
     SubAgentManager._execution_timeout = timeout
-    SubAgentManager._build_workdir_prompt = prev_workdir_prompt
 
 
 def _first_live_handle():

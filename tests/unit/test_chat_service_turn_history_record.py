@@ -23,6 +23,7 @@ import asyncio
 import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -102,12 +103,8 @@ def _text(text: str, msg_type: str = "plain") -> dict:
 
 async def _drive_turn(payloads: list[dict]) -> _FakeHistoryManager:
     """Run one turn through the consumer and return the history manager."""
-    service = ChatService.__new__(ChatService)
     manager = _FakeHistoryManager()
-    service.platform_history_mgr = manager
-    service.running_convs = {}
-    service.chat_runs = {}
-    service.chat_runs_by_session = {}
+    service = ChatService(Mock(), Mock(platform_message_history_manager=manager))
 
     run = ChatRunState(
         run_id=RUN_ID,
@@ -244,10 +241,8 @@ async def test_pending_tool_survives_followups_in_stream_snapshot_and_history(
     in the live snapshot and lands in the turn's single final record (the
     client moves its one bot bubble below each appended question).
     """
-    service = ChatService.__new__(ChatService)
     manager = _FakeHistoryManager()
-    service.platform_history_mgr = manager
-    service.running_convs = {}
+    service = ChatService(Mock(), Mock(platform_message_history_manager=manager))
     service.chat_runs_by_session = {"session-1": {RUN_ID}}
     run = ChatRunState(
         run_id=RUN_ID,

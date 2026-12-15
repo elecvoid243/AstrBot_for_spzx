@@ -25,19 +25,10 @@ from astrbot.dashboard.services.chat_service import ChatService
 
 
 def _make_service() -> ChatService:
-    service = ChatService.__new__(ChatService)
-    service.db = MagicMock()
-    service.core_lifecycle = MagicMock()
-    service.conv_mgr = MagicMock()
-    service.platform_history_mgr = MagicMock()
+    service = ChatService(MagicMock(), MagicMock())
     # The resolved-event path rewrites the turn's row in place; a bare
     # MagicMock is not awaitable.
     service.platform_history_mgr.update = AsyncMock()
-    service.umop_config_router = MagicMock()
-    service.running_convs = {}
-    service.chat_runs = {}
-    service.chat_runs_by_session = {}
-    service._branch_relations = None
     # A real record shape: the choice part makes the run flush a
     # message_saved payload, which reads id/created_at off the record.
     saved_record = MagicMock()

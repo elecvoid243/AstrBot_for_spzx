@@ -3880,10 +3880,20 @@ class SQLiteDatabase(BaseDatabase):
 
     async def delete_chatui_project(self, project_id: str) -> None:
         """Delete a ChatUI project by its ID."""
+        from astrbot.core.workspace import ACTIVE_WORKTREE_KEY
+
         async with self.get_db() as session:
             session: AsyncSession
             async with session.begin():
-                # First remove all session relations
+                # Membership and activation end together. A dedicated checkout
+                # remains owned by its branch session until that session is deleted.
+                await session.execute(
+                    delete(Preference).where(
+                        col(Preference.scope) == "chat_workspace",
+                        col(Preference.key) == ACTIVE_WORKTREE_KEY,
+                        col(Preference.value)["project_id"].as_string() == project_id,
+                    )
+                )
                 await session.execute(
                     delete(SessionProjectRelation).where(
                         col(SessionProjectRelation.project_id) == project_id,

@@ -11,6 +11,7 @@ from sqlmodel import col, select
 from astrbot.core.db import BaseDatabase
 from astrbot.core.db.po import ChatSessionCreation, PlatformSession, WebChatThread
 from astrbot.core.git_workspace import GitWorkspace, git_status
+from astrbot.core.utils.astrbot_path import get_astrbot_workspaces_path
 from astrbot.core.utils.datetime_utils import to_utc_isoformat
 from astrbot.core.utils.webchat_access import dashboard_account_context
 from astrbot.core.workspace import (
@@ -33,6 +34,7 @@ from astrbot.dashboard.schemas import (
     ChatWorktreeActivation,
     ChatWorktreeManagement,
 )
+from astrbot.dashboard.services.worktree_cleanup import guard_worktree_removal
 
 _WORKSPACE_FILE_MAX_BYTES = 512 * 1024
 
@@ -92,41 +94,7 @@ class ChatUIProjectService:
                     raise ChatUIProjectServiceError(
                         "An absolute project path is required"
                     )
-                activation = None
-                # Only checkout roots have a Git pointer file. A selected
-                # module stays its own project even inside a linked checkout.
-                if (path / ".git").is_file():
-                    self._normalize_workspace_config(
-                        {
-                            "workspace_type": WORKSPACE_TYPE_CUSTOM,
-                            "workspace_path": str(path),
-                        }
-                    )
-                    try:
-                        selected_root = path.resolve(strict=True)
-                        repo = await asyncio.to_thread(
-                            GitWorkspace.inspect, selected_root
-                        )
-                        main = Path(repo.worktrees[0]["path"])
-                        if repo.root == selected_root and main != selected_root:
-                            await asyncio.to_thread(
-                                repo.working_directory, selected_root
-                            )
-                            path = await asyncio.to_thread(repo.working_directory, main)
-                            activation = {
-                                "path": str(selected_root),
-                                "common_dir": str(repo.common_dir),
-                            }
-                    except (
-                        ValueError,
-                        OSError,
-                        RuntimeError,
-                        subprocess.TimeoutExpired,
-                    ) as exc:
-                        raise ChatUIProjectServiceError(
-                            "Cannot verify the selected and main worktrees"
-                        ) from exc
-                target = await self.create_project(
+                target, activation = await self._create_workspace_project(
                     username,
                     {
                         "title": path.name or str(path),
@@ -269,29 +237,20 @@ class ChatUIProjectService:
                     else:
                         target = Path(change.path or "")
                         if change.action == "remove":
-                            from astrbot.core.utils.active_event_registry import (
-                                active_event_registry,
+                            async with guard_worktree_removal(self.db, target):
+                                await asyncio.to_thread(
+                                    repo.manage_worktree,
+                                    change.action,
+                                    target,
+                                    force=change.force,
+                                )
+                        else:
+                            await asyncio.to_thread(
+                                repo.manage_worktree,
+                                change.action,
+                                target,
+                                reason=change.reason,
                             )
-
-                            if active_event_registry.uses_worktree(target):
-                                raise ChatUIProjectServiceError("worktree_in_use")
-                            for pref in await self.db.get_preferences(
-                                scope="chat_workspace", key=ACTIVE_WORKTREE_KEY
-                            ):
-                                if (
-                                    Path(pref.value.get("path", "")) == target
-                                    and await self.db.get_platform_session_by_id(
-                                        pref.scope_id
-                                    )
-                                ):
-                                    raise ChatUIProjectServiceError("worktree_in_use")
-                        await asyncio.to_thread(
-                            repo.manage_worktree,
-                            change.action,
-                            target,
-                            reason=change.reason,
-                            force=change.force,
-                        )
                 except ValueError as exc:
                     raise ChatUIProjectServiceError(str(exc)) from exc
                 repo = await asyncio.to_thread(GitWorkspace.inspect, root)
@@ -327,6 +286,24 @@ class ChatUIProjectService:
         return await self.chat_workspace(username, umo)
 
     async def create_project(self, username: str, data: object) -> dict:
+        project, _ = await self._create_workspace_project(username, data)
+        return project
+
+    async def _create_workspace_project(
+        self, username: str, data: object
+    ) -> tuple[dict, dict[str, str] | None]:
+        """Create or reuse a project without changing any session selection.
+
+        Args:
+            username: Authenticated resource owner.
+            data: Project metadata and workspace choice.
+
+        Returns:
+            Serialized project and an optional checkout for a session load.
+
+        Raises:
+            ChatUIProjectServiceError: The request or workspace is invalid.
+        """
         payload = self._as_payload(data)
         if username.startswith(API_KEY_USERNAME_PREFIX):
             requested_workspace_type = normalize_project_workspace_type(
@@ -342,10 +319,10 @@ class ChatUIProjectService:
         title = payload.get("title")
         emoji = payload.get("emoji", "📁")
         description = payload.get("description")
-        workspace_type, workspace_path = self._normalize_workspace_config(payload)
-
         if not title:
             raise ChatUIProjectServiceError("Missing key: title")
+        workspace_type, workspace_path = self._normalize_workspace_config(payload)
+        workspace_path, activation = await self._resolve_project_target(workspace_path)
 
         try:
             project = await self.db.create_chatui_project(
@@ -358,7 +335,7 @@ class ChatUIProjectService:
             )
         except (OSError, ValueError) as exc:
             raise ChatUIProjectServiceError(str(exc)) from exc
-        return self._serialize_project(project)
+        return self._serialize_project(project), activation
 
     async def list_projects(self, username: str) -> list[dict]:
         projects = await self.db.get_chatui_projects_by_creator(creator=username)
@@ -408,6 +385,7 @@ class ChatUIProjectService:
                 fallback_type=project.workspace_type,
                 fallback_path=project.workspace_path,
             )
+            workspace_path, _ = await self._resolve_project_target(workspace_path)
         try:
             await self.db.update_chatui_project(
                 project_id=project_id,
@@ -914,6 +892,51 @@ class ChatUIProjectService:
     @staticmethod
     def _as_payload(data: object) -> dict:
         return data if isinstance(data, dict) else {}
+
+    @staticmethod
+    async def _resolve_project_target(
+        workspace_path: str | None,
+    ) -> tuple[str | None, dict[str, str] | None]:
+        """Resolve an authorized linked checkout root without widening subfolders.
+
+        Args:
+            workspace_path: Previously validated custom path, or None for managed.
+
+        Returns:
+            Project binding and optional linked checkout activation.
+
+        Raises:
+            ChatUIProjectServiceError: The main or selected checkout is unavailable.
+        """
+        if not workspace_path:
+            return None, None
+        try:
+            selected = workspace_path_to_root(workspace_path)
+            # A linked checkout root contains a Git pointer file. Do not
+            # search parents of a user-selected module for a repository.
+            if not (selected / ".git").is_file():
+                return workspace_path, None
+            principal = dashboard_account_context.get()
+            if principal is not None and principal.role != "admin":
+                raise ChatUIProjectServiceError("Administrator access required")
+            repo = await asyncio.to_thread(GitWorkspace.inspect, selected)
+            main = Path(repo.worktrees[0]["path"])
+            if repo.root != selected or main == selected:
+                return workspace_path, None
+            if not Path(workspace_path).expanduser().is_absolute():
+                base = Path(get_astrbot_workspaces_path()).resolve()
+                if main == base or not main.is_relative_to(base):
+                    raise ValueError("Main checkout outside managed workspaces")
+            await asyncio.to_thread(repo.working_directory, selected)
+            await asyncio.to_thread(repo.working_directory, main)
+            return str(main), {
+                "path": str(selected),
+                "common_dir": str(repo.common_dir),
+            }
+        except (ValueError, OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+            raise ChatUIProjectServiceError(
+                "Cannot verify the selected and main worktrees"
+            ) from exc
 
     @staticmethod
     def _normalize_workspace_config(

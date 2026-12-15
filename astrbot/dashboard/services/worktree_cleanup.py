@@ -1,6 +1,8 @@
 """Guard the explicit removal of a branch session's dedicated checkout."""
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from sqlmodel import col, select, text
@@ -80,6 +82,27 @@ async def remove_branch_checkout(
         OSError: Checkout or Git is unavailable.
     """
     tree = Path(record["path"])
+    async with guard_worktree_removal(db, tree, deleting_session_id=session_id):
+        await asyncio.to_thread(_remove_owned_checkout, record)
+
+
+@asynccontextmanager
+async def guard_worktree_removal(
+    db: BaseDatabase, tree: Path, *, deleting_session_id: str | None = None
+) -> AsyncIterator[None]:
+    """Keep a checkout's usage check and removal in one transaction.
+
+    Args:
+        db: Project, session and platform bindings.
+        tree: Checkout root requested for removal.
+        deleting_session_id: Ignore only the session being deleted with its tree.
+
+    Yields:
+        Control while the checkout is unused and binding changes are blocked.
+
+    Raises:
+        ValueError: A session, a running task or a platform still needs the checkout.
+    """
     async with db.get_db() as connection, connection.begin():
         # Serialize removal with persisted project and activation changes.
         await connection.execute(text("BEGIN IMMEDIATE"))
@@ -89,7 +112,7 @@ async def remove_branch_checkout(
                     (
                         (col(Preference.scope) == "chat_workspace")
                         & (col(Preference.key) == ACTIVE_WORKTREE_KEY)
-                        & (col(Preference.scope_id) != session_id)
+                        & (col(Preference.scope_id) != deleting_session_id)
                     )
                     | (
                         (col(Preference.scope) == "umo")
@@ -117,11 +140,11 @@ async def remove_branch_checkout(
                     col(PlatformSession.session_id)
                     == col(SessionProjectRelation.session_id),
                 )
-                .where(col(PlatformSession.session_id) != session_id)
+                .where(col(PlatformSession.session_id) != deleting_session_id)
             )
         ).scalars()
         if any(
             path and Path(path).is_relative_to(tree) for path in roots
         ) or active_event_registry.uses_worktree(tree):
             raise ValueError("worktree_in_use")
-        await asyncio.to_thread(_remove_owned_checkout, record)
+        yield

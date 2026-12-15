@@ -97,6 +97,15 @@ async def test_worktree_cleanup_checks_identity_users_and_entire_checkout(
     ).json()["data"]
     tree = Path(replacement["worktree_path"])
     session = f"{sessions}/{replacement['session_id']}"
+    project = (
+        await client.get(WORKSPACE, headers=headers, params={"umo": umo})
+    ).json()["data"]["project"]
+    deleted = await client.delete(
+        f"/api/v1/chat/projects/{project['project_id']}", headers=headers
+    )
+    assert deleted.json()["status"] == "ok"
+    preview = await client.get(f"{session}/worktree-cleanup", headers=headers)
+    assert preview.json()["data"]["worktree_path"] == str(tree)
     pointer = tree / ".git"
     saved = pointer.rename(main.parent / "saved-pointer")
     pointer.write_bytes(saved.read_bytes())

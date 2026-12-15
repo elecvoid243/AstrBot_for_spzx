@@ -770,7 +770,7 @@ async def shutdown_local_booter() -> None:
 
 
 async def shutdown_local_execution_for_owner(owner_id: str) -> None:
-    """Terminate local shell sessions and in-flight Python runs for one owner.
+    """Terminate local execution owned by a conversation or its side chats.
 
     Does not create a local booter: when no local execution environment exists
     there cannot be managed execution to invalidate.
@@ -787,6 +787,23 @@ async def shutdown_local_execution_for_owner(owner_id: str) -> None:
     python = booter.python
     if isinstance(python, LocalPythonComponent):
         await python.terminate_owner_processes(owner_id)
+
+    # Side chats own their own processes but use the parent permission policy.
+    from astrbot.core import db_helper
+    from astrbot.core.workspace import parse_webchat_umo
+
+    parsed = parse_webchat_umo(owner_id)
+    if parsed:
+        creator, session_id = parsed
+        threads = await db_helper.get_webchat_threads_by_parent_session(
+            session_id, creator
+        )
+        for thread in threads:
+            origin = f"webchat:FriendMessage:webchat!{creator}!{thread.thread_id}"
+            if isinstance(shell, LocalShellComponent):
+                await shell.shutdown_sessions(owner_id=origin)
+            if isinstance(python, LocalPythonComponent):
+                await python.terminate_owner_processes(origin)
 
 
 async def shutdown_all_local_execution() -> None:

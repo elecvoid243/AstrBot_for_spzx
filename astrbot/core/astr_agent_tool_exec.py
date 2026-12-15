@@ -348,9 +348,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         try:
             from astrbot.core.tools import fs_access
 
-            await fs_access.load_mode_for_umo(
-                run_context.context.event.unified_msg_origin
-            )
+            await fs_access.load_mode_for_umo(fs_access.permission_origin(run_context))
         except Exception:
             pass
 

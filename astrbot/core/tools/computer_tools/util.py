@@ -72,7 +72,7 @@ async def workspace_root_for_context(
     if not workdir.is_relative_to(selected.cwd):
         if check_admin_permission(context, "Subagent workdir"):
             raise PermissionError("Subagent workdir access denied")
-        await fs_access.load_mode_for_umo(event.unified_msg_origin)
+        await fs_access.load_mode_for_umo(fs_access.permission_origin(context))
         if fs_access.get_mode(context) is not fs_access.FileAccessMode.FULL:
             roots = await fs_access.write_roots(
                 context, current_workspace_root=selected.cwd
@@ -104,9 +104,9 @@ def check_admin_permission(
     Returns:
         A permission error, or None when the operation is permitted.
     """
-    cfg = context.context.context.get_config(
-        umo=context.context.event.unified_msg_origin
-    )
+    from astrbot.core.tools import fs_access
+
+    cfg = context.context.context.get_config(umo=fs_access.permission_origin(context))
     provider_settings = cfg.get("provider_settings", {})
     selected = getattr(context.context, "run_workspace", None) or getattr(
         context.context.event, "run_workspace", None

@@ -156,7 +156,12 @@ async def inject_file_access_guidance(
         event: Message event carrying the unified message origin.
         req: Request about to be handed to the agent runner.
     """
-    umo = event.unified_msg_origin
+    selected = getattr(event, "run_workspace", None)
+    umo = (
+        selected.permission_umo
+        if isinstance(selected, RunWorkspace) and selected.permission_umo
+        else event.unified_msg_origin
+    )
     try:
         cfg = context.get_config(umo=umo)
     except Exception:
@@ -175,9 +180,7 @@ async def inject_file_access_guidance(
 
     roots: tuple[str, ...] = ()
     if mode is fs_access.FileAccessMode.WORKSPACE:
-        roots = await _workspace_writable_roots(
-            cfg, umo, getattr(event, "run_workspace", None)
-        )
+        roots = await _workspace_writable_roots(cfg, umo, selected)
 
     guidance = fs_access.mode_guidance(mode, writable_roots=roots)
     if not _already_injected(req, guidance):

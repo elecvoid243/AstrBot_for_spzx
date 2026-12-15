@@ -198,9 +198,7 @@ def _is_restricted_env(context: ContextWrapper[AstrAgentContext]) -> bool:
     """
     if not is_local_runtime(context):
         return False
-    cfg = context.context.context.get_config(
-        umo=context.context.event.unified_msg_origin
-    )
+    cfg = context.context.context.get_config(umo=fs_access.permission_origin(context))
     provider_settings = cfg.get("provider_settings", {})
     require_admin = provider_settings.get("computer_use_require_admin", True)
     is_admin = context.context.event.role == "admin"

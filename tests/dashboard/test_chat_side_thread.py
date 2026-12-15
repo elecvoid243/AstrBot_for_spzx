@@ -215,6 +215,9 @@ async def test_owned_thread_agent_reuses_and_cleans_up_conversation(
     service.platform_history_mgr = PlatformMessageHistoryManager(temp_db)
     service.chat_runs = {}
     service.chat_runs_by_session = {}
+    service.session_message_stop_revisions = {}
+    service.session_message_chains = set()
+    service.pending_session_chains = {}
     service.running_convs = {}
     service.umop_config_router = service.core_lifecycle.umop_config_router
     service.core_lifecycle.astrbot_config_mgr.confs = {"default": {}}

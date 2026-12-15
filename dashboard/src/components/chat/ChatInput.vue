@@ -11,7 +11,7 @@
          content width and padding the input uses. -->
     <slot name="above-status" />
     <WorkspaceRecovery
-      v-if="unavailableProject"
+      v-if="showWorkspaceChip && unavailableProject"
       :key="unavailableProject.project_id + sessionId"
       :project="unavailableProject"
       :busy="projectOpBusy"
@@ -20,7 +20,7 @@
       @leave="handleProjectLoadSubmit({ mode: 'unload' })"
     />
     <WorktreeRecovery
-      v-else-if="failedWorktree && !isOrdinaryUser"
+      v-else-if="showWorkspaceChip && failedWorktree && !isOrdinaryUser"
       :key="failedWorktree.umo"
       :umo="failedWorktree.umo"
       :path="failedWorktree.activeWorktree"
@@ -40,7 +40,7 @@
       is independent again so the menu stays purely about permissions.
     -->
     <div v-if="!isSubagent" class="input-area__status-row">
-      <div v-if="showProjectIndicator" class="input-area__status-row__left">
+      <div v-if="showWorkspaceChip && showProjectIndicator" class="input-area__status-row__left">
         <SpcodeProjectIndicator
           :consumer-only="isOrdinaryUser"
           :plugin-enabled="spcodeEnabled === true"
@@ -55,7 +55,7 @@
                composer status row next to the other ambient chips; the
                component hides itself when no sessions exist. -->
           <ShellSessionIndicator :conversation-id="sessionId" />
-          <FileAccessModeChip v-if="!isOrdinaryUser"
+          <FileAccessModeChip v-if="showWorkspaceChip && !isOrdinaryUser"
             :umo="currentSessionUmo"
             @change="handleFileAccessModeChange"
           />

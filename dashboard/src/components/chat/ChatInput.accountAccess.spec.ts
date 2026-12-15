@@ -177,3 +177,21 @@ it("loads from the composer without a plugin or a previously created conversatio
   wrapper.unmount();
   vi.restoreAllMocks();
 });
+
+it("keeps workspace selection and permissions on the parent composer", async () => {
+  localStorage.setItem("role", "admin");
+  vi.spyOn(commandApi, "list").mockResolvedValue({ data: { status: "ok", data: [] } } as never);
+  vi.spyOn(pluginApi, "list").mockResolvedValue({ data: { status: "ok", data: [] } } as never);
+  const wrapper = mount(ChatInput, {
+    props: {
+      prompt: "", sessionId: "side", showWorkspaceChip: false,
+      stagedImagesUrl: [], stagedAudioUrl: "", disabled: false,
+      enableStreaming: true, isRecording: false, isRunning: false,
+    },
+    global: { plugins: [createVuetify()], stubs },
+  });
+  expect(wrapper.findComponent({name: "SpcodeProjectIndicator"}).exists()).toBe(false);
+  expect(wrapper.findComponent({name: "FileAccessModeChip"}).exists()).toBe(false);
+  wrapper.unmount();
+  vi.restoreAllMocks();
+});

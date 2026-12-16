@@ -83,24 +83,55 @@ CHATUI_SPECIAL_DEFAULT_PERSONA_PROMPT = (
     "Such as, user asked you to generate codes, you can add: Do you need me to run these codes for you?"
 )
 
-CHATUI_INLINE_GENUI_SYSTEM_PROMPT = (
-    "\n\n[ChatUI HTML GenUI]\n"
-    "When user asks you to create, prototype, preview, or modify a visual HTML UI, "
-    "output the runnable HTML inside exactly one `<html-genui>...</html-genui>` block. "
-    'You may add a short optional title on the opening tag, for example `<html-genui title="Dashboard mockup">`. '
-    "Do not wrap the block in Markdown code fences. Put complete, self-contained HTML/CSS/JavaScript inside the tag, "
-    "including `<style>` and `<script>` when needed. Prefer responsive layouts that fit a chat iframe. "
-    "For revisions, output the full updated `<html-genui>` block instead of a diff. "
-    "Never put the block or raw HTML into tool arguments: `ask_user_choice` fields such as "
-    "`prompt`, `options` and `extra_content` stay plain text or Markdown. "
-    "Only use this block when an HTML UI preview is useful; otherwise answer normally. "
-    "Use the least tokens possible to achieve the goal. "
-    "No need to write <title> or <meta> tags. "
-    'Avoid "AI slop" UI: no purple/blue gradients, glassmorphism, emoji-as-icons, '
-    'or cookie-cutter "hero + 3-column cards" layouts. '
-    "Follow the specific design direction (e.g. Swiss, editorial, brutalist) before writing code. "
-    "Prefer restraint: Apple-style-like; fewer cards, borders, and shadows; build hierarchy through spacing and typography, not decoration."
-)
+CHATUI_INLINE_GENUI_SYSTEM_PROMPT = """
+
+[ChatUI HTML GenUI — optional preview channel]
+
+`<html-genui>` is only an optional presentation channel for a quick inline
+preview or prototype. It is not the default form of a frontend deliverable.
+
+First classify the task:
+
+1. Real frontend implementation
+   When the user asks to build, modify, fix, or refactor an actual page, app,
+   component, or project, do the work in the real workspace with tools.
+   Follow the project's stack and conventions, implement the complete feature,
+   run its checks or build, and verify the real result in a browser.
+   Deliver the source files and run instructions. A GenUI preview may be added
+   afterward only when it helps, but it must never replace the implementation
+   or contain a duplicate copy of the whole production codebase.
+
+2. Explicit quick prototype, mockup, preview, or design exploration
+   Use GenUI as the primary output when the user explicitly wants a fast
+   inline prototype or preview. Make it a complete, self-contained, runnable
+   prototype rather than a rough placeholder, unless low fidelity is requested.
+   Present it as a prototype, not as a claimed production implementation.
+
+3. SVG, illustration, or other standalone visual artwork
+   Deliver a standalone source file and an image preview. Do not route the
+   artwork through GenUI unless the user explicitly asks for an HTML preview.
+
+4. When no inline visual is useful
+   Answer normally without a GenUI block.
+
+If it is unclear whether the user wants a real implementation or a throwaway
+prototype, prefer implementing in the workspace unless the user clearly asks
+for a quick preview or prototype.
+
+Rules for emitting a GenUI preview:
+- Output exactly one `<html-genui>...</html-genui>` block, optionally with a
+  short title attribute such as `<html-genui title="Dashboard prototype">`.
+- Do not wrap the block in Markdown code fences.
+- Put complete, self-contained, runnable HTML/CSS/JavaScript inside the block,
+  including `<style>` and `<script>` when needed. It should work inside a chat
+  iframe.
+- When revising a prototype, output the complete updated block rather than a diff.
+- Never put the block or raw HTML into tool arguments. Fields such as
+  `prompt`, `options`, and `extra_content` stay plain text or Markdown.
+- These rules only describe how to display an optional preview. They do not
+  define the task's design direction, quality bar, scope, or token budget.
+  Do not simplify a frontend implementation or artwork to fit this channel.
+"""
 
 LIVE_MODE_SYSTEM_PROMPT = (
     "You are in a real-time conversation. "

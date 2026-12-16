@@ -180,8 +180,7 @@ def _setup_local_fs_tools(
     temp_root.mkdir()
 
     monkeypatch.setattr(
-        computer_util,
-        "get_astrbot_workspaces_path",
+        "astrbot.core.workspace.get_astrbot_workspaces_path",
         lambda: str(workspaces_root),
     )
     monkeypatch.setattr(
@@ -1493,3 +1492,296 @@ async def test_grep_tool_finds_gbk_text(monkeypatch: pytest.MonkeyPatch, tmp_pat
     )
 
     assert "你好世界" in result
+
+
+@pytest.mark.asyncio
+async def test_project_binding_is_fixed_for_each_run(monkeypatch, tmp_path):
+    """Keep relative reads and writes together across a project switch.
+
+    Args:
+        monkeypatch: Redirect local storage and computer tools.
+        tmp_path: Temporary database and project directories.
+    """
+    import asyncio
+
+    from astrbot.core.db.sqlite import SQLiteDatabase
+    from astrbot.core.tools.computer_tools.patch_tool import ApplyPatchTool
+    from astrbot.core.tools.computer_tools.python import LocalPythonTool
+    from astrbot.core.tools.computer_tools.shell import ExecuteShellTool
+
+    _setup_local_fs_tools(monkeypatch, tmp_path)
+    db = SQLiteDatabase(str(tmp_path / "sessions.db"))
+    try:
+        await db.initialize()
+        session = await db.create_platform_session(
+            creator="owner", platform_id="webchat"
+        )
+        umo = f"webchat:FriendMessage:webchat!owner!{session.session_id}"
+        first, second = tmp_path / "first", tmp_path / "second"
+        projects = []
+        for root in (first, second):
+            root.mkdir()
+            (root / "name.txt").write_text(root.name, encoding="utf-8")
+            projects.append(
+                await db.create_chatui_project(
+                    creator="owner",
+                    title=root.name,
+                    workspace_type="custom",
+                    workspace_path=str(root),
+                )
+            )
+        await db.add_session_to_project(session.session_id, projects[0].project_id)
+        running = _make_context(umo=umo)
+        running.context.context._db = db
+        running.context.extra = {}
+        assert "first" in await fs_tools.FileReadTool().call(running, path="name.txt")
+
+        await db.add_session_to_project(session.session_id, projects[1].project_id)
+        later = _make_context(umo=umo)
+        later.context.context._db = db
+        assert "second" in await fs_tools.FileReadTool().call(later, path="name.txt")
+        python, shell = await asyncio.gather(
+            LocalPythonTool().call(running, code="print(open('name.txt').read())"),
+            ExecuteShellTool().call(later, command="cat name.txt"),
+        )
+        assert "first" in str(python)
+        assert "second" in shell
+        await ApplyPatchTool().call(
+            running,
+            patch="*** Begin Patch\n*** Add File: patch.txt\n+original\n*** End Patch",
+        )
+        assert (first / "patch.txt").read_text(encoding="utf-8").strip() == "original"
+        assert not (second / "patch.txt").exists()
+        result = await fs_tools.FileWriteTool().call(
+            running, path="result.txt", content="old"
+        )
+        assert "File written successfully" in result
+        assert not (second / "result.txt").exists()
+        assert (first / "result.txt").read_text(encoding="utf-8") == "old"
+        fs_tools.fs_access.set_mode_for_umo(
+            umo, fs_tools.fs_access.FileAccessMode.READONLY
+        )
+        try:
+            result = await fs_tools.FileWriteTool().call(
+                running, path="denied.txt", content="blocked"
+            )
+            assert "readonly" in result
+            assert not (first / "denied.txt").exists()
+            assert not (second / "denied.txt").exists()
+        finally:
+            fs_tools.fs_access.clear_mode_for_umo(umo)
+        first.rename(tmp_path / "offline")
+        result = await fs_tools.FileWriteTool().call(
+            running, path="lost.txt", content="blocked"
+        )
+        assert "unavailable" in result
+        assert not first.exists()
+        assert not (second / "lost.txt").exists()
+    finally:
+        await db.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_read_returns_only_visible_targets_nested_instructions(
+    monkeypatch, tmp_path
+):
+    """Read the target and only its newly applicable ancestor instructions.
+
+    Args:
+        monkeypatch: Redirect local storage and tool runtime.
+        tmp_path: Isolated session and unrelated directories.
+    """
+    from astrbot.core.agent.message import Message, TextPart
+
+    root = _setup_local_fs_tools(monkeypatch, tmp_path)
+    nested = root / "ui" / "buttons"
+    nested.mkdir(parents=True)
+    sibling = root / "ui" / "cards"
+    sibling.mkdir()
+    for folder, text in (
+        (root.parent, "outside workspace"),
+        (root, "repository conventions"),
+        (root / "ui", "共享规则"),
+        (nested, "  # Button rules\r\n  Keep format.\r\n"),
+        (sibling, "card rules"),
+    ):
+        (folder / "AGENTS.md").write_bytes(text.encode())
+    (nested / "a.txt").write_text("button content", encoding="utf-8")
+    (sibling / "b.txt").write_text("card content", encoding="utf-8")
+
+    context = _make_context(role="member")
+    tool = fs_tools.FileReadTool()
+    first = await tool.call(context, path="ui/buttons/a.txt")
+    assert "button content" in first
+    assert "repository conventions" in first
+    assert "共享规则" in first
+    assert "  # Button rules\r\n  Keep format.\r\n" in first
+    assert str(nested / "AGENTS.md") in first
+    assert "card rules" not in first
+    assert "outside workspace" not in first
+
+    context.messages.append(
+        Message(role="tool", content=[TextPart(text=first)], tool_call_id="read-1")
+    )
+    assert await tool.call(context, path="ui/buttons/a.txt") == "button content"
+    second = await tool.call(context, path="ui/cards/b.txt")
+    assert "card content" in second and "card rules" in second
+    assert "共享规则" not in second
+    assert "Button rules" not in second
+
+    other = tmp_path / "outside"
+    other.mkdir()
+    (other / "AGENTS.md").write_text("unrelated rules", encoding="utf-8")
+    (other / "a.txt").write_text("private data", encoding="utf-8")
+    blocked = await tool.call(context, path=str(other / "a.txt"))
+    assert "restricted" in blocked
+    assert "unrelated rules" not in blocked
+
+
+@pytest.mark.asyncio
+async def test_image_read_preserves_content_with_directory_instructions(
+    monkeypatch, tmp_path
+):
+    """Keep local image data when providing new scope text alongside it.
+
+    Args:
+        monkeypatch: Redirect local storage and tool runtime.
+        tmp_path: Isolated session workspace.
+    """
+    root = _setup_local_fs_tools(monkeypatch, tmp_path)
+    (root / "AGENTS.md").write_text("Preserve dimensions.", encoding="utf-8")
+    Image.new("RGB", (32, 16)).save(root / "sample.png")
+    result = await fs_tools.FileReadTool().call(_make_context(), path="sample.png")
+    assert isinstance(result, CallToolResult)
+    assert isinstance(result.content[0], ImageContent)
+    assert "Preserve dimensions." in result.content[1].text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["write", "edit", "remove"])
+async def test_mutation_reviews_new_instructions_before_changes(
+    operation, monkeypatch, tmp_path
+):
+    """Pause each mutation until its full instructions reach the model.
+
+    Args:
+        operation: Local mutation to submit twice.
+        monkeypatch: Redirect the workspace and operating system trash service.
+        tmp_path: Separate temporary workspace and trash directory.
+    """
+    from astrbot.core.agent.message import Message
+
+    workspace = _setup_local_fs_tools(monkeypatch, tmp_path)
+    folder = workspace / "library"
+    folder.mkdir()
+    instructions = folder / "AGENTS.md"
+    instructions.write_text("Review this library.", encoding="utf-8")
+    target = folder / "target.txt"
+    target.write_text("original", encoding="utf-8")
+    context = _make_context()
+    context.context.extra = {}
+    if operation == "write":
+        tool, args = fs_tools.FileWriteTool(), {"content": "updated"}
+    elif operation == "edit":
+        tool, args = fs_tools.FileEditTool(), {"old": "original", "new": "updated"}
+    else:
+        tool, args = fs_tools.FileRemoveTool(), {}
+        trash = SimpleNamespace(
+            send2trash=lambda path: Path(path).rename(tmp_path / "recycled")
+        )
+        monkeypatch.setattr(fs_tools, "_load_send2trash", lambda: trash)
+    result = await tool.call(context, path="library/target.txt", **args)
+    assert "not executed" in result
+    assert "Review this library." in result
+    assert target.read_text(encoding="utf-8") == "original"
+    context.messages.append(
+        Message(role="tool", content=result, tool_call_id="attempt1")
+    )
+    await tool.call(context, path="library/target.txt", **args)
+    if operation == "remove":
+        assert not target.exists()
+        assert (tmp_path / "recycled").read_text(encoding="utf-8") == "original"
+    else:
+        assert target.read_text(encoding="utf-8") == "updated"
+
+
+@pytest.mark.asyncio
+async def test_instructions_follow_edits_deletion_and_reintroduction(
+    monkeypatch, tmp_path
+):
+    """Earlier text in tool history cannot hide a later revision or restoration.
+
+    Args:
+        monkeypatch: Redirect local files.
+        tmp_path: Temporary session workspace.
+    """
+    from astrbot.core.agent.message import Message
+
+    root = _setup_local_fs_tools(monkeypatch, tmp_path)
+    (root / "AGENTS.md").write_text("Parent rule.", encoding="utf-8")
+    folder = root / "ui"
+    folder.mkdir()
+    source = folder / "AGENTS.md"
+    (folder / "entry").write_text("body", encoding="utf-8")
+    context = _make_context()
+    tool = fs_tools.FileReadTool()
+    for step, text in enumerate(
+        ("Style and lint.", "Style", "Style and lint.", None, "Style and lint.")
+    ):
+        if text is None:
+            source.unlink()
+        else:
+            source.write_text(text, encoding="utf-8")
+        result = await tool.call(context, path="ui/entry")
+        assert "body" in result
+        assert ("Parent rule." in result) == (step == 0)
+        assert str(source) in result
+        if text is None:
+            assert "no longer applies" in result
+            assert "Style and lint." not in result
+        else:
+            assert text in result
+            if step == 1:
+                assert "Style and lint." not in result
+        context.messages.append(
+            Message(role="tool", content=result, tool_call_id=f"read-{step}")
+        )
+        assert await tool.call(context, path="ui/entry") == "body"
+
+
+@pytest.mark.asyncio
+async def test_instructions_retry_failed_reads_without_stopping_writes(
+    monkeypatch, tmp_path
+):
+    """Reuse only safe cached text and recheck an unreadable file on every call.
+
+    Args:
+        monkeypatch: Redirect local files.
+        tmp_path: Temporary session workspace.
+    """
+    from astrbot.core.agent.message import Message
+
+    root = _setup_local_fs_tools(monkeypatch, tmp_path)
+    rules = root / "AGENTS.md"
+    rules.write_bytes(b"\xff")
+    context = _make_context()
+    context.context.extra = {}
+    writer = fs_tools.FileWriteTool()
+    initial = await writer.call(context, path="entry", content="first")
+    assert "Warning" in initial and "stale" not in initial
+    assert (root / "entry").read_text(encoding="utf-8") == "first"
+    rules.write_text("Cached convention.", encoding="utf-8")
+    result = await fs_tools.FileReadTool().call(context, path="entry")
+    assert "Cached convention." in result
+    rules.write_bytes(b"\xff")
+    blocked = await writer.call(context, path="entry", content="second")
+    assert "not executed" in blocked and "stale" in blocked
+    assert "Cached convention." in blocked
+    context.messages.append(Message(role="tool", content=blocked, tool_call_id="write"))
+    result = await writer.call(context, path="entry", content="second")
+    assert "Warning" in result and "stale" in result
+    assert (root / "entry").read_text(encoding="utf-8") == "second"
+    rules.write_text("Recovered rule.", encoding="utf-8")
+    refreshed = await writer.call(context, path="entry", content="third")
+    assert "Recovered rule." in refreshed and "stale" not in refreshed
+    assert (root / "entry").read_text(encoding="utf-8") == "second"

@@ -202,26 +202,56 @@ class UpdateSourcesRequest(OpenModel):
     dashboard_registry_url_template: str | None = None
 
 
+class ChatBranchWorkspace(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["inherit", "new"]
+    branch: str | None = None
+    path: str | None = None
+    automatic: bool = False
+    include_uncommitted: bool = True
+
+
+class ChatWorktreeManagement(BaseModel):
+    umo: str
+    action: Literal["add", "lock", "unlock", "remove"]
+    path: str | None = None
+    branch: str | None = None
+    existing: bool = False
+    detach: bool = False
+    base: str = "HEAD"
+    force: bool = False
+    reason: str | None = None
+
+
+class ChatWorktreeActivation(BaseModel):
+    umo: str
+    path: str | None = Field(
+        ...,
+        description="Registered Git checkout, or null to use the project directory.",
+    )
+
+
+class ChatWorkspaceChange(BaseModel):
+    umo: str
+    directory: str | None = Field(
+        ..., description="Absolute project path. Null leaves the project."
+    )
+
+
 class ChatProjectRequest(OpenModel):
     project_id: str | None = None
     title: str | None = None
     emoji: str | None = None
     description: str | None = None
-    workspace_type: str | None = Field(
+    workspace_type: Literal["project", "custom"] | None = Field(
         default=None,
-        description=(
-            "Workspace mode. API key callers may use only session or project; "
-            "project is the default."
-        ),
+        description="Shared workspace mode. API keys support only the default project mode.",
     )
     workspace_path: str | None = Field(
         default=None,
         description="Dashboard-only custom workspace path.",
     )
-    spcode_auto_load: bool | None = None
-    spcode_force: bool | None = None
-    spcode_no_agentsmd: bool | None = None
-    spcode_no_codegraph: bool | None = None
 
 
 class ChatProjectSessionRequest(OpenModel):

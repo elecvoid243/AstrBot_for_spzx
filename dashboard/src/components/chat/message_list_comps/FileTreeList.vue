@@ -17,6 +17,7 @@ const props = defineProps<{
   selectedPath: string | null;
   /** Absolute root of the workspace; null = project not loaded. */
   rootPath: string | null;
+  worktree?: string | null;
   /** When set, breadcrumb leaf uses the file icon (else folder). */
   previewPath: string | null;
   isDark: boolean;
@@ -66,6 +67,7 @@ const showBreadcrumb = computed(
       v-if="showBreadcrumb"
       :current-path="previewPath ?? (state.kind === 'directory' ? state.snapshot.meta.path : '')"
       :root-path="rootPath"
+      :worktree="worktree"
       :preview-path="previewPath"
       :is-dark="isDark"
       @navigate="emit('breadcrumb-navigate', $event)"

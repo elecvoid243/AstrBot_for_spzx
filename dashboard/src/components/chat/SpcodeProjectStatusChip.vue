@@ -58,6 +58,7 @@ const isThisUmo = computed(
 const state = computed(() => {
   if (!props.umo) return "no_session";
   if (!isThisUmo.value) return "unknown";
+  if (status.value.unavailable) return "mismatch";
   if (status.value.loaded) {
     return status.value.directory === props.workspacePath
       ? "loaded"
@@ -84,17 +85,17 @@ const stateIcon = computed(() => {
 const stateText = computed(() => {
   switch (state.value) {
     case "loaded":
-      return tm("project.spcode.chipLoaded", {
+      return tm("project.workspaceStatus.chipLoaded", {
         directory: status.value.directory ?? "",
       });
     case "mismatch":
-      return tm("project.spcode.chipFailed");
+      return tm("project.workspaceStatus.chipFailed");
     case "no_session":
-      return tm("project.spcode.chipNoSession");
+      return tm("project.workspaceStatus.chipNoSession");
     case "unloaded":
-      return tm("project.spcode.chipLoading");
+      return tm("project.workspaceStatus.chipLoading");
     default:
-      return tm("project.spcode.chipDisabled");
+      return tm("project.workspaceStatus.chipUnknown");
   }
 });
 const tooltipText = computed(() => stateText.value);
@@ -112,12 +113,12 @@ const detailText = computed(() => {
 });
 const popoverTitle = computed(() => {
   if (state.value === "loaded") {
-    return tm("project.spcode.chipLoaded", {
+    return tm("project.workspaceStatus.chipLoaded", {
       directory: status.value.directory ?? "",
     });
   }
   if (state.value === "mismatch") {
-    return tm("project.spcode.chipFailed");
+    return tm("project.workspaceStatus.chipFailed");
   }
   return "";
 });

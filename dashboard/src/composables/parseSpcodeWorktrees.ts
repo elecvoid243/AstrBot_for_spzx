@@ -2,37 +2,9 @@
 // Date: 2026-06-18
 // Spec: docs/superpowers/specs/2026-06-18-git-worktree-switcher-design.md §3.5
 
-/**
- * Parsed types for the GET /spcode/git-worktrees endpoint.
- *
- * Backend envelope (SpcodeGitWorktreesResponse):
- *   {
- *     "status": "ok",
- *     "data": {
- *       "loaded": bool,
- *       "directory": str | null,
- *       "umo": str | null,
- *       "worktrees": [ { path, head_sha, branch, is_main, prunable, locked }, ... ],
- *       "active_worktree": str | null,
- *       "reason": str | null,
- *       "stderr": str,
- *       "elapsed_ms": int
- *     }
- *   }
- *
- * `active_worktree` (2026-08-20 worktree-activate): the worktree whose info is
- * injected into LLM requests via extra_user_content_parts; null when no
- * worktree is activated (or the activated one went stale — the backend prunes).
- */
+import type { ChatWorktrees } from "@/api/v1";
 
-export interface SpcodeGitWorktreeRaw {
-  path: string
-  head_sha: string
-  branch: string | null
-  is_main: boolean
-  prunable: boolean
-  locked: string | null
-}
+export type SpcodeGitWorktreeRaw = ChatWorktrees["worktrees"][number];
 
 export interface SpcodeGitWorktreesRawResponse {
   loaded: boolean
@@ -40,9 +12,9 @@ export interface SpcodeGitWorktreesRawResponse {
   umo: string | null
   worktrees: SpcodeGitWorktreeRaw[]
   active_worktree?: string | null
-  reason: string | null
-  stderr: string
-  elapsed_ms: number
+  reason?: string | null
+  stderr?: string
+  elapsed_ms?: number
 }
 
 export interface SpcodeGitWorktree {
@@ -105,4 +77,15 @@ export function parseSpcodeGitWorktrees(
         }))
       : [],
   }
+}
+
+/** Suggest a new subfolder under the selected parent or the main checkout's sibling. */
+export function defaultWorktreePath(
+  mainRoot: string,
+  branch: string,
+  parent = mainRoot ? `${mainRoot}.worktrees` : "",
+): string {
+  if (!parent || !branch.trim()) return "";
+  const sep = parent.includes("\\") ? "\\" : "/";
+  return parent.replace(/[\\/]+$/, "") + sep + branch.trim().replace(/\//g, "-");
 }

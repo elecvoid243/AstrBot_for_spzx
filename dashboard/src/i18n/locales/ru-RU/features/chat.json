@@ -750,6 +750,25 @@
     "replyTo": "В ответ на",
     "notFound": "Сообщение не найдено"
   },
+  "sessionDeletion": {
+    "title": "Удалить беседу",
+    "cleanup": "Также удалить рабочее дерево",
+    "warning": "Будут удалены все файлы в этом рабочем дереве. Будьте осторожны.",
+    "blocked": "Рабочее дерево может использоваться, быть заблокировано или содержать изменения. Снимите флажок, чтобы удалить только беседу."
+  },
+  "branchWorkspace": {
+    "title": "Создать ветку беседы",
+    "hint": "История заканчивается выбранным ответом. Файлы берутся из рабочего дерева на момент создания ветки.",
+    "inherit": "Использовать текущее рабочее дерево",
+    "new": "Создать отдельное рабочее дерево",
+    "name": "Ветка Git",
+    "path": "Папка рабочего дерева",
+    "browseParent": "Выбрать родительскую папку…",
+    "includeUncommitted": "Включить незакоммиченные изменения",
+    "copyHint": "Скопировать изменения индекса, рабочие изменения и неотслеживаемые файлы в каталоге проекта. Снимите флажок для старта с текущего коммита.",
+    "confirm": "Создать ветку",
+    "cancel": "Отмена"
+  },
   "project": {
     "title": "Проект",
     "create": "Создать проект",
@@ -757,6 +776,22 @@
     "name": "Имя проекта",
     "emoji": "Иконка (Emoji)",
     "description": "Описание проекта (опционально)",
+    "worktreeRecovery": {
+      "title": "Рабочее дерево недоступно",
+      "hint": "Чат доступен. Снова выберите рабочее дерево или вернитесь в папку проекта, чтобы продолжить работу с файлами.",
+      "choose": "Выбрать рабочее дерево",
+      "reset": "Вернуться в папку проекта",
+      "failed": "Не удалось переключиться. Проверьте репозиторий и права доступа."
+    },
+    "recovery": {
+      "title": "Папка проекта недоступна",
+      "hint": "Чат доступен. Операции с папкой приостановлены.",
+      "retry": "Повторить",
+      "relocate": "Сменить папку",
+      "scope": "Выберите новую папку для всех сеансов проекта. Файлы останутся на месте.",
+      "leave": "Выйти из проекта в этом сеансе",
+      "failed": "Папка по-прежнему недоступна"
+    },
     "workspace": {
       "type": "Рабочая область",
       "session": "Отдельно для каждого чата",
@@ -774,21 +809,13 @@
     "sessionRemoved": "Диалог убран из проекта",
     "moveFailed": "Не удалось переместить диалог",
     "confirmDelete": "Вы уверены, что хотите удалить проект «{title}»? Диалоги внутри проекта не будут удалены.",
-    "spcode": {
-      "sectionTitle": "Интеграция кодового проекта (spcode)",
-      "path": "Корень кодового проекта (абсолютный путь)",
-      "pathHint": "Должен быть абсолютным путём к существующей директории. При загрузке AGENTS.md внедряется, только если он уже есть; файл не создаётся автоматически, индекс codegraph не инициализируется.",
+    "workspaceStatus": {
+      "pathHint": "Укажите абсолютный путь к существующему каталогу. AstrBot читает файл AGENTS.md, если он есть.",
       "chipLoaded": "Загружено: {directory}",
       "chipLoading": "Загрузка...",
       "chipFailed": "Ошибка загрузки",
       "chipNoSession": "Сессия не выбрана",
-      "chipDisabled": "Функция spcode отключена",
-      "errorPathUnsafe": "Путь к проекту запрещён",
-      "errorFeatureDisabled": "Функция spcode отключена, автозагрузка пропущена",
-      "errorAlreadyLoaded": "Уже загружен другой проект {previous}, переключение на {current} не выполнено",
-      "errorGitError": "Не удалось загрузить проект, подробности в строке состояния",
-      "errorNetwork": "Сервис spcode не отвечает",
-      "errorGeneric": "Не удалось загрузить проект: {reason}"
+      "chipUnknown": "Статус рабочей области неизвестен"
     }
   },
   "workspaceFiles": {
@@ -1028,6 +1055,16 @@
       "errorGeneric": "Не удалось загрузить, повторите попытку"
     },
     "indicator": {
+      "runningDirectory": "Текущая задача",
+      "nextDirectory": "Следующая задача",
+      "gitStatus": {
+        "repository": "Репозиторий Git",
+        "not_repository": "Не является репозиторием Git",
+        "missing": "Git не найден",
+        "unavailable": "Не удалось проверить репозиторий Git"
+      },
+      "gitMissingHelp": "В среде запуска AstrBot не найден Git. Рабочие деревья и другие функции Git недоступны. Установите Git в этой среде или проверьте переменную PATH. Чат и файлы доступны.",
+      "gitDismiss": "Закрыть",
       "loadedLabel": "Проект загружен",
       "unloadAction": "Выгрузить",
       "loadedAtPrefix": "Загружен",
@@ -1687,6 +1724,7 @@
           "invalid_param": "Invalid base ref format",
           "path_exists_nonempty": "Target path is already in use",
           "cannot_create_existing": "Branch already exists; enable force overwrite",
+          "worktree_in_use": "Это рабочее дерево используется сеансом или выполняющейся задачей",
           "worktree_not_found": "Worktree no longer exists",
           "cannot_remove_main": "Main worktree cannot be removed",
           "worktree_locked": "Worktree is locked; unlock first",
@@ -2041,14 +2079,13 @@
         "create": {
           "title": "New worktree",
           "modeCreate": "Create new branch (-b)",
-          "modeForce": "Force overwrite (-B)",
+          "modeExisting": "Переключиться на существующую ветку",
           "modeDetach": "Detached HEAD",
-          "modeForceWarning": "This will overwrite the existing branch",
           "branch": "Branch name",
           "branchHint": "Optional in detach mode",
           "branchRequired": "Branch name is required",
           "path": "Path",
-          "pathHint": "Absolute path; parent directory must exist",
+          "pathHint": "Укажите новый абсолютный путь или выберите пустой каталог",
           "pathRequired": "Path is required",
           "base": "Base ref",
           "baseHint": "Only used in create mode; defaults to the current branch - pick from the list or type a ref",

@@ -182,6 +182,9 @@ const fileBrowser = useSpcodeFileBrowser(
       selectedDoc.value ?? "",
     ),
   ),
+  false,
+  0,
+  computed(() => props.worktree),
 );
 // 2026-07-30: save/create route through the generic file-write endpoint
 // (POST /spcode/file-write) instead of the markdown-only POST /spcode/docs,
@@ -837,7 +840,7 @@ async function onPresetClick(p: DocPreset): Promise<void> {
     const abs = `${props.projectRoot.replace(/[\\/]+$/, "")}/${p.path}`;
     const resp = await pluginExtensionApi.get<SpcodeFileBrowserRawResponse>(
       "spcode/file-browser",
-      { params: { path: abs } },
+      { params: { path: abs, ...(props.worktree ? {worktree: props.worktree} : {}) } },
     );
     const data = resp.data?.data;
     if (!data) {
@@ -1819,6 +1822,7 @@ onBeforeUnmount(() => {
           </v-btn>
         </div>
         <FileBrowserBreadcrumb
+          :worktree="worktree"
           v-if="projectRoot"
           class="document-manager__breadcrumb"
           :current-path="breadcrumbPath"
@@ -1906,6 +1910,7 @@ onBeforeUnmount(() => {
               @clear="onRecentClear"
             />
             <DocumentTreePanel
+              :worktree="worktree"
               ref="treeRef"
               class="document-manager__left"
               :current-dir="docsRoot"

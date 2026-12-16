@@ -10,6 +10,28 @@
          standing-goal bar) above the composer while inheriting the exact
          content width and padding the input uses. -->
     <slot name="above-status" />
+    <WorkspaceRecovery
+      v-if="showWorkspaceChip && unavailableProject"
+      :key="unavailableProject.project_id + sessionId"
+      :project="unavailableProject"
+      :busy="projectOpBusy"
+      @retry="recoverWorkspace()"
+      @relocate="recoverWorkspace"
+      @leave="handleProjectLoadSubmit({ mode: 'unload' })"
+    />
+    <WorktreeRecovery
+      v-else-if="showWorkspaceChip && failedWorktree && !isOrdinaryUser"
+      :key="failedWorktree.umo"
+      :umo="failedWorktree.umo"
+      :path="failedWorktree.activeWorktree"
+      :git-missing="failedWorktree.gitStatus === 'missing'"
+    />
+    <div v-if="pendingDirectory" class="workspace-switch" role="status">
+      <span>{{ tm("spcodeProjectLoad.indicator.runningDirectory") }}</span>
+      <code>{{ pendingDirectory.current }}</code>
+      <span>{{ tm("spcodeProjectLoad.indicator.nextDirectory") }}</span>
+      <code>{{ pendingDirectory.next }}</code>
+    </div>
 
     <!--
       Status row above the composer (2026-10-03 redesign, elecvoid243):
@@ -18,11 +40,12 @@
       is independent again so the menu stays purely about permissions.
     -->
     <div v-if="!isSubagent" class="input-area__status-row">
-      <div v-if="showSpcodeIndicator" class="input-area__status-row__left">
+      <div v-if="showWorkspaceChip && showProjectIndicator" class="input-area__status-row__left">
         <SpcodeProjectIndicator
           :consumer-only="isOrdinaryUser"
+          :plugin-enabled="spcodeEnabled === true"
           @open-load-dialog="openLoadDialog"
-          @work-without-project="handleProjectLoadSubmit({ mode: 'unload', legacyText: `${wakePrefixes[0] || '/'}project unload` })"
+          @work-without-project="handleProjectLoadSubmit({ mode: 'unload' })"
           @open-codegraph-dialog="openCodegraphLoadDialog"
         />
       </div>
@@ -32,7 +55,7 @@
                composer status row next to the other ambient chips; the
                component hides itself when no sessions exist. -->
           <ShellSessionIndicator :conversation-id="sessionId" />
-          <FileAccessModeChip v-if="!isOrdinaryUser"
+          <FileAccessModeChip v-if="showWorkspaceChip && !isOrdinaryUser"
             :umo="currentSessionUmo"
             @change="handleFileAccessModeChange"
           />
@@ -647,14 +670,14 @@
               <v-list-item class="styled-menu-item" rounded="md" prepend-icon="mdi-microphone" :title="tm('voice.liveMode')" @click="emit('openLiveMode')" />
 
               <!--
-                spcode project load trigger (lives inside the + menu's
+                Project load trigger (lives inside the + menu's
                 popover slot, which is mounted lazily). It only emits
                 "open"; the dialog itself is mounted at the ChatInput
                 level in <ProjectLoadDialog/> below so it survives the
                 menu's lifecycle and is reachable from the chip too.
               -->
               <ProjectLoadMenuItem
-                :commands="allCommands"
+                v-if="!isOrdinaryUser"
                 @open="openProjectLoadDialog"
               />
 
@@ -778,7 +801,7 @@
     </div>
 
     <!--
-      The spcode project-load dialog. Mounted at the ChatInput level
+      The project-load dialog. Mounted at the ChatInput level
       (NOT inside the + menu's popover slot) so it survives the
       menu's lazy-mount lifecycle. The chip in the status row and the
       + menu's trigger both call this dialog's `openLoadDialog()` to
@@ -905,7 +928,10 @@ import ChatContextUsage from "./ChatContextUsage.vue";
 
 import ImageAnnotationEditor from "./ImageAnnotationEditor.vue";
 import { parseImageComments, type ImageEdits } from "@/utils/imageAnnotations";
-import { fileApi } from "@/api/v1";
+import { fileApi, type ChatWorkspace } from "@/api/v1";
+import { accountSessionRevision, assertCurrentAccount } from "@/utils/accountSession";
+import WorkspaceRecovery from "./WorkspaceRecovery.vue";
+import WorktreeRecovery from "./WorktreeRecovery.vue";
 import { fetchWithAuth } from "@/api/http";
 import CommentsPreviewDialog from "./CommentsPreviewDialog.vue";
 import { useSpcodeProjectStatus } from "@/composables/useSpcodeProjectStatus";
@@ -916,13 +942,12 @@ import { useSpcodeOperationProgress } from "@/composables/useSpcodeOperationProg
 import {
   ProjectLoadError,
   useSpcodeSilentOps,
-  clearSessionLoadedTag,
-} from "@/composables/useSpcodeProjectAutoLoad";
+} from "@/composables/useSpcodeSilentOps";
 import { useToastStore } from "@/stores/toast";
 import { useFileComments } from "@/composables/useFileComments";
 import { useFileReferences } from "@/composables/useFileReferences";
 import { useConfirmDialog } from "@/utils/confirmDialog";
-import { useSpcodeProjectLoad } from "@/composables/useSpcodeProjectLoad";
+import { useSpcodePluginEnabled } from "@/composables/useSpcodePluginEnabled";
 import { useFileAccessMode } from "@/composables/useFileAccessMode";
 import type { FileAccessMode } from "@/composables/useFileAccessMode";
 import { attachmentPresentation } from "./attachmentPresentation";
@@ -1027,7 +1052,7 @@ const emit = defineEmits<{
   // so history shows what was queued.
   send: [skillNames: string[]];
   "send-command": [command: string];
-  "project-changed": [sessionId: string, path: string | null];
+  "project-changed": [sessionId: string, project: ChatWorkspace["project"]];
   stop: [];
   toggleStreaming: [];
   removeImage: [index: number];
@@ -1380,11 +1405,6 @@ const commandSuggestionLoading = ref(false);
 // is in flight (the prompt is rewritten right after it resolves).
 const skillAutoQueueBusy = ref(false);
 
-// Template ref to the spcode project-load dialog. The dialog is
-// mounted at the ChatInput level (outside any popover) so this ref
-// is always populated as soon as `showSpcodeIndicator` is true. The
-// chip's click handler and the + menu's trigger both call its
-// exposed `openLoadDialog()` to surface the same dialog.
 const projectLoadDialogRef = ref<{
   openLoadDialog: () => void;
   closeLoadDialog: () => void;
@@ -1395,17 +1415,11 @@ const codegraphLoadDialogRef = ref<{
   closeLoadDialog: () => void;
 } | null>(null);
 
-// Unified visibility gate for the spcode project-load entry points —
-// the "加载项目" chip in this component AND the "+" popover menu's
-// "加载项目目录" item (in :class:`ProjectLoadMenuItem`) — read from
-// the same composable so the two can never disagree. The gate is the
-// AND of:
-//   1. the spcode plugin is currently enabled (`activated === true`),
-//   2. at least one `/project*` command is registered.
-// See :func:`useSpcodeProjectLoad` for the full rationale.
-const { isProjectLoadAvailable, refreshPluginState } =
-  useSpcodeProjectLoad(allCommands);
-const showSpcodeIndicator = computed(() => isOrdinaryUser.value ? spcodeStatus.status.value.loaded : isProjectLoadAvailable.value);
+const { activated: spcodeEnabled, refresh: refreshPluginState } = useSpcodePluginEnabled();
+const spcodeStatus = useSpcodeProjectStatus();
+const showProjectIndicator = computed(() =>
+  !unavailableProject.value && !failedWorktree.value && (!isOrdinaryUser.value || spcodeStatus.status.value.loaded),
+);
 
 // Singleton state for the file access mode chip (full / readonly /
 // workspace), keyed per-umo by AstrBot core. Exposed here so the
@@ -1421,6 +1435,55 @@ const currentSessionUmo = computed<string | null>(() => {
   if (!session) return null;
   return buildWebchatUmoDetails(session.session_id, Boolean(session.is_group))
     .umo;
+});
+const unavailableSelection = computed(() => {
+  if (isSubagent.value || !props.sessionId) return null;
+  const status = spcodeStatus.status.value;
+  const origin = currentSessionUmo.value || buildWebchatUmoDetails(props.sessionId).umo;
+  return status.umo === origin && status.unavailable ? { ...status, umo: origin } : null;
+});
+const unavailableProject = computed(() =>
+  unavailableSelection.value?.unavailable === "project" ? unavailableSelection.value.project : null,
+);
+const failedWorktree = computed(() =>
+  unavailableSelection.value?.unavailable === "worktree" ? unavailableSelection.value : null,
+);
+
+async function recoverWorkspace(path?: string) {
+  const sessionId = props.sessionId;
+  const project = unavailableProject.value;
+  const umo = spcodeStatus.status.value.umo;
+  if (projectOpBusy.value || !sessionId || !project || !umo) return;
+  const revision = accountSessionRevision.value;
+  projectOpBusy.value = true;
+  try {
+    if (path) {
+      const result = await chatApi.updateProject(project.project_id, {
+        workspace_type: "custom",
+        workspace_path: path,
+      });
+      assertCurrentAccount(revision);
+      if (result.data.status !== "ok") throw new Error(result.data.message || tm("project.recovery.failed"));
+    }
+    const state = await spcodeStatus.refresh(umo, true);
+    assertCurrentAccount(revision);
+    if (!state.loaded || !state.project) throw new Error(tm("project.recovery.failed"));
+    emit("project-changed", sessionId, state.project);
+  } catch (error) {
+    if (revision === accountSessionRevision.value) {
+      toastStore.add({ message: (error as Error).message || tm("project.recovery.failed"), color: "error" });
+    }
+  } finally {
+    projectOpBusy.value = false;
+  }
+}
+
+const pendingDirectory = computed(() => {
+  if (isSubagent.value || !props.isRunning || !props.sessionId) return null;
+  const { umo, cwd, runningCwd } = spcodeStatus.status.value;
+  if (!cwd || !runningCwd || cwd === runningCwd) return null;
+  const origin = currentSessionUmo.value || buildWebchatUmoDetails(props.sessionId).umo;
+  return umo === origin ? { current: runningCwd, next: cwd } : null;
 });
 const wakePrefixes = ref<string[]>(["/"]);
 const currentConfigId = ref((props.configId as string) || "default");
@@ -2064,52 +2127,6 @@ async function fetchCommands() {
 }
 
 /**
- * Best-effort detection of `/project load|unload` at the start of
- * `text`, used to update the spcode chip *before* the bot's response
- * arrives. The path parser is intentionally lenient — the
- * authoritative state is re-fetched via ``onStreamEnd`` in Chat.vue
- * once the bot's response completes, so any drift between the
- * optimistic value and the server's truth is corrected within a
- * few hundred milliseconds.
- *
- * Path-extraction rules (mirrors ProjectLoadDialog.buildLoadCommand):
- *   - Wake prefix is any single non-space token at the start
- *     (`/`, `!`, etc., or whatever the user's wakePrefixes say).
- *   - After `project load` we take the rest of the line, trimmed.
- *   - If the rest is wrapped in double quotes (the dialog auto-quotes
- *     whitespace-containing paths), the quotes are stripped.
- *
- * Args:
- *   text: The exact command string submitted to the chat.
- */
-function applyOptimisticProjectStatus(text: string): void {
-  // Session identity is required to write optimistically; without it
-  // (brand-new chat) there is nothing to attach the state to.
-  if (!props.currentSession) return;
-  const umo = buildWebchatUmoDetails(
-    props.currentSession.session_id,
-    Boolean(props.currentSession.is_group),
-  ).umo;
-  const trimmed = text.trim();
-  // load: <prefix>project load <path...>
-  const loadMatch = trimmed.match(/^\S+\s+project\s+load\s+(\S[\s\S]*)$/);
-  if (loadMatch) {
-    let path = loadMatch[1].trim();
-    if (path.length >= 2 && path.startsWith('"') && path.endsWith('"')) {
-      path = path.slice(1, -1);
-    }
-    if (path) {
-      spcodeStatus.setLoaded(umo, path);
-    }
-    return;
-  }
-  // unload: <prefix>project unload (optionally followed by an arg)
-  if (/^\S+\s+project\s+unload(?:\s|$)/.test(trimmed)) {
-    spcodeStatus.setUnloaded(umo);
-  }
-}
-
-/**
  * Send button click handler. Applies optimistic codegraph updates
  * before emitting the send event.
  */
@@ -2193,79 +2210,36 @@ function applyOptimisticCodegraphStatus(text: string): void {
   }
 }
 
-/**
- * Handle a spcode project-load dialog submission: dispatch the silent
- * webapi call (no chat-history pollution).
- *
- * Project load no longer runs multi-minute codegraph / AGENTS.md
- * generation steps, so it does not start the operation-progress poller
- * and produces no chip bubble. A local busy flag still locks sending
- * while the system prompt is being rewritten.
- *
- * Fallback: without a current session there is no umo to address the
- * silent POST at, so we keep the previous behavior — write the legacy
- * command text into the prompt and emit `send` (Chat.vue.sendSystemCommand
- * creates the session lazily).
- */
-async function handleProjectLoadSubmit(
-  payload: ProjectLoadSubmitPayload,
-): Promise<void> {
+async function handleProjectLoadSubmit(payload: ProjectLoadSubmitPayload): Promise<void> {
+  if (projectOpBusy.value) return;
   const session = props.currentSession;
   if (!session && !props.sessionId && payload.mode === "unload") {
     emit("project-changed", "", null);
     return;
   }
-  if (!session && (!props.ensureProjectSession || payload.mode === "codegraph" || payload.mode === "codegraph-init")) {
-    if (payload.mode === "codegraph" || payload.mode === "codegraph-init") {
-      applyOptimisticCodegraphStatus(payload.legacyText);
-    } else {
-      applyOptimisticProjectStatus(payload.legacyText);
-    }
+  if (!session && "legacyText" in payload) {
+    applyOptimisticCodegraphStatus(payload.legacyText);
     localPrompt.value = payload.legacyText;
     sendMessage();
     return;
   }
-  let sessionId: string;
-  try {
-    sessionId = session?.session_id ?? props.sessionId ?? await props.ensureProjectSession!();
-  } catch (err) {
-    toastStore.add({ message: String((err as Error)?.message ?? err), color: "error" });
-    return;
-  }
-  const umo = buildWebchatUmoDetails(sessionId, Boolean(session?.is_group)).umo;
   const locksSend = payload.mode === "project" || payload.mode === "unload";
   if (locksSend) projectOpBusy.value = true;
   try {
-    if (payload.mode === "unload") {
-      operationProgress.startPolling(umo);
-      if (spcodeStatus.status.value.umo !== umo || spcodeStatus.status.value.loaded) {
-        await silentOps.silentUnload(umo);
-      }
-      // 2026-09-01: manual unload invalidates the "already loaded" tag.
-      clearSessionLoadedTag(sessionId);
-      emit("project-changed", sessionId, null);
+    const sessionId = session?.session_id ?? (props.sessionId || await props.ensureProjectSession?.());
+    if (!sessionId) throw new Error(tm("project.createSessionFailed"));
+    const umo = buildWebchatUmoDetails(sessionId, Boolean(session?.is_group)).umo;
+    if (payload.mode === "project" || payload.mode === "unload") {
+      const project = await spcodeStatus.change(umo, payload.mode === "project" ? payload.path : null);
+      emit("project-changed", sessionId, project);
     } else if (payload.mode === "codegraph-init") {
-      // codegraph init 后端最长 300s + --force 重试 180s,轮询预算单独放大。
       operationProgress.startPolling(umo, 600_000);
-      await silentOps.silentCodegraphInit(umo, payload.path!);
-      await codegraphStatus.refresh();
-    } else if (payload.mode === "codegraph") {
-      operationProgress.startPolling(umo);
-      await silentOps.silentCodegraphSet(umo, payload.path!);
+      await silentOps.silentCodegraphInit(umo, payload.path);
       await codegraphStatus.refresh();
     } else {
-      const result = await silentOps.silentLoadDirectory({
-        umo,
-        directory: payload.path!,
-        force: payload.force,
-      });
-      // 2026-09-01: manual load may point at a directory other than the
-      // project binding; drop the tag so the next auto-load re-evaluates
-      // against the binding (the backend idempotent check keeps it cheap).
-      clearSessionLoadedTag(sessionId);
-      if (result.loaded) {
-        emit("project-changed", sessionId, result.directory || payload.path!);
-      }
+      operationProgress.startPolling(umo);
+      await silentOps.silentCodegraphSet(umo, payload.path);
+      await codegraphStatus.refresh();
     }
   } catch (err) {
     // The chip's failed state + detail popover come from the progress ref;
@@ -2283,8 +2257,6 @@ async function handleProjectLoadSubmit(
     });
   } finally {
     if (locksSend) projectOpBusy.value = false;
-    // Authoritative chip state, whatever the outcome.
-    await spcodeStatus.refresh(umo);
   }
 }
 
@@ -2594,55 +2566,15 @@ function openCodegraphLoadDialog(): void {
   focusInput();
 }
 
-// Pull the spcode status API into scope. The watcher fires an initial
-// status fetch once the unified visibility gate (plugin enabled AND
-// /project* command present) flips to true. Same shape as before, just
-// reading from the unified composable.
-const spcodeStatus = useSpcodeProjectStatus();
-// Silent-operation driver + clients for the project-load dialog (2026-08-06).
 const operationProgress = useSpcodeOperationProgress();
-// Send lock (2026-08-07): block sending while a project load/unload is
-// rewriting the system prompt, to keep prompt-cache continuity. The local
-// flag covers the manual dialog path, which no longer polls progress
-// (project load is a single fast AGENTS.md read).
 const projectOpBusy = ref(false);
 const sendLocked = computed(
   () => isSubagent.value
     ? props.disabled || props.sendDisabled || props.activeUploads.length > 0
-    : !isOrdinaryUser.value && (projectOpBusy.value || operationProgress.isProjectOpRunning.value),
+    : projectOpBusy.value,
 );
 const silentOps = useSpcodeSilentOps();
 const toastStore = useToastStore();
-watch(
-  showSpcodeIndicator,
-  async (visible) => {
-    if (visible) {
-      // Bug fix (2026-06-23, elecvoid243): pass the resolved umo so the
-      // backend queries THIS session's loaded project (not the global
-      // "most-recently-loaded" fallback). Mirrors the Chat.vue watchers
-      // and the plan-mode refresh pattern below.
-      if (!props.currentSession) {
-        // Bug fix (2026-08-15, elecvoid243): with no session there is
-        // no umo to address the request at, and a bare refresh() makes
-        // the backend return the most-recently-loaded project across
-        // ALL umos — the previous session's project. That is exactly
-        // the window right after "new chat" is clicked (the session is
-        // only created on the first send), so the chip would keep
-        // showing the previous session's project until then. Reset to
-        // the empty state instead.
-        spcodeStatus.reset();
-        return;
-      }
-      const umo = buildWebchatUmoDetails(
-        props.currentSession.session_id,
-        Boolean(props.currentSession.is_group),
-      ).umo;
-      await spcodeStatus.refresh(umo);
-    }
-  },
-  { immediate: false },
-);
-
 // Singleton codegraph MCP status. Authoritative refresh is driven by
 // ``Chat.vue:onStreamEnd`` (same hook that refreshes project status and
 // plan mode), so the chip catches up the moment the bot finishes
@@ -2657,18 +2589,18 @@ const vivadoStatus = useSpcodeVivadoStatus();
 // Fallback sync path for the case where another client / the bot itself
 // mutates codegraph state while this tab is in the background. When
 // the user brings the tab back to the foreground we re-query the
-// authoritative state. ``showSpcodeIndicator`` gates the refresh so
+// authoritative state. ``spcodeEnabled`` gates the refresh so
 // we never issue a request for users who have the spcode plugin off
 // (or who have already logged out / unmounted this component).
 const onVisibilityChange = () => {
-  if (!isOrdinaryUser.value && document.visibilityState === "visible" && showSpcodeIndicator.value) {
+  if (!isOrdinaryUser.value && document.visibilityState === "visible" && spcodeEnabled.value) {
     void codegraphStatus.refresh();
   void tcMemoryStatus.refresh();
     void vivadoStatus.refresh();
   }
 };
 watch(
-  showSpcodeIndicator,
+  spcodeEnabled,
   async (visible) => {
     if (visible && !isOrdinaryUser.value) {
       await codegraphStatus.refresh();
@@ -2715,25 +2647,15 @@ onMounted(() => {
   // Preload commands only for adapted accounts.
   fetchCommands();
   nextTick(autoResize);
-  // 预加载 spcode 插件启用状态。`useSpcodeProjectLoad` 是单例,
-  // 这里先 fetch 一次以便 onMounted 后 chip / 菜单的可见性判断
-  // 不会因为插件状态尚未拉取而误判为"未启用"。后续 onMounted
-  // 触发的 fetchCommands() 拿到 commands 列表后,两个判断
-  // (activated + hasProjectTreeCommand) 都已经 ready。
   void refreshPluginState();
-  // Initial codegraph status fetch: the watcher above (immediate: false)
-  // only fires on transition, so on first mount — when showSpcodeIndicator
-  // may already be true — we need an explicit call to guarantee the chip
-  // has data to render on first paint.
-  void codegraphStatus.refresh();
   void tcMemoryStatus.refresh();
   // Live polling every 30 s so the chip stays in sync when codegraph
   // state changes externally (e.g. the user toggles it via another
   // client or the bot restarts its MCP server). The interval is gated
-  // by showSpcodeIndicator inside the callback so it is a no-op when
+  // by spcodeEnabled inside the callback so it is a no-op when
   // the spcode plugin is not active.
   codegraphPollTimer = window.setInterval(() => {
-    if (showSpcodeIndicator.value) {
+    if (spcodeEnabled.value) {
       void codegraphStatus.refresh();
   void tcMemoryStatus.refresh();
     }
@@ -2816,6 +2738,22 @@ defineExpose({
   display: flex;
   align-items: center;
   gap: 8px;
+}
+.workspace-switch {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 3px 10px;
+  margin: 4px auto;
+  max-width: var(--chat-content-max-width, 960px);
+  width: var(--chat-content-width, 80%);
+  padding: 6px 10px;
+  background: rgba(var(--v-theme-primary), 0.08);
+  border-radius: 8px;
+  font-size: 12px;
+  pointer-events: auto;
+}
+.workspace-switch code {
+  overflow-wrap: anywhere;
 }
 .input-area__status-row {
   align-items: center;

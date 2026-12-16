@@ -1,90 +1,37 @@
-// dashboard/src/composables/useSpcodeDirectoryBrowser.spec.ts
-// Author: elecvoid243, 2026-08-15
-//
-// Unit tests for the directory-browser controller: listing/filtering,
-// home/up navigation, root detection, breadcrumbs, truncation and error
-// propagation. All API access goes through the mocked pluginExtensionApi
-// (called as get(endpoint, { params: { path } })).
-
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const getMock = vi.fn();
 vi.mock("@/api/v1", () => ({
-  pluginExtensionApi: {
-    get: (...args: unknown[]) => getMock(...args),
-    post: vi.fn(),
+  chatApi: {
+    browseHostDirectories: (...args: unknown[]) => getMock(...args),
   },
 }));
 
 import {
   parentOf,
   buildBreadcrumbs,
-  useSpcodeDirectoryBrowser,
-} from "./useSpcodeDirectoryBrowser";
+  useDirectoryBrowser,
+} from "./useDirectoryBrowser";
 
-type Browser = ReturnType<typeof useSpcodeDirectoryBrowser>;
-
-function withSetup<T>(fn: () => T): T {
-  // The composable only creates refs/functions (no component-context deps),
-  // so it can be invoked directly without a mounted component.
-  return fn();
+function dirEntry(name: string, path: string) {
+  return { name, path };
 }
 
-function dirEntry(name: string, path: string): Record<string, unknown> {
-  return {
-    path,
-    name,
-    type: "directory",
-    size: null,
-    mtime: 0,
-    is_symlink: false,
-  };
-}
-function fileEntry(name: string, path: string): Record<string, unknown> {
-  return { path, name, type: "file", size: 10, mtime: 0, is_symlink: false };
-}
 function dirResponse(
   path: string,
-  entries: Record<string, unknown>[],
-  extra: Partial<{ truncated: boolean }> = {},
+  entries: ReturnType<typeof dirEntry>[],
+  { truncated = false } = {},
 ) {
-  return {
-    data: {
-      status: "ok",
-      data: {
-        type: "directory",
-        path,
-        entry_count: entries.length,
-        truncated: extra.truncated ?? false,
-        max_entries: 1000,
-        reason: null,
-        elapsed_ms: 1,
-        entries,
-      },
-    },
-  };
+  return { data: { status: "ok", data: { path, entries, truncated } } };
 }
 
-/**
- * Route the mocked pluginExtensionApi.get by endpoint, extracting the real
- * path from config.params.path for file-browser calls.
- */
 function mockApi(
   listing: (path: string) => unknown,
   home = "/home/user",
   drivesList: string[] = ["C:\\"],
 ) {
-  getMock.mockImplementation(
-    (endpoint: string, config?: { params?: { path?: string } }) => {
-      if (endpoint === "spcode/home-directory") {
-        return Promise.resolve({ data: { data: { home } } });
-      }
-      if (endpoint === "spcode/drives") {
-        return Promise.resolve({ data: { data: { drives: drivesList } } });
-      }
-      const path = config?.params?.path ?? "";
-      return Promise.resolve(listing(path));
-    },
+  getMock.mockImplementation(async ({ path = home, drives }) =>
+    drives ? { data: { data: { drives: drivesList } } } : listing(path),
   );
 }
 
@@ -92,16 +39,10 @@ beforeEach(() => {
   getMock.mockReset();
 });
 
-describe("useSpcodeDirectoryBrowser navigation", () => {
-  it("goHome fetches home-directory then lists it, keeping only directories", async () => {
-    mockApi(() =>
-      dirResponse("/home/user", [
-        dirEntry("proj", "/home/user/proj"),
-        fileEntry("notes.txt", "/home/user/notes.txt"),
-        { ...dirEntry("link", "/home/user/link"), type: "symlink" },
-      ]),
-    );
-    const result = withSetup(() => useSpcodeDirectoryBrowser());
+describe("useDirectoryBrowser navigation", () => {
+  it("opens the host home directory by default", async () => {
+    mockApi(() => dirResponse("/home/user", [dirEntry("proj", "/home/user/proj")]));
+    const result = useDirectoryBrowser();
     await result.goHome();
     expect(result.currentPath.value).toBe("/home/user");
     expect(result.entries.value).toHaveLength(1);
@@ -115,7 +56,7 @@ describe("useSpcodeDirectoryBrowser navigation", () => {
       "C:\\Users",
       ["C:\\", "D:\\"],
     );
-    const result = withSetup(() => useSpcodeDirectoryBrowser());
+    const result = useDirectoryBrowser();
     await result.goHome();
     expect(result.currentPath.value).toBe("C:\\Users");
     // Not a root yet → goUp moves to the drive root "C:\".
@@ -134,7 +75,7 @@ describe("useSpcodeDirectoryBrowser navigation", () => {
 
   it("goUp is a no-op at the POSIX root", async () => {
     mockApi((path) => dirResponse(path, []), "/");
-    const result = withSetup(() => useSpcodeDirectoryBrowser());
+    const result = useDirectoryBrowser();
     await result.goHome();
     expect(result.currentPath.value).toBe("/");
     expect(result.canGoUp.value).toBe(false);
@@ -149,7 +90,7 @@ describe("useSpcodeDirectoryBrowser navigation", () => {
       "D:\\",
       "E:\\",
     ]);
-    const result = withSetup(() => useSpcodeDirectoryBrowser());
+    const result = useDirectoryBrowser();
     await result.goHome();
     await result.openComputer();
     expect(result.computerMode.value).toBe(true);
@@ -158,7 +99,7 @@ describe("useSpcodeDirectoryBrowser navigation", () => {
   });
 
   it("isAtRoot detects POSIX root and Windows drive roots", () => {
-    const result = withSetup(() => useSpcodeDirectoryBrowser());
+    const result = useDirectoryBrowser();
     result.currentPath.value = "/";
     expect(result.isAtRoot.value).toBe(true);
     result.currentPath.value = "C:/";
@@ -171,16 +112,26 @@ describe("useSpcodeDirectoryBrowser navigation", () => {
 
   it("builds Windows breadcrumbs with cumulative paths", async () => {
     mockApi((path) => dirResponse(path, []));
-    const result = withSetup(() => useSpcodeDirectoryBrowser());
+    const result = useDirectoryBrowser();
     await result.list("C:\\Users\\foo");
     const crumbs = result.breadcrumbs.value;
     expect(crumbs.map((c) => c.label)).toEqual(["C:\\", "Users", "foo"]);
     expect(crumbs[2].path).toBe("C:\\Users\\foo\\");
   });
 
+  it("keeps a Windows network share intact when navigating up", async () => {
+    mockApi((path) => dirResponse(path, []));
+    const browser = useDirectoryBrowser();
+    await browser.list("\\\\server\\share\\repo");
+    expect(browser.breadcrumbs.value[0].path).toBe("\\\\server\\share\\");
+    await browser.goUp();
+    expect(browser.currentPath.value).toBe("\\\\server\\share\\");
+    expect(parentOf(browser.currentPath.value)).toBeNull();
+  });
+
   it("builds POSIX breadcrumbs root-first", async () => {
     mockApi((path) => dirResponse(path, []));
-    const result = withSetup(() => useSpcodeDirectoryBrowser());
+    const result = useDirectoryBrowser();
     await result.list("/home/foo");
     const crumbs = result.breadcrumbs.value;
     expect(crumbs.map((c) => c.label)).toEqual(["/", "home", "foo"]);
@@ -190,9 +141,9 @@ describe("useSpcodeDirectoryBrowser navigation", () => {
 
   it("propagates a backend error reason", async () => {
     mockApi(() => ({
-      data: { data: { type: null, path: "/x", reason: "path_not_found" } },
+      data: { status: "error", message: "path_not_found" },
     }));
-    const result = withSetup(() => useSpcodeDirectoryBrowser());
+    const result = useDirectoryBrowser();
     await result.list("/x");
     expect(result.error.value).toBe("path_not_found");
     expect(result.entries.value).toHaveLength(0);
@@ -202,16 +153,16 @@ describe("useSpcodeDirectoryBrowser navigation", () => {
     mockApi(() =>
       dirResponse("/big", [dirEntry("a", "/big/a")], { truncated: true }),
     );
-    const result = withSetup(() => useSpcodeDirectoryBrowser());
+    const result = useDirectoryBrowser();
     await result.list("/big");
     expect(result.truncated.value).toBe(true);
   });
 
-  it("openEntry only enters directories", async () => {
+  it("enters the selected directory", async () => {
     mockApi((path) => dirResponse(path, [dirEntry("child", `${path}/child`)]));
-    const result = withSetup(() => useSpcodeDirectoryBrowser());
+    const result = useDirectoryBrowser();
     await result.list("/base");
-    await result.openEntry(result.entries.value[0]);
+    await result.list(result.entries.value[0].path);
     expect(result.currentPath.value).toBe("/base/child");
   });
 });
@@ -225,21 +176,20 @@ describe("host picker lifecycle", () => {
 
   it("ignores a late folder result after switching to drives", async () => {
     let resolve!: (value: unknown) => void;
-    getMock.mockImplementation((route: string) =>
-      route === "spcode/drives"
+    getMock.mockImplementation(({ drives }) =>
+      drives
         ? Promise.resolve({ data: { data: { drives: ["C:/", "G:/"] } } })
         : new Promise((done) => {
             resolve = done;
           }),
     );
-    const browser = useSpcodeDirectoryBrowser(true);
+    const browser = useDirectoryBrowser();
     const pending = browser.list("G:/slow");
     await browser.openComputer();
     resolve(dirResponse("G:/slow", []));
     await pending;
     expect(browser.computerMode.value).toBe(true);
     expect(browser.drives.value).toEqual(["C:/", "G:/"]);
-    expect(getMock.mock.calls[0][1].params.scope).toBe("host");
   });
 
   it("does not apply home navigation after the picker closes", async () => {
@@ -250,41 +200,13 @@ describe("host picker lifecycle", () => {
           resolve = done;
         }),
     );
-    const browser = useSpcodeDirectoryBrowser(true);
+    const browser = useDirectoryBrowser();
     const pending = browser.goHome();
     browser.cancel();
-    resolve({ data: { data: { home: "C:/Users/example" } } });
+    resolve(dirResponse("C:/Users/example", []));
+    expect(browser.currentPath.value).toBe("");
     await pending;
     expect(getMock).toHaveBeenCalledTimes(1);
     expect(browser.loading.value).toBe(false);
-  });
-});
-
-describe("host non-directory fallback", () => {
-  it("still falls back to the parent of a legitimate file response", async () => {
-    getMock.mockImplementation(
-      async (_route: string, config: { params: { path: string } }) =>
-        config.params.path.endsWith(".txt")
-          ? {
-              data: {
-                status: "ok",
-                data: {
-                  type: "file",
-                  path: config.params.path,
-                  name: "file.txt",
-                  content: "text",
-                },
-              },
-            }
-          : dirResponse(config.params.path, []),
-    );
-    const browser = useSpcodeDirectoryBrowser(true);
-    await browser.list("C:/fixture/file.txt");
-    expect(browser.currentPath.value).toBe("C:/fixture");
-    expect(browser.error.value).toBeNull();
-    expect(getMock.mock.calls.map((call) => call[1].params)).toEqual([
-      { path: "C:/fixture/file.txt", scope: "host" },
-      { path: "C:/fixture", scope: "host" },
-    ]);
   });
 });

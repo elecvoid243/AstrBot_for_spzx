@@ -7,9 +7,9 @@
 //
 // Author: elecvoid243
 
-import { mount, type VueWrapper } from "@vue/test-utils";
+import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { defineComponent, nextTick, type PropType } from "vue";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import ProjectDialog, { type Project } from "./ProjectDialog.vue";
 import { useProjectPathHistory } from "@/composables/useProjectPathHistory";
 
@@ -25,11 +25,11 @@ const textFieldStub = defineComponent({
   },
   emits: ["update:modelValue"],
   template: `
-    <input
+    <div><input
       :data-testid="label"
       :value="modelValue"
       @input="$emit('update:modelValue', $event.target.value)"
-    />
+    /><slot name="append-inner" /></div>
   `,
 });
 
@@ -57,12 +57,10 @@ const selectStub = defineComponent({
   `,
 });
 
-const directoryBrowserStub = defineComponent({
-  name: "ProjectDirectoryBrowser",
-  props: { modelValue: { type: Boolean, default: false } },
-  emits: ["update:modelValue", "select"],
-  template: `<span />`,
-});
+const browse = vi.fn();
+vi.mock("@/api/v1", () => ({
+  chatApi: { browseHostDirectories: (...args: unknown[]) => browse(...args) },
+}));
 
 const stubs = {
   "v-dialog": dialogStub,
@@ -83,7 +81,8 @@ const stubs = {
     props: { disabled: { type: Boolean, default: false } },
     template: "<button :disabled='disabled'><slot /></button>",
   },
-  ProjectDirectoryBrowser: directoryBrowserStub,
+  "v-icon": true,
+  "v-progress-circular": true,
 };
 
 async function mountDialog(project: Project | null = null) {
@@ -114,6 +113,20 @@ async function fillAndSave(
 }
 
 describe("ProjectDialog workspace path", () => {
+  it("offers only shared modes and clears custom paths for managed projects", async () => {
+    const wrapper = await mountDialog();
+    expect(wrapper.findAll("option").map(option => option.attributes("value"))).toEqual(["project", "custom"]);
+    await wrapper.get('[data-testid="项目名称"]').setValue("demo");
+    await wrapper.get('[data-testid="工作区路径"]').setValue("C:/unused");
+    await wrapper.get("select").setValue("project");
+    expect(wrapper.find('[data-testid="工作区路径"]').exists()).toBe(false);
+    await wrapper.findAll("button").find(button => button.text().trim() === "保存")!.trigger("click");
+    expect(wrapper.emitted("save")![0][0]).toMatchObject({
+      workspace_type: "project",
+      workspace_path: "",
+    });
+  });
+
   it("submits only the workspace fields (no legacy load-step flags)", async () => {
     const wrapper = await mountDialog();
 
@@ -129,7 +142,7 @@ describe("ProjectDialog workspace path", () => {
   });
 
   it("opens an existing custom project without resurrecting legacy flags", async () => {
-    const wrapper = await mountDialog({
+    const legacyProject = {
       project_id: "p-1",
       title: "demo",
       workspace_type: "custom",
@@ -138,7 +151,8 @@ describe("ProjectDialog workspace path", () => {
       spcode_no_codegraph: false,
       created_at: "",
       updated_at: "",
-    });
+    } as const;
+    const wrapper = await mountDialog(legacyProject);
 
     expect(wrapper.findAll('input[type="checkbox"]')).toHaveLength(0);
     const payload = await fillAndSave(wrapper);
@@ -167,4 +181,34 @@ describe("ProjectDialog workspace path", () => {
     await fillAndSave(wrapper, "C:/projects/another");
     expect(recentPaths.value[0]).toBe("C:/projects/another");
   });
+});
+
+it("lets an administrator pick a host directory and save before creating a session", async () => {
+  localStorage.setItem("role", "admin");
+  try {
+    browse.mockResolvedValueOnce({
+      data: { status: "ok", data: {
+        path: "/home",
+        entries: [{ name: "demo", path: "/home/demo" }],
+      } },
+    });
+    const wrapper = await mountDialog();
+    await wrapper.get('[data-testid="项目名称"]').setValue("demo");
+    await wrapper.get('[data-testid="browse-directory"]').trigger("click");
+    await flushPromises();
+    await wrapper.get(".dir-item").trigger("click");
+    await wrapper.get('[data-testid="dir-confirm"]').trigger("click");
+    expect((wrapper.get('[data-testid="工作区路径"]').element as HTMLInputElement).value).toBe("/home/demo");
+    await wrapper.findAll("button").find(button => button.text().trim() === "保存")!.trigger("click");
+    expect(wrapper.emitted("save")![0][0]).toMatchObject({
+      workspace_type: "custom", workspace_path: "/home/demo",
+    });
+  } finally {
+    localStorage.removeItem("role");
+  }
+});
+
+it("hides host browsing without administrator privileges", async () => {
+  const wrapper = await mountDialog();
+  expect(wrapper.find('[data-testid="browse-directory"]').exists()).toBe(false);
 });

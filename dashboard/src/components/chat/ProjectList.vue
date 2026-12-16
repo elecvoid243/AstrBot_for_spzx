@@ -567,13 +567,9 @@ export interface Project {
   title: string;
   emoji?: string;
   description?: string;
-  workspace_type?: "session" | "project" | "custom";
+  workspace_type?: "project" | "custom";
   workspace_path?: string | null;
   resolved_workspace_path?: string | null;
-  /** Legacy silent-load switch; always on since 2026-09-09 (not read). */
-  spcode_auto_load?: boolean;
-  spcode_no_agentsmd?: boolean;
-  spcode_no_codegraph?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -655,7 +651,7 @@ const emit = defineEmits<{
   editSessionTitle: [sessionId: string, title: string];
   /** 2026-09-17 session export: a project session row asked to export. */
   exportSession: [sessionId: string];
-  deleteSession: [sessionId: string, projectId: string];
+  requestSessionDeletion: [sessionId: string, title: string, projectId: string];
   toggleSessionChecked: [sessionId: string];
   /** 2026-08-13 session archive: a project session row asked to archive. */
   archiveSession: [sessionId: string, projectId: string];
@@ -1039,13 +1035,8 @@ async function handleDeleteProject(project: Project) {
   }
 }
 
-async function handleDeleteSession(projectId: string, session: ProjectSession) {
-  const message = tm("conversation.confirmDelete", {
-    name: sessionTitle(session),
-  });
-  if (await askForConfirmation(message, confirmDialog)) {
-    emit("deleteSession", session.session_id, projectId);
-  }
+function handleDeleteSession(projectId: string, session: ProjectSession) {
+  emit("requestSessionDeletion", session.session_id, sessionTitle(session), projectId);
 }
 
 /** 2026-08-13 session drag: only clear the row highlight once the pointer

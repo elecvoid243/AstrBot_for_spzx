@@ -10,6 +10,8 @@ import sys
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from astrbot.core.agent.message import Message, dump_messages_with_checkpoints
@@ -100,7 +102,7 @@ def _make_fake_context():
     return FakeContext()
 
 
-def _make_fake_event():
+def _make_fake_event(umo="test_platform:FriendMessage:u1"):
     from astrbot.core.platform.astr_message_event import AstrMessageEvent
     from astrbot.core.platform.message_type import MessageType
 
@@ -121,7 +123,7 @@ def _make_fake_event():
 
         @property
         def unified_msg_origin(self) -> str:
-            return "test_platform:FriendMessage:u1"
+            return umo
 
         def get_platform_name(self):
             return "test_platform"
@@ -207,3 +209,209 @@ def test_workspace_reminder_persists_into_history():
 
     persisted = dump_messages_with_checkpoints([message])
     assert "Current workspace" in str(persisted)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("runtime", ["local", "none"])
+async def test_project_instructions_follow_selected_directory(tmp_path, runtime):
+    """Only expose the selected project's existing root instructions.
+
+    Args:
+        tmp_path: Isolated database and project roots.
+        runtime: Local tools enabled or disabled.
+    """
+    from astrbot.core.db.sqlite import SQLiteDatabase
+
+    context = _make_fake_context()
+    db = SQLiteDatabase(str(tmp_path / "workspace.db"))
+    context._db = db
+    try:
+        await db.initialize()
+        session = await db.create_platform_session(
+            creator="alice", platform_id="webchat"
+        )
+        umo = f"webchat:FriendMessage:webchat!alice!{session.session_id}"
+        first, second = tmp_path / "module", tmp_path / "other"
+        first.mkdir()
+        second.mkdir()
+        (tmp_path / "AGENTS.md").write_text("outside rules", encoding="utf-8")
+        rules = first / "AGENTS.md"
+        text = "  保留原文\r\n  * Keep formatting.  \r\n"
+        rules.write_bytes(text.encode())
+        (first / "EXTRA_PROMPT.md").write_text("Project reminders.", encoding="utf-8")
+        provider = MagicMock(
+            provider_config={"id": "p1", "modalities": ["text", "tool_use"]}
+        )
+        for root in (first, second):
+            project = await db.create_chatui_project(
+                creator="alice",
+                title=root.name,
+                workspace_type="custom",
+                workspace_path=str(root),
+            )
+            await db.add_session_to_project(session.session_id, project.project_id)
+            result = await build_main_agent(
+                event=_make_fake_event(umo),
+                plugin_context=context,
+                provider=provider,
+                config=MainAgentBuildConfig(
+                    tool_call_timeout=120,
+                    computer_use_runtime=runtime,
+                    kb_agentic_mode=True,
+                    provider_settings={
+                        **CONFIG["provider_settings"],
+                        "computer_use_runtime": runtime,
+                    },
+                ),
+                apply_reset=False,
+            )
+            result.reset_coro.close()
+            req = result.provider_request
+            if runtime == "local":
+                assert any(
+                    f"Current workspace: `{root}`" in part.text
+                    for part in req.extra_user_content_parts
+                )
+            assert "separately for each target file" in req.system_prompt
+            assert "closest applicable directory" in req.system_prompt
+            assert "outside rules" not in req.system_prompt
+            if root == first:
+                assert req.system_prompt.count(text) == 1
+                assert str(rules) in req.system_prompt
+                assert "Project reminders." in req.system_prompt
+            else:
+                assert text not in req.system_prompt
+                assert "Project reminders." not in req.system_prompt
+                assert not list(second.iterdir())
+        assert rules.read_bytes() == text.encode()
+    finally:
+        await db.engine.dispose()
+
+
+@pytest.mark.parametrize("link", ["symlink", "hardlink"])
+def test_linked_instructions_cannot_expose_outside_files(tmp_path, monkeypatch, link):
+    """Reject indirect reads of files outside the selected workspace.
+
+    Args:
+        tmp_path: Temporary storage for the session and unrelated text.
+        monkeypatch: Redirect the session workspace.
+        link: Filesystem link type to exercise.
+    """
+    monkeypatch.setattr(
+        "astrbot.core.workspace.get_astrbot_workspaces_path", lambda: str(tmp_path)
+    )
+    root = tmp_path / "test_platform_FriendMessage_u1"
+    root.mkdir()
+    outside = tmp_path / "other.txt"
+    outside.write_text("unrelated private text", encoding="utf-8")
+    for name in ("AGENTS.md", "EXTRA_PROMPT.md"):
+        path = root / name
+        try:
+            if link == "symlink":
+                path.symlink_to(outside)
+            else:
+                path.hardlink_to(outside)
+        except OSError as exc:
+            pytest.skip(f"Cannot create {link}: {exc}")
+    req = _build_request()
+    assert "unrelated private text" not in req.system_prompt
+    assert any(str(root) in part.text for part in req.extra_user_content_parts)
+
+
+def test_root_instruction_cache_retries_and_rejects_redirects(monkeypatch, tmp_path):
+    """Only use the previous root rules after a safe, transient read failure.
+
+    Args:
+        monkeypatch: Redirect session storage.
+        tmp_path: Temporary session and unrelated file.
+    """
+    monkeypatch.setattr(
+        "astrbot.core.workspace.get_astrbot_workspaces_path", lambda: str(tmp_path)
+    )
+    root = tmp_path / "test_platform_FriendMessage_u1"
+    root.mkdir()
+    source = root / "AGENTS.md"
+    source.write_text("Valid root.", encoding="utf-8")
+    assert "Valid root." in _build_request().system_prompt
+    source.write_bytes(b"\xff")
+    stale = _build_request().system_prompt
+    assert "Valid root." in stale and "stale" in stale
+    source.unlink()
+    outside = tmp_path / "unrelated"
+    outside.write_text("Different project.", encoding="utf-8")
+    source.hardlink_to(outside)
+    redirected = _build_request().system_prompt
+    assert "Valid root." not in redirected
+    assert "Different project." not in redirected
+    assert "Warning" in redirected
+    source.unlink()
+    source.write_text("Refreshed.", encoding="utf-8")
+    assert "Refreshed." in _build_request().system_prompt
+    source.unlink()
+    deleted = _build_request().system_prompt
+    assert "no longer applies" in deleted
+    assert "Refreshed." not in deleted
+
+
+@pytest.mark.asyncio
+async def test_instructions_compaction_preserves_root_and_reloads_child(
+    monkeypatch, tmp_path
+):
+    """Retain a real system prompt and reload truncated child guidance on demand.
+
+    Args:
+        monkeypatch: Redirect session storage.
+        tmp_path: Isolated session workspace.
+    """
+    from types import SimpleNamespace
+
+    from astrbot.core.agent.context.truncator import ContextTruncator
+    from astrbot.core.agent.run_context import ContextWrapper
+    from astrbot.core.tools.computer_tools.fs import FileReadTool, FileWriteTool
+
+    monkeypatch.setattr(
+        "astrbot.core.workspace.get_astrbot_workspaces_path", lambda: str(tmp_path)
+    )
+    root = tmp_path / "test_platform_FriendMessage_u1"
+    folder = root / "app"
+    folder.mkdir(parents=True)
+    (root / "AGENTS.md").write_text("Root conventions.", encoding="utf-8")
+    (folder / "AGENTS.md").write_text("Child conventions.", encoding="utf-8")
+    (folder / "a").write_text("before", encoding="utf-8")
+    req = await asyncio.to_thread(_build_request)
+    event = _make_fake_event()
+    event.role = "admin"
+    context = ContextWrapper(
+        context=SimpleNamespace(event=event, context=_make_fake_context(), extra={})
+    )
+    context.messages = [
+        Message(role="system", content=req.system_prompt),
+        Message(role="user", content="read"),
+    ]
+    read = await FileReadTool().call(context, path="app/a")
+    assert "Child conventions." in read and "Root conventions." not in read
+    context.messages.extend(
+        [
+            Message(role="assistant", content="reading"),
+            Message(role="tool", content=read, tool_call_id="read"),
+            Message(role="assistant", content="done"),
+            Message(role="user", content="write"),
+        ]
+    )
+    context.messages = ContextTruncator().truncate_by_turns(
+        context.messages, keep_most_recent_turns=1
+    )
+    assert "Root conventions." in context.messages[0].content
+    assert not any(
+        "Child conventions." in str(item.content) for item in context.messages
+    )
+    context.messages.insert(
+        1,
+        Message(
+            role="user", content="Summary: Child conventions.", _compaction_id="summary"
+        ),
+    )
+    result = await FileWriteTool().call(context, path="app/a", content="after")
+    assert "not executed" in result and "Child conventions." in result
+    assert "Root conventions." not in result
+    assert (folder / "a").read_text(encoding="utf-8") == "before"

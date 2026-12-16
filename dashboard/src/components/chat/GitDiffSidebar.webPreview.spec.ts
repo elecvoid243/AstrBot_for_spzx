@@ -16,7 +16,7 @@ const { getMock, postMock, prepareWorkspace } = vi.hoisted(() => ({
 
 vi.mock("@/api/v1", () => ({
   pluginExtensionApi: { get: getMock, post: postMock },
-  chatApi: { prepareWorkspace },
+  chatApi: { prepareWorkspace, getWorktrees: (umo: string) => getMock("chat/worktrees", { params: { umo } }) },
 }));
 
 vi.mock("vuetify", async (importOriginal) => {
@@ -112,7 +112,7 @@ beforeEach(() => {
         elapsed_ms: 1,
       });
     }
-    if (path === "spcode/git-worktrees") {
+    if (path === "chat/worktrees") {
       return okEnvelope({ worktrees: [] });
     }
     return okEnvelope({});
@@ -125,7 +125,6 @@ beforeEach(() => {
     umo: "session:test",
     allLoadedCount: 1,
     fetchedAt: 1,
-    bootId: null,
     agentsMd: false,
   };
 });
@@ -134,10 +133,11 @@ describe("GitDiffSidebar web preview tab", () => {
   it("hides branch and worktree controls in both browser modes and restores them in Files", async () => {
     const getDefault = getMock.getMockImplementation()!;
     getMock.mockImplementation(async (path: string, ...args: unknown[]) => {
-      if (path === "spcode/git-worktrees") {
+      if (path === "chat/worktrees") {
         return okEnvelope({
           loaded: true,
           directory: "F:/github/testproj",
+          umo: "session:test",
           worktrees: [{ path: "F:/github/testproj", branch: "all", is_main: true }],
         });
       }
@@ -443,7 +443,7 @@ describe("GitDiffSidebar web preview tab", () => {
               reason: null,
             });
           }
-          if (path === "spcode/git-worktrees")
+          if (path === "chat/worktrees")
             return okEnvelope({ worktrees: [] });
           if (path === "spcode/git-diff")
             return okEnvelope({
@@ -784,4 +784,42 @@ describe("host citation retry", () => {
       wrapper.unmount();
     },
   );
+});
+
+it.each(["C:/repo", "D:/review"])("browses only the corresponding project module in %s", async (root) => {
+  const status = useSpcodeProjectStatus().status;
+  status.value = { ...status.value, directory: "C:/repo/ui", activeWorktree: "D:/review", cwd: "D:/review/ui" };
+  localStorage.setItem(VIEW_MODE_STORAGE_KEY, "files");
+  const selectionKey="astrbot.spcode.gitDiffSidebar.selectedWorktree";
+  localStorage.setItem(selectionKey, root === "C:/repo" ? "null" : root);
+  const getDefault = getMock.getMockImplementation()!;
+  getMock.mockImplementation(async (route: string, config?: { params?: { path?: string } }) => {
+    if (route === "chat/worktrees") return okEnvelope({
+      loaded:true, umo: "session:test", directory: "C:/repo/ui", active_worktree:"D:/review",
+      worktrees:[
+        { path: "C:/repo", branch:"main", is_main:true },
+        { path: "D:/review", branch:"review", is_main:false },
+      ],
+    });
+    if (route === "spcode/file-browser") return okEnvelope({type:"directory",path:config?.params?.path,entries:[]});
+    return getDefault(route,config);
+  });
+  const wrapper = mount(GitDiffSidebar, {
+    props: { modelValue: true },
+    global: { stubs: { ...STUBS, FileBrowserView: false } },
+  });
+  try {
+    await flushPromises();
+    expect(wrapper.get(".git-diff-sidebar-path-text").text()).toBe(root+"/ui");
+    expect(getMock).toHaveBeenCalledWith("spcode/file-browser",expect.objectContaining({
+      params: expect.objectContaining({path:root+"/ui",worktree:root}),
+    }));
+    expect(getMock).toHaveBeenCalledWith("spcode/git-repo-check",expect.objectContaining({
+      params: expect.objectContaining({path:root+"/ui",worktree:root,umo:"session:test"}),
+    }));
+  } finally {
+    wrapper.unmount();
+    localStorage.removeItem(selectionKey);
+    localStorage.removeItem(VIEW_MODE_STORAGE_KEY);
+  }
 });

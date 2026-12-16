@@ -344,7 +344,7 @@
           @select-session="selectProjectSession"
           @edit-session-title="editProjectSessionTitle"
           @export-session="exportSidebarSession"
-          @delete-session="deleteProjectSession"
+          @request-session-deletion="confirmSessionDeletion"
           @toggle-session-checked="toggleSessionChecked(sessionRowKey({ session_id: $event }))"
           @archive-session="archiveProjectSession"
           @toggle-session-star="applySessionMark"
@@ -1070,7 +1070,7 @@
         :umo="currentUmo"
         @select-session="selectProjectSession"
         @edit-session-title="editProjectSessionTitle"
-        @delete-session="deleteProjectSession"
+        @request-session-deletion="confirmSessionDeletion"
         @create-session="createProjectSession"
       />
 
@@ -1422,6 +1422,8 @@
       </button>
     </div>
 
+    <SessionDeletionDialog ref="sessionDeletionDialog" />
+    <BranchWorkspaceDialog ref="branchWorkspaceDialog" />
     <ProjectDialog
       v-model="projectDialogOpen"
       :project="editingProject"
@@ -1631,6 +1633,8 @@ import {
 } from "@lucide/vue";
 import {
   chatApi,
+  type ChatWorkspace,
+  type ChatBranchWorkspace,
   llmSnapshotsApi,
   pluginExtensionApi,
   providerApi,
@@ -1640,17 +1644,9 @@ import { useSessionGoal } from "@/composables/useSessionGoal";
 import { useShellSessions } from "@/composables/useShellSessions";
 import "./chatScrollControls.css";
 import ShellSessionWindow from "@/components/chat/ShellSessionWindow.vue";
+import { useSpcodePluginEnabled } from "@/composables/useSpcodePluginEnabled";
 import { useSpcodeProjectStatus } from "@/composables/useSpcodeProjectStatus";
 import { provideSpcodeSession } from "@/composables/useSpcodeSession";
-import {
-  useSpcodeProjectAutoLoad,
-  ProjectLoadError,
-} from "@/composables/useSpcodeProjectAutoLoad";
-import {
-  isSessionLoadedTag,
-  markSessionLoadedTag,
-  clearSessionLoadedTag,
-} from "@/composables/useSpcodeProjectAutoLoad";
 import { useSpcodeCodegraphStatus } from "@/composables/useSpcodeCodegraphStatus";
 import { useSpcodeVivadoStatus } from "@/composables/useSpcodeVivadoStatus";
 import { useFileAccessMode } from "@/composables/useFileAccessMode";
@@ -1664,6 +1660,8 @@ import {
 } from "@/composables/contextCompressionNotice";
 import StyledMenu from "@/components/shared/StyledMenu.vue";
 import { useNextStepSuggestionStore } from "@/stores/nextStepSuggestion";
+import SessionDeletionDialog from "./SessionDeletionDialog.vue";
+import BranchWorkspaceDialog from "./BranchWorkspaceDialog.vue";
 import ProjectDialog, {
   type ProjectFormData,
 } from "@/components/chat/ProjectDialog.vue";
@@ -1761,7 +1759,6 @@ import { useSkillGuide } from "@/composables/useSkillGuide";
 import { useDragUpload } from "@/composables/useDragUpload";
 import { useProviderModelSelection } from "@/composables/useProviderModelSelection";
 import { useChatHeaderStore } from "@/stores/chatHeader";
-import { projectRelativePathStrict } from "@/composables/pathUtils";
 import { useCustomizerStore } from "@/stores/customizer";
 import ProviderChatCompletionPanel from "@/components/provider/ProviderChatCompletionPanel.vue";
 import {
@@ -1846,12 +1843,8 @@ const customizer = useCustomizerStore();
 const { t } = useI18n();
 const { tm } = useModuleI18n("features/chat");
 
-// Spcode project state is shared via a module-level ref in the
-// composable; just grab a handle so the chat-stream watcher below can
-// apply updates and so the refresh-on-session-change handler can call
-// the plugin's HTTP API.
 const spcodeStatus = useSpcodeProjectStatus();
-const { silentLoad } = useSpcodeProjectAutoLoad();
+const { activated: spcodeEnabled } = useSpcodePluginEnabled();
 const codegraphStatus = useSpcodeCodegraphStatus();
 const vivadoStatus = useSpcodeVivadoStatus();
 // File access mode singleton (core-owned, per-umo). Refreshed on
@@ -2926,20 +2919,6 @@ const {
     if (key === compressionNoticeEntry.value?.key) return;
     compressionNoticeEntry.value = { key, notice };
   },
-  // Refresh the spcode "currently loaded project" chip every time a
-  // bot response finishes, so commands like `/project load <dir>` or
-  // `/project unload` show their effect on the chip immediately
-  // without forcing the user to refresh the page.
-  //
-  // The previous design parsed bot text for hidden JSON markers or
-  // plain-text patterns; that was abandoned because some markdown
-  // renderers leaked the marker into the chat. We now let the bot
-  // respond with pure prose and re-fetch the authoritative state from
-  // the plugin's HTTP endpoint after every response.
-  //
-  // Filtered to the active session: if the user navigates away while
-  // a stream is in flight, the new session's state is already covered
-  // by the `currSessionId` watcher above.
   onStreamEnd: (sessionId) => {
     // 2026-09-01 (elecvoid243): surface a bounded "reply finished" notice
     // (title flash + steady sidebar dot) when a session's run ends while
@@ -2957,18 +2936,6 @@ const {
     // one.
     void flushPendingFollowUps(sessionId);
     if (sessionId === currSessionId.value) {
-      // Bug fix (2026-06-23, elecvoid243): spcodeStatus.refresh()
-      // must receive the full umo (not be called bare). Without it,
-      // backend's fallback branch returns the most-recently-loaded
-      // project across ALL umos, so the indicator can display another
-      // session's project when several umos have projects loaded
-      // concurrently. Plan mode already passes umo (see below);
-      // project status now mirrors the same pattern.
-      //
-      // Bug fix (2026-08-15, elecvoid243): same null-umo guard as the
-      // currSessionId watcher. A bare refresh() would hit the
-      // "most-recently-loaded across all umos" fallback and display
-      // the previous session's project on the chip.
       const resolvedUmo = resolveCurrentUmo(currSessionId.value);
       if (resolvedUmo) {
         void spcodeStatus.refresh(resolvedUmo);
@@ -2988,10 +2955,10 @@ const {
       // Mirrors project/plan: stream-end is the authoritative sync
       // point — the bot has just finished processing any
       // `/codegraph start|stop|set` command the user dispatched.
-      if (!isOrdinaryUser.value) void codegraphStatus.refresh();
+      if (!isOrdinaryUser.value && spcodeEnabled.value) void codegraphStatus.refresh();
       // Vivado MCP state is also global. Refresh on stream-end so the
       // chip catches up after the bot processes any `/vivado` command.
-      if (!isOrdinaryUser.value) void vivadoStatus.refresh();
+      if (!isOrdinaryUser.value && spcodeEnabled.value) void vivadoStatus.refresh();
     }
   },
 });
@@ -3723,14 +3690,7 @@ watch(
   () => nextTick(() => flushScrollMarkers()),
 );
 
-// Re-fetch the spcode status when the active session changes. Each
-// session has its own loaded project so the chip must refresh.
-//
-// This is the only code path that updates the chip from chat activity:
-// the dashboard deliberately does NOT parse bot message text for
-// status markers. Status is always pulled via the plugin's HTTP
-// endpoint (`spcode/project-status`) so the bot's `/project *`
-// responses are free to be pure prose without hidden side channels.
+// Restore the persisted selection without replaying a directory change.
 watch(
   [currSessionId, () => resolveCurrentUmo(currSessionId.value)],
   async ([next, resolvedUmo], [previous]) => {
@@ -3747,21 +3707,6 @@ watch(
     // retain their current behavior (the spec's E13 "close together"
     // wording is inaccurate — only the git-diff sidebar closes here).
     if (next !== previous) gitDiffSidebarOpen.value = false;
-    // Bug fix (2026-06-23, elecvoid243): pass the resolved umo so the
-    // backend queries THIS session's loaded project. The bare
-    // refresh() hit the "most-recently-loaded project across all
-    // umos" fallback branch — wrong in the multi-umo case. See the
-    // matching fix in onStreamEnd above and in ChatInput.vue's
-    // showSpcodeIndicator watcher.
-    //
-    // Bug fix (2026-08-15, elecvoid243): a session id that does not
-    // (yet) resolve to a umo must NOT reach refresh() bare. This
-    // happens right after newSession() sets currSessionId but before
-    // getSessions() populates the sessions list: resolveCurrentUmo
-    // returns null, refresh(null) hits the same "most-recently-loaded
-    // across all umos" fallback, and the chip would display the
-    // previous session's project while the new conversation has no
-    // umo yet. Reset to the empty state in that window.
     if (resolvedUmo) {
       // 2026-09-16 (elecvoid243): pin the shared status to THIS session
       // before refreshing, so a late response for another session can
@@ -3784,108 +3729,6 @@ watch(
   },
   { immediate: true },
 );
-
-// Resolve the full Project that owns `sessionId`, suitable for driving the
-// silent spcode load. The sidebar's `selectedProject` is cleared the instant
-// a session opens (selectSession sets selectedProjectId=null), so it is NOT a
-// reliable source here. Instead we map the session back to its project via the
-// sessionProjects reverse-map (populated by loadSessionMessages and by the
-// new-session send path) and look the full Project up in the sidebar list —
-// the only place carrying workspace_type / workspace_path / spcode_* fields.
-// selectedProject is kept only as a last-resort id source for the narrow
-// window where a brand-new session is created inside a project context.
-function resolveProjectForAutoLoad(sessionId: string): Project | null {
-  const projectId =
-    sessionProjects[sessionId]?.project_id ??
-    selectedProject.value?.project_id ??
-    null;
-  if (!projectId) return null;
-  return projects.value.find((p) => p.project_id === projectId) ?? null;
-}
-
-// spcode auto-load: when the active session belongs to a 'project'-type
-// project, silently trigger spcode load (does not pollute chat history).
-// On success, refresh the chip; on failure, toast only — never block chat.
-// Triggered both from the currSessionId watcher and, as a timing-safe
-// backstop, right after loadSessionMessages resolves in selectSession (the
-// watcher can fire before the session→project reverse-map is populated).
-async function tryAutoLoadSpcodeForSession(
-  umo: string,
-  sessionId: string,
-): Promise<void> {
-  assertCurrentAccount(chatAccountRevision);
-  const project = resolveProjectForAutoLoad(sessionId);
-  if (!project) return;
-  if (project.workspace_type !== "custom" && project.workspace_type !== "project") return;
-  const directory = project.workspace_type === "project"
-    ? project.resolved_workspace_path : project.workspace_path;
-  if (!directory) return;
-
-  // Dirty tag fast path (2026-09-01): if this session already completed a
-  // project load for the same project under the SAME backend process,
-  // do nothing at all — no webapi call, no AGENTS.md re-injection, no
-  // codegraph re-init. A backend restart (detected via boot id) or a
-  // project rebinding invalidates the tag and falls through to reload.
-  //
-  // await refresh() first: the boot id must be observed AFTER the
-  // session switch (refresh shares the in-flight GET with the switch
-  // watcher, so normally this costs zero extra requests). Without it a
-  // backend restarted between the two switches would keep the stale
-  // boot id and wrongly skip the reload.
-  const statusBeforeLoad = await spcodeStatus.refresh(umo);
-  assertCurrentAccount(chatAccountRevision);
-  if (
-    projectRelativePathStrict(statusBeforeLoad.directory ?? "", directory) === "" &&
-    isSessionLoadedTag(sessionId, project.project_id, statusBeforeLoad.bootId)
-  ) {
-    return;
-  }
-
-  try {
-    const data = await silentLoad({ project, umo });
-    assertCurrentAccount(chatAccountRevision);
-    if (data?.loaded) {
-      const statusAfterLoad = await spcodeStatus.refresh(umo);
-      assertCurrentAccount(chatAccountRevision);
-      markSessionLoadedTag(
-        sessionId,
-        project.project_id,
-        statusAfterLoad.bootId,
-      );
-    }
-  } catch (err) {
-    if (chatAccountRevision !== accountSessionRevision.value) return;
-    if (err instanceof ProjectLoadError) {
-      const reason = err.reason;
-      let msg = tm("project.spcode.errorGeneric", { reason });
-      if (reason === "feature_disabled") {
-        msg = tm("project.spcode.errorFeatureDisabled");
-      } else if (reason === "no_project_loaded") {
-        msg = tm("project.spcode.errorAlreadyLoaded", {
-          previous: err.data.previous_directory ?? "?",
-          current: err.data.directory ?? "?",
-        });
-      } else if (reason === "path_unsafe") {
-        msg = tm("project.spcode.errorPathUnsafe");
-      } else if (reason === "git_error") {
-        msg = tm("project.spcode.errorGitError");
-      } else if (reason === "network_timeout") {
-        msg = tm("project.spcode.errorNetwork");
-      }
-      toast.error(err.serverMessage || msg);
-    } else {
-      console.warn("[spcode auto-load] unexpected error:", err);
-      toast.error(tm("project.spcode.errorNetwork"));
-    }
-  }
-}
-
-watch(currSessionId, (next) => {
-  if (!next) return;
-  const umo = resolveCurrentUmo(next);
-  if (!umo) return;
-  void tryAutoLoadSpcodeForSession(umo, next);
-});
 
 /**
  * Build the unified message origin (umo) string for a session id,
@@ -4065,7 +3908,7 @@ async function startNewChat() {
 
 async function openCreateProjectDialog() {
   // The sidebar "+" is a project-creation entry for every role. It must not
-  // open the spcode directory-load dialog: that flow links the currently open
+  // open the directory-load dialog: that flow links the currently open
   // conversation to the loaded directory, which is the opposite of what a
   // project-creation entry should do. Loading a directory into the current
   // session stays available from the composer's project chip / "+" menu.
@@ -4310,8 +4153,8 @@ async function moveSessionToProject(
       return;
     }
 
-    // Keep the reverse map (used for project resolution + spcode
-    // auto-load) in sync with the new relation.
+    const umo = resolveCurrentUmo(sessionId);
+    if (umo && !isReorder) void spcodeStatus.refresh(umo, true);
     if (targetProjectId) {
       const targetProject =
         projects.value.find((p) => p.project_id === targetProjectId) ?? null;
@@ -4561,13 +4404,9 @@ async function deleteCheckedSessions() {
   try {
     const result = await batchDeleteSessions(ids);
 
-    // 2026-09-01: batch delete — drop dirty tags for the removed sessions.
     const failedIds = new Set(
       result.failed_items.map((item) => item.session_id),
     );
-    for (const id of ids) {
-      if (!failedIds.has(id)) clearSessionLoadedTag(id);
-    }
     const deletedIds = new Set(ids.filter((id) => !failedIds.has(id)));
     const affectedProjectIds = Object.keys(projectSessionsById.value).filter(
       (projectId) =>
@@ -4813,24 +4652,11 @@ async function archiveProjectSession(sessionId: string, projectId: string) {
   toast.success(tm("conversation.archivedToast"));
 }
 
+const sessionDeletionDialog = ref<InstanceType<typeof SessionDeletionDialog>>();
+
 async function deleteSidebarSession(session: Session) {
   if (session.session_type === "workflow_run") return;
-  if (!(await confirmFileNavigation())) return;
-  const title = sessionTitle(session);
-  const message = tm("conversation.confirmDelete", { name: title });
-  if (!(await askForConfirmation(message, confirmDialog))) return;
-
-  // 2026-09-01: session deleted — drop its "already loaded" dirty tag.
-  clearSessionLoadedTag(session.session_id);
-  const wasCurrent = currSessionId.value === session.session_id;
-  if (!(await deleteSession(session.session_id))) {
-    toast.error(tm("batch.requestFailed"));
-    return;
-  }
-  if (wasCurrent) {
-    selectedProjectId.value = null;
-    await router.push(basePath());
-  }
+  await confirmSessionDeletion(session.session_id, sessionTitle(session));
 }
 
 /**
@@ -4890,7 +4716,7 @@ async function selectProjectSession(sessionId: string) {
 /** 2026-09-01 (elecvoid243): project "create new session" action —
  * creates a session immediately, links it to the target project and jumps
  * into the new conversation. Mirrors the send-message creation path so the
- * reverse map / spcode auto-load behave identically.
+ * reverse map and workspace status behave identically.
  *
  * 2026-09-15 (elecvoid243): also reached from the sidebar quick-create
  * button (ProjectList), which passes its row's project id instead of the
@@ -4933,11 +4759,8 @@ async function createProjectSession(projectId = selectedProjectId.value) {
           }
         : null;
       await loadProjectSessions(projectId);
-      // spcode auto-load backstop: the currSessionId watcher fires inside
-      // newSession() before the sessions list / reverse map are populated,
-      // so it misses. Explicit trigger mirrors the selectSession backstop.
       const umo = resolveCurrentUmo(sessionId);
-      if (umo) void tryAutoLoadSpcodeForSession(umo, sessionId);
+      if (umo) void spcodeStatus.refresh(umo, true);
     }
     selectedProjectId.value = null;
     closeMobileSidebar();
@@ -4956,18 +4779,30 @@ async function editProjectSessionTitle(sessionId: string, title: string) {
   openSessionTitleDialog(sessionId, title, true);
 }
 
-async function deleteProjectSession(
-  sessionId: string,
-  projectId = selectedProjectId.value,
-) {
+async function confirmSessionDeletion(sessionId: string, title: string, projectId?: string) {
   if (!(await confirmFileNavigation())) return;
-  // 2026-09-01: session deleted — drop its "already loaded" dirty tag.
-  clearSessionLoadedTag(sessionId);
-  await deleteSession(sessionId);
-  if (projectId) {
-    await loadProjectSessions(projectId);
-  } else {
-    await loadProjectSessions();
+  try {
+    let path: string | null = null;
+    if (!isOrdinaryUser.value) {
+      const response = await chatApi.previewWorktreeCleanup(sessionId);
+      assertCurrentAccount(chatAccountRevision);
+      path = response.data.data?.worktree_path ?? null;
+    }
+    const cleanup = await sessionDeletionDialog.value?.confirm(title, path);
+    assertCurrentAccount(chatAccountRevision);
+    if (cleanup == null) return;
+    const wasCurrent = currSessionId.value === sessionId;
+    if (!(await deleteSession(sessionId, cleanup))) {
+      toast.error(tm(cleanup ? "sessionDeletion.blocked" : "batch.requestFailed"));
+      return;
+    }
+    if (projectId) await loadProjectSessions(projectId);
+    if (wasCurrent) {
+      selectedProjectId.value = null;
+      await router.push(basePath());
+    }
+  } catch {
+    if (accountSessionRevision.value === chatAccountRevision) toast.error(tm("batch.requestFailed"));
   }
 }
 
@@ -4976,39 +4811,22 @@ async function ensureProjectSession() {
   return currSessionId.value || await newSession();
 }
 
-async function syncLoadedProject(sessionId: string, path: string | null) {
+async function syncLoadedProject(sessionId: string, project: ChatWorkspace["project"]) {
   const previousId = sessionProjects[sessionId]?.project_id;
-  try {
-    if (!path) {
-      if (!sessionId || currSessionId.value === sessionId) selectedProjectId.value = null;
-      if (sessionId && previousId) {
-        if (!(await removeSessionFromProject(sessionId))) throw new Error("Failed to remove session from project");
-        delete sessionProjects[sessionId];
-      }
-    } else {
-      let project = projects.value.find((item) => {
-        const existingPath = item.workspace_type === "project" ? item.resolved_workspace_path : item.workspace_path;
-        return existingPath && projectRelativePathStrict(existingPath, path) === "";
-      });
-      if (!project) {
-        const title = path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path;
-        const created = await createProject(title, "📁", "", "custom", path);
-        project = projects.value.find((item) => item.project_id === created.project_id);
-      }
-      if (!project) throw new Error("Failed to find created project");
-      if (previousId !== project.project_id) {
-        if (!(await addSessionToProject(sessionId, project.project_id))) throw new Error("Failed to add session to project");
-        sessionProjects[sessionId] = { project_id: project.project_id, title: project.title, emoji: project.emoji };
-      }
-      if (currSessionId.value === sessionId) selectedProjectId.value = null;
-      projectListRef.value?.setProjectExpanded(project.project_id, true);
-      await loadProjectSessions(project.project_id);
-    }
-    await Promise.all([getSessions(), ...(previousId ? [loadProjectSessions(previousId)] : [])]);
-  } catch (error) {
-    console.error("Failed to sync project association:", error);
-    toast.error(tm("project.moveFailed"));
+  if (!sessionId || currSessionId.value === sessionId) selectedProjectId.value = null;
+  if (!sessionId) return;
+  if (project) {
+    sessionProjects[sessionId] = project;
+    projectListRef.value?.setProjectExpanded(project.project_id, true);
+  } else {
+    delete sessionProjects[sessionId];
   }
+  const affected = new Set([previousId, project?.project_id]);
+  await Promise.all([
+    getProjects(),
+    getSessions(),
+    ...Array.from(affected, id => id && loadProjectSessions(id)),
+  ]);
 }
 
 async function saveProject(formData: ProjectFormData, projectId?: string) {
@@ -5115,15 +4933,6 @@ async function selectSession(sessionId: string, pushRoute = true) {
   ) {
     return;
   }
-  // Timing-safe backstop for spcode auto-load: the currSessionId watcher can
-  // fire before loadSessionMessages populates the session→project reverse-map,
-  // so resolveProjectForAutoLoad would miss on that tick. Re-evaluate now that
-  // the map is filled. silentLoad is idempotent, so a duplicate trigger (when
-  // the watcher already succeeded) is a harmless no-op on the server.
-  {
-    const umo = resolveCurrentUmo(sessionId);
-    if (umo) void tryAutoLoadSpcodeForSession(umo, sessionId);
-  }
   // Replaces the old unconditional scrollToBottom(): that call was gated by
   // the shared stick flag, so a session left scrolled-up blocked the snap and
   // this session kept the previous one's offset. The restore below decides per
@@ -5205,14 +5014,8 @@ async function sendCurrentMessage(skillNames: string[] = []) {
           : null;
         await loadProjectSessions(targetProjectId);
         selectedProjectId.value = null;
-        // spcode auto-load trigger for the creation path (2026-08-07):
-        // the currSessionId watcher fires inside newSession() before the
-        // sessions list / reverse map are populated, so it misses. This
-        // explicit call mirrors the selectSession backstop — at this
-        // point both resolveCurrentUmo and resolveProjectForAutoLoad
-        // have their inputs ready.
         const umo = resolveCurrentUmo(sessionId);
-        if (umo) void tryAutoLoadSpcodeForSession(umo, sessionId);
+        if (umo) void spcodeStatus.refresh(umo, true);
       }
     }
 
@@ -6284,11 +6087,29 @@ async function handleRegenerateMessage(
   }
 }
 
+const branchWorkspaceDialog = ref<InstanceType<typeof BranchWorkspaceDialog>>();
+
 async function handleBranch(message: ChatRecord) {
   const sessionId = currSessionId.value;
   if (!sessionId || message.id == null) return;
   try {
-    const response = await chatApi.branchMessage(sessionId, message.id);
+    let workspace: ChatBranchWorkspace | undefined;
+    if (!isOrdinaryUser.value) {
+      const options = await chatApi.branchOptions(sessionId);
+      assertCurrentAccount(chatAccountRevision);
+      if (currSessionId.value !== sessionId) return;
+      if (options.data.status !== "ok" || !options.data.data) {
+        toast.error(options.data.message || tm("branch.failed"));
+        return;
+      }
+      if (options.data.data.git) {
+        const choice = await branchWorkspaceDialog.value?.choose(options.data.data);
+        assertCurrentAccount(chatAccountRevision);
+        if (!choice || currSessionId.value !== sessionId) return;
+        workspace = choice;
+      }
+    }
+    const response = await chatApi.branchMessage(sessionId, message.id, workspace);
     assertCurrentAccount(chatAccountRevision);
     if (response.data?.status !== "ok") {
       toast.error(response.data?.message || tm("branch.failed"));

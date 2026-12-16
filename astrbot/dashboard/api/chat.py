@@ -10,7 +10,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 from astrbot import logger
@@ -33,12 +33,12 @@ from astrbot.core.tools.interactive_choice_registry import (
 from astrbot.core.utils.astrbot_path import (
     get_astrbot_system_tmp_path,
     get_astrbot_temp_path,
-    get_astrbot_workspaces_path,
 )
 from astrbot.core.utils.webchat_access import dashboard_account_context
 from astrbot.dashboard.async_utils import run_maybe_async
 from astrbot.dashboard.responses import ApiError, error, ok
 from astrbot.dashboard.schemas import (
+    ChatBranchWorkspace,
     ChatFileChangeDiffRequest,
     ChatFileChangeRestoreRemovedRequest,
     ChatFileChangeRestoreRequest,
@@ -433,12 +433,13 @@ async def _file_access_fixed_roots(request: Request, umo: str) -> list[dict]:
                 from astrbot.core.workspace import resolve_workspace_root_for_umo
 
                 root = await resolve_workspace_root_for_umo(umo, db)
-        except Exception:
+        except (ValueError, OSError, RuntimeError):
+            # A missing project grants no replacement session directory.
             root = None
-    if root is None:
+    else:
         root = workspace_root(umo)
     return [
-        {"path": str(root), "kind": "workspace"},
+        *([{"path": str(root), "kind": "workspace"}] if root else []),
         {"path": get_astrbot_system_tmp_path(), "kind": "temp"},
         {"path": get_astrbot_temp_path(), "kind": "temp"},
     ]
@@ -500,10 +501,22 @@ async def set_file_access_mode(
 @router.post("/chat/file-access-mode/roots")
 async def set_file_access_mode_roots(
     payload: FileAccessRootsSetRequest,
+    request: Request,
     auth: AuthContext = Depends(require_chat_scope),
 ):
     """Replace the session's custom workspace-whitelist roots."""
+    previous = await fs_access.get_custom_roots(payload.umo)
     roots = await fs_access.set_custom_roots(payload.umo, payload.roots)
+    if set(previous).difference(roots):
+        default = fs_access.resolve_default(
+            request.app.state.core_lifecycle.astrbot_config_mgr.get_conf(payload.umo)
+        )
+        await fs_access.load_mode_for_umo(payload.umo)
+        if (
+            fs_access.get_mode_for_umo(payload.umo, default=default)
+            is fs_access.FileAccessMode.WORKSPACE
+        ):
+            await shutdown_local_execution_for_owner(payload.umo)
     return ok({"umo": payload.umo, "custom_roots": [str(r) for r in roots]})
 
 
@@ -520,10 +533,7 @@ async def prepare_chat_session_workspace(
         umo = await service.shell_resource_origin(auth.username, session_id)
         root = await resolve_workspace_root_for_umo(umo, service.db)
         if not root.is_dir():
-            workspaces_root = Path(get_astrbot_workspaces_path()).resolve()
-            if root == workspaces_root or not root.is_relative_to(workspaces_root):
-                raise ValueError("Workspace directory is unavailable")
-            await asyncio.to_thread(root.mkdir, parents=True, exist_ok=True)
+            raise ValueError("Workspace directory is unavailable")
         return ok({"path": str(root)})
     except (ChatServiceError, ValueError, OSError) as exc:
         logger.warning("Failed to prepare session workspace: %s", exc)
@@ -1048,16 +1058,32 @@ async def next_step_suggestion(
     )
 
 
-@router.delete("/chat/sessions/{session_id}")
+@router.get("/chat/sessions/{session_id}/worktree-cleanup")
+async def preview_session_worktree_cleanup(
+    session_id: str,
+    request: Request,
+    username: str = Depends(require_dashboard_user),
+    service: ChatService = Depends(get_service),
+):
+    if request.state.dashboard_account.role != "admin":
+        raise HTTPException(403, "Administrator access required")
+    return await _run(lambda: service.session_worktree_cleanup(username, session_id))
 
+
+@router.delete("/chat/sessions/{session_id}")
 async def delete_chat_session(
     session_id: str,
     request: Request,
     auth: AuthContext = Depends(require_chat_scope),
     service: ChatService = Depends(get_service),
+    cleanup_worktree: bool = False,
 ):
+    if cleanup_worktree and (auth.via != "jwt" or auth.role != "admin"):
+        raise HTTPException(403, "Administrator access required")
     result = await _run(
-        lambda: service.delete_webchat_session(auth.username, session_id)
+        lambda: service.delete_webchat_session(
+            auth.username, session_id, cleanup_worktree=cleanup_worktree
+        )
     )
     # A deleted session can no longer take part in a discussion: dissolve
     # every collab group that references it (active discussions are stopped).
@@ -1776,13 +1802,34 @@ async def regenerate_chat_message(
     )
 
 
+@router.get("/chat/sessions/{session_id}/branch-options")
+async def get_chat_branch_options(
+    session_id: str,
+    request: Request,
+    username: str = Depends(require_dashboard_user),
+    service: ChatService = Depends(get_service),
+):
+    if request.state.dashboard_account.role != "admin":
+        raise HTTPException(403, "Administrator access required")
+    return await _run(lambda: service.branch_options(username, session_id))
+
+
 @router.post("/chat/sessions/{session_id}/messages/{message_id}/branch")
 async def branch_chat_message(
     session_id: str,
     message_id: str,
     auth: AuthContext = Depends(require_chat_scope),
     service: ChatService = Depends(get_service),
+    workspace: ChatBranchWorkspace | None = None,
 ):
+    if workspace is not None:
+        if auth.via != "jwt" or auth.role != "admin":
+            raise HTTPException(403, "Administrator access required")
+        return await _run(
+            lambda: service.branch_session(
+                auth.username, session_id, message_id, workspace=workspace
+            )
+        )
     return await _run(
         lambda: service.branch_session(auth.username, session_id, message_id)
     )

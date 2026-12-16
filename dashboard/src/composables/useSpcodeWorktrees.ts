@@ -3,44 +3,27 @@
 // Spec: docs/superpowers/specs/2026-06-18-git-worktree-switcher-design.md §3.3
 
 import { ref, watch, type Ref } from 'vue'
-import { pluginExtensionApi } from '@/api/v1'
+import { accountSessionRevision, assertCurrentAccount } from '@/utils/accountSession'
+import { useSpcodeProjectStatus } from './useSpcodeProjectStatus'
+import { chatApi } from '@/api/v1'
 import { useSpcodeSession } from '@/composables/useSpcodeSession'
 import {
   parseSpcodeGitWorktrees,
   type SpcodeGitWorktreesSnapshot,
-  type SpcodeGitWorktreesRawResponse,
-  type SpcodeGitWorktreeRaw,
 } from '@/composables/parseSpcodeWorktrees'
-import {
-  parseSpcodeWorktreeAdd,
-  parseSpcodeWorktreeRemove,
-  parseSpcodeWorktreeLock,
-  parseSpcodeWorktreeUnlock,
-  parseSpcodeWorktreeActivate,
-} from '@/composables/parseSpcodeWorktreeManagement'
 
-// ── Worktree management (spec 2026-06-27 §1.1) ──────────────
-
-/** Parameters for the 4 mutation methods. All 4 share the same shape
- *  (path + optional context) so the consumer can pattern-match
- *  uniformly; the 4 parsers differ only in endpoint-specific
- *  response field interpretation. */
 export interface WorktreeMgmtParams {
   /** Absolute path of the worktree to act on. For `add`, the new
    *  worktree's location; for the rest, the existing target. */
   path: string;
-  /** Optional nested worktree context (rare; passed via ?worktree=
-   *  query param to the backend). Aligns with §2.5 of the spcode spec. */
-  worktree?: string | null;
   /** Session ID. Falls back to the composable's tracked umo if null. */
   umo?: string | null;
 }
 
-/** ADD-specific params (extends WorktreeMgmtParams with create/force/detach/base). */
+/** ADD-specific params (extends WorktreeMgmtParams with branch selection and start point). */
 export interface WorktreeAddParams extends WorktreeMgmtParams {
   branch?: string;
-  create?: boolean;
-  force?: boolean;
+  existing?: boolean;
   detach?: boolean;
   base?: string;
 }
@@ -93,11 +76,6 @@ export interface UseSpcodeWorktrees {
   startPolling: (intervalMs?: number) => void
   /** Cancel the polling timer set by `startPolling`. Idempotent. */
   stopPolling: () => void
-  /**
-   * Add a new worktree. See `parseSpcodeWorktreeAdd` for the response
-   * shape; on success, the returned snapshot's `worktrees` array is
-   * the authoritative refreshed list and is swapped into `state` atomically.
-   */
   add: (params: WorktreeAddParams) => Promise<WorktreeMgmtResult>
   /**
    * Remove an existing worktree. Frontend must NOT call this for the
@@ -113,12 +91,7 @@ export interface UseSpcodeWorktrees {
   /** Unlock a worktree. Non-idempotent: second unlock returns
    *  `not_locked`. UI should disable when `locked=false`. */
   unlock: (params: WorktreeMgmtParams) => Promise<WorktreeMgmtResult>
-  /**
-   * Activate a worktree (2026-08-20): while activated, the backend injects
-   * the worktree's info into every LLM request for this session via
-   * extra_user_content_parts (TextPart.mark_as_temp). `path: null`
-   * deactivates. Main worktrees are activatable too.
-   */
+  /** Select a worktree for subsequent runs, or null for the project root. */
   activate: (params: WorktreeActivateParams) => Promise<WorktreeMgmtResult>
   dispose: () => void
 }
@@ -140,39 +113,17 @@ export interface UseSpcodeWorktrees {
  */
 const DEFAULT_POLL_MS = 30_000
 
-/**
- * In-flight coalescing for the worktree list (v3.10, 2026-11-13).
- *
- * Three components instantiate this composable independently
- * (`FileAccessModeChip`, `SpcodeProjectIndicator`, `GitDiffSidebar`), so a
- * single session switch used to fire 5-6 identical `GET /spcode/git-worktrees`
- * requests within ~70ms. Each cold call costs two git subprocesses on the
- * backend, so the burst is pure waste. Concurrent callers now share one
- * request; the entry is dropped as soon as it settles, so a later refresh
- * (polling, sidebar open, mutations) still gets fresh data.
- *
- * Per-instance abort semantics are preserved by checking each caller's own
- * AbortController after the shared promise resolves — a superseded instance
- * simply ignores the result instead of cancelling it for everyone.
- */
+// The indicator and Git sidebar may request the same list concurrently.
 let sharedWorktreesInflight: {
   key: string
-  promise: ReturnType<
-    typeof pluginExtensionApi.get<SpcodeGitWorktreesRawResponse>
-  >
+  promise: ReturnType<typeof chatApi.getWorktrees>
 } | null = null
 
-function fetchWorktreesShared(
-  umo: string,
-): ReturnType<typeof pluginExtensionApi.get<SpcodeGitWorktreesRawResponse>> {
-  if (sharedWorktreesInflight && sharedWorktreesInflight.key === umo) {
-    return sharedWorktreesInflight.promise
-  }
-  const promise = pluginExtensionApi.get<SpcodeGitWorktreesRawResponse>(
-    'spcode/git-worktrees',
-    { params: { umo } },
-  )
-  const entry = { key: umo, promise }
+function fetchWorktreesShared(umo: string, directory: string | null) {
+  const key = JSON.stringify([accountSessionRevision.value, umo, directory])
+  if (sharedWorktreesInflight?.key === key) return sharedWorktreesInflight.promise
+  const promise = chatApi.getWorktrees(umo)
+  const entry = { key, promise }
   sharedWorktreesInflight = entry
   const clear = () => {
     if (sharedWorktreesInflight === entry) sharedWorktreesInflight = null
@@ -181,30 +132,10 @@ function fetchWorktreesShared(
   return promise
 }
 
-/**
- * Composable for the worktree list.
- *
- * Per spec §3.3, this composable does NOT watch umo — it operates on the
- * loaded project's directory at refresh time. If no project is loaded,
- * it sets state to { kind: 'error', reason: 'no_project_loaded' }.
- *
- * The composable is per-instance (NOT a module-level singleton), matching
- * the useSpcodeGitDiff pattern. GitDiffSidebar instantiates one and
- * disposes it in onBeforeUnmount.
- *
- * **Polling** (added 2026-06-25, elecvoid243): the composable exposes
- * `startPolling(intervalMs?)` / `stopPolling()` to support the
- * "agent runs `git worktree add` while the user is looking at the
- * sidebar" scenario. The orchestrator (GitDiffSidebar) starts
- * polling at 30s cadence when the sidebar opens and stops it when
- * the sidebar closes. We deliberately keep worktree polling
- * decoupled from viewMode: the worktree list powers the tab
- * switcher across all three tabs (diff / files / history), so
- * tying its refresh cadence to a specific tab would be wrong.
- */
-export function useSpcodeWorktrees(): UseSpcodeWorktrees {
+export function useSpcodeWorktrees(enabled: () => boolean = () => true): UseSpcodeWorktrees {
   const state = ref<WorktreesFetchState>({ kind: 'idle' })
   const session = useSpcodeSession({ requireScoped: true })
+  const { applyWorkspace } = useSpcodeProjectStatus()
   let abortController: AbortController | null = null
   // Single-flight guard for mutation methods (separate from the read
   // path's `abortController` so a read in progress doesn't cancel a
@@ -214,12 +145,10 @@ export function useSpcodeWorktrees(): UseSpcodeWorktrees {
   let isMounted = true
 
   async function refresh(): Promise<void> {
-    if (!isMounted) return
+    if (!isMounted || !enabled()) return
 
-    // Wait for this component's conversation instead of querying the
-    // plugin's legacy instance-wide fallback during initial rendering.
-    const umo = session.umo.value ?? null
-    if (!umo) return
+    const umo = session.umo.value
+    if (!umo || !session.directory.value) return
 
     abortController?.abort()
     const ctrl = new AbortController()
@@ -227,10 +156,12 @@ export function useSpcodeWorktrees(): UseSpcodeWorktrees {
     const isFirst = state.value.kind !== 'ok'
     if (isFirst) state.value = { kind: 'loading' }
     try {
-      const resp = await fetchWorktreesShared(umo)
+      const revision = accountSessionRevision.value
+      const resp = await fetchWorktreesShared(umo, session.directory.value)
+      assertCurrentAccount(revision)
       if (!isMounted || ctrl.signal.aborted) return
       const data = resp.data?.data
-      if (!data) throw new Error('empty response data')
+      if (resp.data.status !== 'ok' || data?.umo !== umo) throw new Error(resp.data.message || 'Worktrees unavailable')
       state.value = { kind: 'ok', snapshot: parseSpcodeGitWorktrees(data) }
     } catch (err) {
       if (!isMounted || ctrl.signal.aborted) return
@@ -244,40 +175,11 @@ export function useSpcodeWorktrees(): UseSpcodeWorktrees {
     }
   }
 
-  // Bug fix (2026-06-18): setLoaded() in useSpcodeProjectStatus does NOT
-  // set `umo` (it only optimistically flips `loaded` and `directory`).
-  // The authoritative umo arrives later via the session context
-  // (`session.umo.value`) — supplied by the provider side, typically
-  // driven by Chat.vue's onStreamEnd after the bot processes the
-  // /project load command. If the user opens GitDiffSidebar before
-  // that refresh, our first load hits `umo = null` and short-circuits
-  // (no network request is made). Without a watcher, the worktree list
-  // would never load. Watch the session's umo and re-fetch as
-  // soon as umo becomes available; the same hook also covers project
-  // switches (directory change) so the tabs refresh on `/project load`.
-  watch(
-    () => session.umo.value,
-    (newUmo, oldUmo) => {
-      if (!isMounted) return
-      if (newUmo && newUmo !== oldUmo) {
-        void refresh()
-      }
-    },
-  )
-  watch(
-    () => session.directory.value,
-    (newDir, oldDir) => {
-      if (!isMounted) return
-      // Re-fetch when the directory changes. We no longer require umo
-      // to be non-null: refresh() sends umo=null and the backend falls
-      // back to the most-recently-loaded project. This covers the
-      // /project load timing gap (setLoaded sets directory before umo
-      // arrives via onStreamEnd).
-      if (newDir && newDir !== oldDir) {
-        void refresh()
-      }
-    },
-  )
+  watch([session.umo, session.directory, enabled], () => {
+    abortController?.abort()
+    state.value = { kind: 'idle' }
+    if (session.umo.value && session.directory.value && enabled()) void refresh()
+  })
 
   function startPolling(intervalMs: number = DEFAULT_POLL_MS): void {
     if (pollTimer) return
@@ -293,222 +195,39 @@ export function useSpcodeWorktrees(): UseSpcodeWorktrees {
     }
   }
 
-  // ── Worktree management methods (spec 2026-06-27 §3) ────────
-  //
-  // All 4 share the same shape: build a new AbortController (cancel
-  // any in-flight read), POST to the endpoint, parse the response,
-  // atomically swap `state.value` with the refreshed snapshot. The
-  // parsers are imported from parseSpcodeWorktreeManagement.ts.
-  //
-  // **Single-flight policy**: each call aborts the previous
-  // AbortController. This means rapid double-click → the first call
-  // resolves as `aborted` (handled by the `isMounted` guard), the
-  // second runs to completion. The orchestrator (GitDiffSidebar)
-  // guards UI buttons with `isXxx` flags to make double-clicks
-  // impossible at the UI level too (defense in depth).
-
-  async function add(params: WorktreeAddParams): Promise<WorktreeMgmtResult> {
-    if (!isMounted) return { ok: false, reason: "aborted" };
+  async function manage(
+    action: "add" | "lock" | "unlock" | "remove",
+    params: WorktreeMgmtParams,
+  ): Promise<WorktreeMgmtResult> {
     const umo = params.umo ?? session.umo.value;
     if (!umo) return { ok: false, reason: "no_project_loaded" };
+    if (!isMounted || !enabled()) return { ok: false, reason: "aborted" };
+    const directory = session.directory.value;
+    const revision = accountSessionRevision.value;
     const ctrl = new AbortController();
     mutationAbort?.abort();
     mutationAbort = ctrl;
     try {
-      const resp = await pluginExtensionApi.post<unknown>(
-        "spcode/git-worktree-add",
-        {
-          // umo belongs in the BODY: the backend's _wrap adapter reads
-          // POST umo from the JSON body (see the activate() note below).
-          // Passing it only as ?umo= made the handler fall back to the
-          // most-recently-loaded project across ALL sessions, so the
-          // worktree could land in another conversation's repo.
-          umo,
-          path: params.path,
-          branch: params.branch,
-          create: params.create,
-          force: params.force,
-          detach: params.detach,
-          base: params.base,
-        },
-        {
-          signal: ctrl.signal,
-          params: { umo, worktree: params.worktree ?? undefined },
-        },
-      );
-      if (!isMounted || ctrl.signal.aborted) return { ok: false, reason: "aborted" };
-      const parsed = parseSpcodeWorktreeAdd(resp.data);
-      // Propagate the parser's reason+stderr verbatim. Previously this
-      // branch hardcoded reason="unknown", which made every backend
-      // failure look identical to the user and dropped the actual
-      // git error message (relevant for failures like non-existent
-      // base ref → "fatal: not a tree object: <base>").
-      if (parsed.kind !== "ok") {
-        return { ok: false, reason: parsed.reason, stderr: parsed.stderr };
-      }
-      // Atomically replace state with the refreshed list.
-      // The cast is safe: parseSpcodeWorktreeManagement stored the
-      // raw snake_case array verbatim (Chunk 1 leaves re-naming to
-      // parseSpcodeGitWorktrees), so the data still has `head_sha` /
-      // `is_main` at runtime even though the TS type says camelCase.
-      const refreshed = parseSpcodeGitWorktrees({
-        loaded: parsed.snapshot.meta.loaded,
-        directory: parsed.snapshot.meta.directory,
-        umo: parsed.snapshot.meta.umo,
-        worktrees: parsed.snapshot.worktrees as unknown as SpcodeGitWorktreeRaw[],
-        // These endpoints' responses don't echo the activation; carry the
-        // current value over so the tab indicator survives the refresh.
-        active_worktree:
-          state.value.kind === "ok" ? state.value.snapshot.meta.activeWorktree : null,
-        reason: parsed.snapshot.meta.reason,
-        stderr: parsed.snapshot.meta.stderr,
-        elapsed_ms: parsed.snapshot.meta.elapsedMs,
-      });
-      state.value = { kind: "ok", snapshot: refreshed };
-      return { ok: true, snapshot: refreshed };
-    } catch (err) {
-      if (!isMounted) return { ok: false, reason: "aborted" };
-      if ((err as { name?: string })?.name === "CanceledError") {
+      const response = await chatApi.manageWorktree({ ...params, action, umo });
+      assertCurrentAccount(revision);
+      if (ctrl.signal.aborted || !isMounted || (session.umo.value && session.umo.value !== umo)
+          || session.directory.value !== directory) {
         return { ok: false, reason: "aborted" };
       }
-      return { ok: false, reason: classifyMutationError(err) };
-    }
-  }
-
-  async function remove(params: WorktreeRemoveParams): Promise<WorktreeMgmtResult> {
-    if (!isMounted) return { ok: false, reason: "aborted" };
-    const umo = params.umo ?? session.umo.value;
-    if (!umo) return { ok: false, reason: "no_project_loaded" };
-    const ctrl = new AbortController();
-    mutationAbort?.abort();
-    mutationAbort = ctrl;
-    try {
-      const resp = await pluginExtensionApi.post<unknown>(
-        "spcode/git-worktree-remove",
-        { umo, path: params.path, force: params.force },
-        {
-          signal: ctrl.signal,
-          params: { umo, worktree: params.worktree ?? undefined },
-        },
-      );
-      if (!isMounted || ctrl.signal.aborted) return { ok: false, reason: "aborted" };
-      const parsed = parseSpcodeWorktreeRemove(resp.data);
-      if (parsed.kind !== "ok") {
-        return { ok: false, reason: parsed.reason, stderr: parsed.stderr };
+      const data = response.data.data;
+      if (response.data.status !== "ok" || data?.umo !== umo) {
+        return { ok: false, reason: response.data.message || "unknown" };
       }
-      // Carry the activation over — unless the removed worktree was the
-      // activated one (drop it now; the backend-side prune only runs on
-      // the next GET /spcode/git-worktrees).
-      const prevActive =
-        state.value.kind === "ok" ? state.value.snapshot.meta.activeWorktree : null;
-      const refreshed = parseSpcodeGitWorktrees({
-        loaded: parsed.snapshot.meta.loaded,
-        directory: parsed.snapshot.meta.directory,
-        umo: parsed.snapshot.meta.umo,
-        worktrees: parsed.snapshot.worktrees as unknown as SpcodeGitWorktreeRaw[],
-        active_worktree: prevActive === params.path ? null : prevActive,
-        reason: parsed.snapshot.meta.reason,
-        stderr: parsed.snapshot.meta.stderr,
-        elapsed_ms: parsed.snapshot.meta.elapsedMs,
-      });
-      state.value = { kind: "ok", snapshot: refreshed };
-      return { ok: true, snapshot: refreshed };
+      abortController?.abort();
+      sharedWorktreesInflight = null;
+      const snapshot = parseSpcodeGitWorktrees(data);
+      state.value = { kind: "ok", snapshot };
+      return { ok: true, snapshot };
     } catch (err) {
-      if (!isMounted) return { ok: false, reason: "aborted" };
-      if ((err as { name?: string })?.name === "CanceledError") {
+      if (!isMounted || ctrl.signal.aborted || accountSessionRevision.value !== revision) {
         return { ok: false, reason: "aborted" };
       }
-      return { ok: false, reason: classifyMutationError(err) };
-    }
-  }
-
-  async function lock(params: WorktreeLockParams): Promise<WorktreeMgmtResult> {
-    if (!isMounted) return { ok: false, reason: "aborted" };
-    const umo = params.umo ?? session.umo.value;
-    if (!umo) return { ok: false, reason: "no_project_loaded" };
-    const ctrl = new AbortController();
-    mutationAbort?.abort();
-    mutationAbort = ctrl;
-    try {
-      const resp = await pluginExtensionApi.post<unknown>(
-        "spcode/git-worktree-lock",
-        { umo, path: params.path, reason: params.reason },
-        {
-          signal: ctrl.signal,
-          params: { umo, worktree: params.worktree ?? undefined },
-        },
-      );
-      if (!isMounted || ctrl.signal.aborted) return { ok: false, reason: "aborted" };
-      const parsed = parseSpcodeWorktreeLock(resp.data);
-      if (parsed.kind !== "ok") {
-        return { ok: false, reason: parsed.reason, stderr: parsed.stderr };
-      }
-      const refreshed = parseSpcodeGitWorktrees({
-        loaded: parsed.snapshot.meta.loaded,
-        directory: parsed.snapshot.meta.directory,
-        umo: parsed.snapshot.meta.umo,
-        worktrees: parsed.snapshot.worktrees as unknown as SpcodeGitWorktreeRaw[],
-        // These endpoints' responses don't echo the activation; carry the
-        // current value over so the tab indicator survives the refresh.
-        active_worktree:
-          state.value.kind === "ok" ? state.value.snapshot.meta.activeWorktree : null,
-        reason: parsed.snapshot.meta.reason,
-        stderr: parsed.snapshot.meta.stderr,
-        elapsed_ms: parsed.snapshot.meta.elapsedMs,
-      });
-      state.value = { kind: "ok", snapshot: refreshed };
-      return { ok: true, snapshot: refreshed };
-    } catch (err) {
-      if (!isMounted) return { ok: false, reason: "aborted" };
-      if ((err as { name?: string })?.name === "CanceledError") {
-        return { ok: false, reason: "aborted" };
-      }
-      return { ok: false, reason: classifyMutationError(err) };
-    }
-  }
-
-  async function unlock(params: WorktreeMgmtParams): Promise<WorktreeMgmtResult> {
-    if (!isMounted) return { ok: false, reason: "aborted" };
-    const umo = params.umo ?? session.umo.value;
-    if (!umo) return { ok: false, reason: "no_project_loaded" };
-    const ctrl = new AbortController();
-    mutationAbort?.abort();
-    mutationAbort = ctrl;
-    try {
-      const resp = await pluginExtensionApi.post<unknown>(
-        "spcode/git-worktree-unlock",
-        { umo, path: params.path },
-        {
-          signal: ctrl.signal,
-          params: { umo, worktree: params.worktree ?? undefined },
-        },
-      );
-      if (!isMounted || ctrl.signal.aborted) return { ok: false, reason: "aborted" };
-      const parsed = parseSpcodeWorktreeUnlock(resp.data);
-      if (parsed.kind !== "ok") {
-        return { ok: false, reason: parsed.reason, stderr: parsed.stderr };
-      }
-      const refreshed = parseSpcodeGitWorktrees({
-        loaded: parsed.snapshot.meta.loaded,
-        directory: parsed.snapshot.meta.directory,
-        umo: parsed.snapshot.meta.umo,
-        worktrees: parsed.snapshot.worktrees as unknown as SpcodeGitWorktreeRaw[],
-        // These endpoints' responses don't echo the activation; carry the
-        // current value over so the tab indicator survives the refresh.
-        active_worktree:
-          state.value.kind === "ok" ? state.value.snapshot.meta.activeWorktree : null,
-        reason: parsed.snapshot.meta.reason,
-        stderr: parsed.snapshot.meta.stderr,
-        elapsed_ms: parsed.snapshot.meta.elapsedMs,
-      });
-      state.value = { kind: "ok", snapshot: refreshed };
-      return { ok: true, snapshot: refreshed };
-    } catch (err) {
-      if (!isMounted) return { ok: false, reason: "aborted" };
-      if ((err as { name?: string })?.name === "CanceledError") {
-        return { ok: false, reason: "aborted" };
-      }
-      return { ok: false, reason: classifyMutationError(err) };
+      return { ok: false, reason: classifyError(err) };
     }
   }
 
@@ -518,45 +237,40 @@ export function useSpcodeWorktrees(): UseSpcodeWorktrees {
     if (!isMounted) return { ok: false, reason: "aborted" };
     const umo = params.umo ?? session.umo.value;
     if (!umo) return { ok: false, reason: "no_project_loaded" };
+    const revision = accountSessionRevision.value;
     const ctrl = new AbortController();
     mutationAbort?.abort();
     mutationAbort = ctrl;
     try {
-      const resp = await pluginExtensionApi.post<unknown>(
-        "spcode/worktree-activate",
-        // umo goes in the body (not just the query string): the backend
-        // _wrap adapter reads POST umo from the JSON body, and activation
-        // is per-session state — the "most recently loaded project"
-        // fallback would target the wrong session in multi-session setups.
-        { path: params.path, umo },
-        {
-          signal: ctrl.signal,
-          params: { umo },
-        },
-      );
-      if (!isMounted || ctrl.signal.aborted) return { ok: false, reason: "aborted" };
-      const parsed = parseSpcodeWorktreeActivate(resp.data);
-      if (parsed.kind !== "ok") {
-        return { ok: false, reason: parsed.reason, stderr: parsed.stderr };
+      const directory = session.directory.value;
+      const response = await chatApi.activateWorktree(umo, params.path);
+      assertCurrentAccount(revision);
+      // A later project load on this session supersedes the pending switch.
+      if (ctrl.signal.aborted || !isMounted ||
+          (session.umo.value === umo && session.directory.value !== directory)) {
+        return { ok: false, reason: "aborted" };
       }
-      const refreshed = parseSpcodeGitWorktrees({
-        loaded: parsed.snapshot.meta.loaded,
-        directory: parsed.snapshot.meta.directory,
-        umo: parsed.snapshot.meta.umo,
-        worktrees: parsed.snapshot.worktrees as unknown as SpcodeGitWorktreeRaw[],
-        active_worktree: parsed.snapshot.activeWorktree,
-        reason: parsed.snapshot.meta.reason,
-        stderr: parsed.snapshot.meta.stderr,
-        elapsed_ms: parsed.snapshot.meta.elapsedMs,
-      });
+      const data = response.data.data;
+      if (response.data.status !== "ok" || data?.umo !== umo) {
+        return { ok: false, reason: response.data.message || "unknown" };
+      }
+      applyWorkspace(data);
+      if (session.umo.value !== umo) return { ok: false, reason: "aborted" };
+      abortController?.abort();
+      sharedWorktreesInflight = null;
+      const snapshot = state.value.kind === "ok"
+        ? state.value.snapshot
+        : parseSpcodeGitWorktrees({ ...data, worktrees: [] });
+      const refreshed = {
+        ...snapshot,
+        meta: { ...snapshot.meta, activeWorktree: data.active_worktree },
+      };
       state.value = { kind: "ok", snapshot: refreshed };
       return { ok: true, snapshot: refreshed };
     } catch (err) {
-      if (!isMounted) return { ok: false, reason: "aborted" };
-      if ((err as { name?: string })?.name === "CanceledError") {
-        return { ok: false, reason: "aborted" };
-      }
-      return { ok: false, reason: classifyMutationError(err) };
+      if (!isMounted || ctrl.signal.aborted || accountSessionRevision.value !== revision ||
+          session.umo.value !== umo) return { ok: false, reason: "aborted" };
+      return { ok: false, reason: classifyError(err) };
     }
   }
 
@@ -569,7 +283,13 @@ export function useSpcodeWorktrees(): UseSpcodeWorktrees {
     mutationAbort = null
   }
 
-  return { state, refresh, startPolling, stopPolling, add, remove, lock, unlock, activate, dispose }
+  return {
+    state, refresh, startPolling, stopPolling, activate, dispose,
+    add: params => manage("add", params),
+    remove: params => manage("remove", params),
+    lock: params => manage("lock", params),
+    unlock: params => manage("unlock", params),
+  }
 }
 
 function classifyError(err: unknown): string {
@@ -580,14 +300,4 @@ function classifyError(err: unknown): string {
     }
   }
   return 'unknown'
-}
-
-function classifyMutationError(err: unknown): string {
-  if (typeof err === "object" && err !== null) {
-    const anyErr = err as { code?: string; message?: string };
-    if (anyErr.code === "ERR_NETWORK" || /network/i.test(anyErr.message ?? "")) {
-      return "network";
-    }
-  }
-  return "unknown";
 }

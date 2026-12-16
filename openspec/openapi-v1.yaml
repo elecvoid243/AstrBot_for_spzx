@@ -3386,6 +3386,10 @@ paths:
       x-astrbot-scope: chat
       parameters:
         - $ref: "#/components/parameters/SessionId"
+        - name: cleanup_worktree
+          in: query
+          description: Dashboard administrator opt-in to remove only this session's dedicated, clean worktree.
+          schema: {type: boolean, default: false}
       responses:
         "200":
           $ref: "#/components/responses/Ok"
@@ -4060,6 +4064,32 @@ paths:
         "200":
           description: Server-sent chat stream or an error envelope
 
+  /api/v1/chat/sessions/{session_id}/worktree-cleanup:
+    get:
+      tags: [Chat]
+      summary: Preview an owned branch session's optional checkout cleanup
+      operationId: previewSessionWorktreeCleanup
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/sessions/{session_id}/branch-options:
+    get:
+      tags: [Chat]
+      summary: Preview Git checkout choices for branching an owned session
+      operationId: getChatBranchOptions
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
   /api/v1/chat/sessions/{session_id}/messages/{message_id}/branch:
     post:
       tags: [Chat]
@@ -4073,6 +4103,13 @@ paths:
           required: true
           schema:
             type: string
+      requestBody:
+        required: false
+        description: Dashboard administrators can choose a checkout. Omit to inherit the session selection.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatBranchWorkspace"
       responses:
         "200":
           $ref: "#/components/responses/Ok"
@@ -4376,6 +4413,135 @@ paths:
           required: true
           schema:
             type: string
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/host-directories:
+    get:
+      tags: [Chat]
+      summary: Browse host directories as a signed-in Dashboard administrator
+      operationId: browseHostDirectories
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: path
+          in: query
+          description: Absolute directory path. Defaults to the host account's home.
+          schema: {type: string}
+        - name: drives
+          in: query
+          description: Return mounted roots instead of listing directory entries.
+          schema: {type: boolean, default: false}
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/workspace:
+    get:
+      tags: [Chat]
+      summary: Get an owned Dashboard session's project and working directory
+      operationId: getChatWorkspace
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: umo
+          in: query
+          required: true
+          schema: {type: string}
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+    post:
+      tags: [Chat]
+      summary: Load a project directory as an administrator or leave the session's project
+      operationId: changeChatWorkspace
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [umo, directory]
+              properties:
+                umo: {type: string}
+                directory:
+                  type: string
+                  nullable: true
+                  description: Absolute directory path. Null leaves the project.
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/worktrees:
+    get:
+      tags: [Chat]
+      summary: List Git worktrees for an administrator's project session
+      operationId: getChatWorktrees
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: umo
+          in: query
+          required: true
+          schema: {type: string}
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/worktrees/activate:
+    post:
+      tags: [Chat]
+      summary: Select a worktree for the next run of this project session
+      operationId: activateChatWorktree
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [umo, path]
+              properties:
+                umo: {type: string}
+                path:
+                  type: string
+                  nullable: true
+                  description: Absolute worktree root. Null restores the project directory.
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/worktrees/manage:
+    post:
+      tags: [Chat]
+      summary: Manage Git worktrees for an administrator's project session
+      operationId: manageChatWorktree
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [umo, action]
+              properties:
+                umo: {type: string}
+                action: {type: string, enum: [add, lock, unlock, remove]}
+                path:
+                  type: string
+                  nullable: true
+                  description: Existing worktree or absolute destination. Omit on add to use the suggested sibling directory.
+                branch: {type: string, nullable: true}
+                existing: {type: boolean, default: false}
+                detach: {type: boolean, default: false}
+                base: {type: string, default: HEAD}
+                force: {type: boolean, default: false}
+                reason: {type: string, nullable: true}
       responses:
         "200":
           $ref: "#/components/responses/Ok"
@@ -13009,6 +13175,27 @@ components:
           $ref: "#/components/schemas/ChatFlags"
       additionalProperties: false
 
+    ChatBranchWorkspace:
+      type: object
+      additionalProperties: false
+      required: [mode]
+      properties:
+        mode:
+          type: string
+          enum: [inherit, new]
+        branch:
+          type: string
+        path:
+          type: string
+        automatic:
+          type: boolean
+          default: false
+          description: Regenerate a suggested branch on collision.
+        include_uncommitted:
+          type: boolean
+          default: true
+          description: Copy the selected project’s uncommitted changes into a newly created checkout.
+
     ChatProjectRequest:
       type: object
       properties:
@@ -13020,29 +13207,11 @@ components:
           type: string
         workspace_type:
           type: string
-          enum: [session, project, custom]
-          description: Workspace mode. API key callers may use only session or project; project is the default.
+          enum: [project, custom]
+          description: Shared workspace mode. API keys support only the default project mode.
         workspace_path:
           type: string
           description: Dashboard-only custom workspace path. API key callers cannot set this field.
-        spcode_auto_load:
-          type: boolean
-          nullable: true
-          default: true
-          deprecated: true
-          description: Legacy silent-load switch. Since 2026-09-09 custom-workspace projects always load silently; the field is kept for backward compatibility only.
-        spcode_force:
-          type: boolean
-          nullable: true
-          default: false
-        spcode_no_agentsmd:
-          type: boolean
-          nullable: true
-          default: false
-        spcode_no_codegraph:
-          type: boolean
-          nullable: true
-          default: false
       additionalProperties: false
 
     MessagePart:

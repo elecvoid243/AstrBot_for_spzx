@@ -59,7 +59,7 @@ function classifyError(err: unknown): string {
 /**
  * Composable for /spcode/file-browser.
  *
- * Per file-browser spec §3.5.1: this endpoint is stateless (no umo).
+ * Pass the sidebar checkout independently from the absolute path.
  * Unlike useSpcodeGitDiff, this composable does NOT poll — file
  * content is loaded on demand. Callers can invoke refresh(path)
  * explicitly; the composable also auto-refreshes when pathRef changes.
@@ -71,6 +71,7 @@ export function useSpcodeFileBrowser(
   pathRef: MaybeRef<string>,
   hostRead: MaybeRef<boolean> = false,
   requestId: MaybeRef<number> = 0,
+  worktree: MaybeRef<string | null> = null,
 ): UseSpcodeFileBrowser {
   const state = ref<FileBrowserFetchState>({ kind: "idle" });
   let abortController: AbortController | null = null;
@@ -97,7 +98,11 @@ export function useSpcodeFileBrowser(
       const resp = await pluginExtensionApi.get<SpcodeFileBrowserRawResponse>(
         "spcode/file-browser",
         {
-          params: { path, ...(toValue(hostRead) ? { scope: "host" } : {}) },
+          params: {
+            path,
+            ...(toValue(hostRead) ? { scope: "host" } :
+              toValue(worktree) ? { worktree: toValue(worktree) } : {}),
+          },
           signal: abortController.signal,
         },
       );
@@ -138,7 +143,7 @@ export function useSpcodeFileBrowser(
   // load). The watcher will fire again as soon as pathRef becomes
   // non-empty.
   watch(
-    () => [toValue(pathRef), toValue(hostRead), toValue(requestId)] as const,
+    () => [toValue(pathRef), toValue(hostRead), toValue(requestId), toValue(worktree)] as const,
     ([path]) => {
       if (!isMounted) return;
       if (!path) return;

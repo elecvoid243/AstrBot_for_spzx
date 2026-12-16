@@ -53,6 +53,8 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from mcp.types import TextContent
+
 from astrbot.api import FunctionTool, logger
 from astrbot.api.event import MessageChain
 from astrbot.core.agent.run_context import ContextWrapper
@@ -61,6 +63,7 @@ from astrbot.core.agent_team_execution import current_team_execution
 from astrbot.core.astr_agent_context import AstrAgentContext
 from astrbot.core.computer.computer_client import get_booter
 from astrbot.core.computer.file_read_utils import read_file_tool_result
+from astrbot.core.directory_instructions import collect_directory_instructions
 from astrbot.core.message.components import File, Image
 from astrbot.core.tools import fs_access
 from astrbot.core.utils.astrbot_path import (
@@ -195,9 +198,7 @@ def _is_restricted_env(context: ContextWrapper[AstrAgentContext]) -> bool:
     """
     if not is_local_runtime(context):
         return False
-    cfg = context.context.context.get_config(
-        umo=context.context.event.unified_msg_origin
-    )
+    cfg = context.context.context.get_config(umo=fs_access.permission_origin(context))
     provider_settings = cfg.get("provider_settings", {})
     require_admin = provider_settings.get("computer_use_require_admin", True)
     is_admin = context.context.event.role == "admin"
@@ -508,10 +509,10 @@ class FileReadTool(FunctionTool):
             and fs_access.get_mode(context) is fs_access.FileAccessMode.WORKSPACE
         ):
             extra_read_roots = await fs_access.extra_write_roots(context)
-        current_workspace_root = (
-            await workspace_root_for_context(context) if local_env else None
-        )
         try:
+            current_workspace_root = (
+                await workspace_root_for_context(context) if local_env else None
+            )
             normalized_path = (
                 _normalize_rw_path(
                     path,
@@ -536,7 +537,7 @@ class FileReadTool(FunctionTool):
                 context.context.context,
                 context.context.event.unified_msg_origin,
             )
-            return await read_file_tool_result(
+            result = await read_file_tool_result(
                 sb,
                 local_mode=local_env,
                 path=normalized_path,
@@ -551,6 +552,15 @@ class FileReadTool(FunctionTool):
                     else None
                 ),
             )
+            if current_workspace_root is not None:
+                _, instructions = collect_directory_instructions(
+                    context, current_workspace_root, [Path(normalized_path)]
+                )
+                if instructions:
+                    if isinstance(result, str):
+                        return instructions + result
+                    result.content.append(TextContent(type="text", text=instructions))
+            return result
         except PermissionError as exc:
             return f"Error: {exc}"
         except Exception as exc:
@@ -603,10 +613,10 @@ class FileWriteTool(FunctionTool):
             return _READONLY_WRITE_ERROR
         local_env = is_local_runtime(context)
         restricted, extra_write_roots = await _write_guard(context)
-        current_workspace_root = (
-            await workspace_root_for_context(context) if local_env else None
-        )
         try:
+            current_workspace_root = (
+                await workspace_root_for_context(context) if local_env else None
+            )
             normalized_path = (
                 _normalize_rw_path(
                     path,
@@ -622,6 +632,14 @@ class FileWriteTool(FunctionTool):
             )
             if not normalized_path:
                 raise ValueError("`path` must be a non-empty string.")
+            pause, notice = collect_directory_instructions(
+                context,
+                current_workspace_root,
+                [Path(normalized_path)],
+                before_write=True,
+            )
+            if pause:
+                return notice
             # Backup-before-write for existing local files so overwrite
             # writes get a net-diff baseline and undo, mirroring the edit
             # tool. New files get no backup; they are recorded as "created".
@@ -690,7 +708,10 @@ class FileWriteTool(FunctionTool):
                 "local" if local_env else "sandbox",
                 backup_id,
             )
-            return f"File written successfully: {normalized_path} (encoding: {encoding_name})"
+            return (
+                notice
+                + f"File written successfully: {normalized_path} (encoding: {encoding_name})"
+            )
         except PermissionError as exc:
             return f"Error: {exc}"
         except Exception as exc:
@@ -999,10 +1020,10 @@ class FileEditTool(FunctionTool):
         restricted, extra_write_roots = await _write_guard(context)
         history_mgr = get_history_manager()
 
-        current_workspace_root = (
-            await workspace_root_for_context(context) if local_env else None
-        )
         try:
+            current_workspace_root = (
+                await workspace_root_for_context(context) if local_env else None
+            )
             if local_env:
                 normalized_path = _normalize_rw_path(
                     path,
@@ -1031,9 +1052,20 @@ class FileEditTool(FunctionTool):
                     "or `backup_id`/`list_history` for rollback. Not both."
                 )
 
+            notice = ""
+            if has_backup_id or (has_old and has_new):
+                pause, notice = collect_directory_instructions(
+                    context,
+                    current_workspace_root,
+                    [Path(normalized_path)],
+                    before_write=True,
+                )
+                if pause:
+                    return notice
+
             # Rollback mode: backup_id provided
             if backup_id is not None and backup_id != "":
-                return await self._do_rollback(
+                return notice + await self._do_rollback(
                     context, normalized_path, backup_id, local_env
                 )
 
@@ -1048,7 +1080,7 @@ class FileEditTool(FunctionTool):
                     "For rollback, provide `backup_id` or set `list_history=true`."
                 )
 
-            return await self._do_edit(
+            return notice + await self._do_edit(
                 context,
                 normalized_path,
                 old,
@@ -1410,12 +1442,6 @@ class GrepTool(FunctionTool):
             else []
         )
         if not normalized:
-            if restricted:
-                return [
-                    str(root)
-                    for root in _read_allowed_roots(umo, current_workspace_root)
-                    + tuple(extra_read_roots)
-                ]
             if local_env:
                 return [str(current_workspace_root or _workspace_root(umo))]
             return ["."]
@@ -1473,10 +1499,10 @@ class GrepTool(FunctionTool):
             and fs_access.get_mode(context) is fs_access.FileAccessMode.WORKSPACE
         ):
             extra_read_roots = await fs_access.extra_write_roots(context)
-        current_workspace_root = (
-            await workspace_root_for_context(context) if local_env else None
-        )
         try:
+            current_workspace_root = (
+                await workspace_root_for_context(context) if local_env else None
+            )
             search_paths = (
                 self._normalize_search_paths(
                     path,
@@ -1946,6 +1972,7 @@ class FileRemoveTool(FunctionTool):
 
         # 7. Workspace / restricted-root guard.
         restricted, extra_write_roots = await _write_guard(context)
+        allowed_roots: tuple[Path, ...] = ()
         if restricted:
             allowed_roots = _write_allowed_roots(
                 umo, current_workspace_root, tuple(extra_write_roots)
@@ -1972,6 +1999,19 @@ class FileRemoveTool(FunctionTool):
         # 8. Existence (``lexists`` so a dangling link can still be deleted)
         if not os.path.lexists(delete_path):
             return _json_result({"ok": False, "error": f"路径不存在: {raw}"})
+
+        target = Path(delete_path)
+        if _is_link_path(delete_path):
+            target = target.parent.resolve() / target.name
+            if restricted and not any(
+                target.is_relative_to(root) for root in allowed_roots
+            ):
+                return "Error: Write access is restricted for this link."
+        pause, notice = collect_directory_instructions(
+            context, current_workspace_root, [target], before_write=True
+        )
+        if pause:
+            return notice
 
         # 9. Normalize max_items: any non-positive / non-integer value -> 50.
         try:
@@ -2001,6 +2041,8 @@ class FileRemoveTool(FunctionTool):
                 recycle_entry=result.pop("_recycle_entry", None),
                 removed_sha256=result.pop("_removed_sha256", None),
             )
+        if notice:
+            result["warning"] = notice.strip()
         return _json_result(result)
 
 

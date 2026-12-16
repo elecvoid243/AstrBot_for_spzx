@@ -33,6 +33,7 @@ from astrbot.core.utils.astrbot_path import (
     get_astrbot_system_tmp_path,
     get_astrbot_temp_path,
 )
+from astrbot.core.workspace import RunWorkspace
 
 if TYPE_CHECKING:
     from astrbot.core.agent.run_context import ContextWrapper
@@ -375,16 +376,31 @@ def configured_extra_roots(cfg: dict) -> tuple[Path, ...]:
     return tuple(roots)
 
 
-def _config_for(context: ToolContext) -> dict:
-    cfg = context.context.context.get_config(
-        umo=context.context.event.unified_msg_origin
+def permission_origin(context: ToolContext) -> str:
+    """Resolve the authority for this tool without changing its reply origin.
+
+    Args:
+        context: Agent context including the verified parent for a side chat.
+
+    Returns:
+        Parent origin for side chats, otherwise the current origin.
+    """
+    selected = getattr(context.context, "run_workspace", None) or getattr(
+        context.context.event, "run_workspace", None
     )
+    if isinstance(selected, RunWorkspace) and selected.permission_umo:
+        return selected.permission_umo
+    return context.context.event.unified_msg_origin
+
+
+def _config_for(context: ToolContext) -> dict:
+    cfg = context.context.context.get_config(umo=permission_origin(context))
     return cfg if isinstance(cfg, dict) else {}
 
 
 def get_mode(context: ToolContext) -> FileAccessMode:
     """Resolve the effective mode for a tool-call context."""
-    override = _mode_overrides.get(context.context.event.unified_msg_origin)
+    override = _mode_overrides.get(permission_origin(context))
     if override is not None:
         return override
     return resolve_default(_config_for(context))
@@ -392,9 +408,23 @@ def get_mode(context: ToolContext) -> FileAccessMode:
 
 async def extra_write_roots(context: ToolContext) -> tuple[Path, ...]:
     """Configured + plugin dynamic + per-umo custom roots for this context."""
-    umo = context.context.event.unified_msg_origin
+    umo = permission_origin(context)
+    selected = getattr(context.context, "run_workspace", None) or getattr(
+        context.context.event, "run_workspace", None
+    )
+    project = (
+        (selected.project_root,)
+        if isinstance(selected, RunWorkspace) and selected.project_root != selected.cwd
+        else ()
+    )
+    if isinstance(selected, RunWorkspace) and isinstance(
+        getattr(context.context, "subagent_workdir", None), Path
+    ):
+        # The child cwd replaces the tool default, not the parent worktree grant.
+        project += (selected.cwd,)
     return (
-        configured_extra_roots(_config_for(context))
+        project
+        + configured_extra_roots(_config_for(context))
         + get_dynamic_roots(umo)
         + await get_custom_roots(umo)
     )
@@ -482,7 +512,7 @@ async def sandbox_spec_for_context(
     Returns:
         The sandbox policy, or None when the call should keep host execution.
     """
-    await load_mode_for_umo(context.context.event.unified_msg_origin)
+    await load_mode_for_umo(permission_origin(context))
     if sys.platform != "win32":
         return None
     mode = get_mode(context)
@@ -534,7 +564,7 @@ async def assert_writable(
         PermissionError: In readonly mode, or in workspace mode when the
             path is outside all writable roots.
     """
-    await load_mode_for_umo(context.context.event.unified_msg_origin)
+    await load_mode_for_umo(permission_origin(context))
     mode = get_mode(context)
     if mode is FileAccessMode.FULL:
         return

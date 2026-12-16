@@ -10,6 +10,18 @@
                     @keyup.enter="handleSave" />
                 <v-textarea v-model="form.description" :label="tm('project.description')" variant="outlined" hide-details rows="3" />
                 <v-divider class="my-4" />
+                <v-select
+                    v-model="form.workspace_type"
+                    :label="tm('project.workspace.type')"
+                    :items="[
+                        { label: tm('project.workspace.project'), value: 'project' },
+                        { label: tm('project.workspace.custom'), value: 'custom' },
+                    ]"
+                    item-title="label"
+                    variant="outlined"
+                    hide-details
+                    class="mb-3"
+                />
                 <v-text-field
                     v-if="form.workspace_type === 'custom'"
                     v-model="form.workspace_path"
@@ -18,10 +30,11 @@
                     hide-details
                     class="mb-1"
                     persistent-hint
-                    :hint="tm('project.spcode.pathHint')"
+                    :hint="tm('project.workspaceStatus.pathHint')"
                 >
                     <template #append-inner>
                         <v-btn
+                            v-if="canBrowse"
                             icon="mdi-folder-search-outline"
                             variant="text"
                             size="small"
@@ -102,7 +115,7 @@ import { useI18n, useModuleI18n } from '@/i18n/composables';
 import { useProjectPathHistory } from '@/composables/useProjectPathHistory';
 import ProjectDirectoryBrowser from './ProjectDirectoryBrowser.vue';
 
-export type WorkspaceType = 'session' | 'project' | 'custom';
+export type WorkspaceType = 'project' | 'custom';
 
 export interface Project {
     project_id: string;
@@ -112,9 +125,6 @@ export interface Project {
     workspace_type?: WorkspaceType;
     workspace_path?: string | null;
     resolved_workspace_path?: string | null;
-    /** Legacy per-project load flags; no longer read (2026-11-07). */
-    spcode_no_agentsmd?: boolean;
-    spcode_no_codegraph?: boolean;
     created_at: string;
     updated_at: string;
 }
@@ -153,6 +163,7 @@ const isOpen = ref(props.modelValue);
 const isEditing = ref(false);
 // In-app directory picker (same one ProjectLoadDialog uses); opened by
 // the browse button inside the workspace-path field.
+const canBrowse = localStorage.getItem('role') === 'admin';
 const browserOpen = ref(false);
 const form = ref<ProjectFormData>({
     emoji: '📁',
@@ -169,8 +180,6 @@ const { recentPaths, addToPathHistory, removeFromPathHistory } =
 
 const canSave = computed(() => {
     if (!form.value.title.trim()) return false;
-    // Only the custom workspace mode takes a user-supplied path; session
-    // and project workspaces are auto-allocated by AstrBot.
     if (form.value.workspace_type === 'custom') {
         return form.value.workspace_path.trim().length > 0;
     }
@@ -186,7 +195,7 @@ watch(() => props.modelValue, (newVal) => {
                 emoji: props.project.emoji || '📁',
                 title: props.project.title,
                 description: props.project.description || '',
-                workspace_type: props.project.workspace_type || 'session',
+                workspace_type: props.project.workspace_type === 'custom' ? 'custom' : 'project',
                 workspace_path: props.project.workspace_path || '',
             };
         } else {
@@ -234,8 +243,6 @@ function handleSave() {
         return;
     }
 
-    // Only the custom mode carries a path; session/project workspaces
-    // are auto-allocated by the backend, so submit an empty path.
     const isCustom = form.value.workspace_type === 'custom';
     const workspacePath = isCustom ? form.value.workspace_path.trim() : '';
     if (workspacePath) {

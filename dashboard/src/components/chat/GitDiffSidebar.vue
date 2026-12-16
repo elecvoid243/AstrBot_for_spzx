@@ -119,7 +119,7 @@ import GitDiffBodyContent from "@/components/chat/message_list_comps/GitDiffBody
 import FileBrowserView from "@/components/chat/message_list_comps/FileBrowserView.vue";
 import { useSpcodeFileBrowser } from "@/composables/useSpcodeFileBrowser";
 import type { FileReferenceNavigation } from "@/composables/fileReference";
-import { parentOf } from "@/composables/useSpcodeDirectoryBrowser";
+import { parentOf } from "@/composables/useDirectoryBrowser";
 import ProjectDirectoryBrowser from "./ProjectDirectoryBrowser.vue";
 import { useRecentFiles } from "@/composables/useRecentFiles";
 import { useOpenOnDisk } from "@/composables/useOpenOnDisk";
@@ -370,7 +370,7 @@ const SCOPE_OPTIONS: ReadonlyArray<ScopeOption> = [
 // selectedWorktree is the path of the currently-displayed worktree.
 // null = use primary (main) worktree. This ref is passed to
 // useSpcodeGitDiff which auto-refreshes on changes.
-const selectedWorktree = ref<string | null>(null);
+const selectedTab = ref<string | null>(null);
 // ── Recent files (spec 2026-07-20 recent-files §3, §4) ──────────────
 // One bucket per worktree, persisted to localStorage by
 // useRecentFiles. The composable is instantiated further down,
@@ -516,10 +516,53 @@ if (_persistedScope !== DEFAULT_SCOPE) selectedScope.value = _persistedScope;
 // worktree list happens in the worktree-list watcher below.
 const _persistedWorktree = safeGetItem(STORAGE_KEYS.selectedWorktree);
 if (_persistedWorktree !== null && _persistedWorktree !== "null") {
-  selectedWorktree.value = _persistedWorktree;
+  selectedTab.value = _persistedWorktree;
 }
 
 const worktreesComposable = useSpcodeWorktrees();
+const spcodeStatus = useSpcodeProjectStatus();
+// Session identity for every spcode call below: the sidebar acts on the
+// conversation it belongs to, not on whatever the shared singleton holds.
+const session = useSpcodeSession();
+const projectRoot = session.directory;
+
+const worktreeList = computed(() => {
+  const s = worktreesComposable.state.value;
+  if (s.kind !== "ok") return [];
+  return s.snapshot.worktrees;
+});
+const hasMultipleWorktrees = computed(() => worktreeList.value.length > 0);
+// Path of the main worktree (used as the "active" comparison when
+// selectedTab is null). Lets the main tab stay highlighted.
+const mainWorktreePath = computed(
+  () => worktreeList.value.find((w) => w.isMain)?.path ?? null,
+);
+
+// A null tab means main. Omitting worktree on the wire would instead
+// target the active checkout of the chat, which may differ from this tab.
+const selectedWorktree = computed(() =>
+  worktreeList.value.find((tree) => tree.path === selectedTab.value)?.path
+    ?? mainWorktreePath.value,
+);
+const currentRoot = computed(() => {
+  const project = projectRoot.value;
+  const target = selectedWorktree.value;
+  if (!project || !target) return project;
+  // A checkout can itself be nested in another registered checkout.
+  const source = [...worktreeList.value]
+    .sort((a, b) => b.path.length - a.path.length)
+    .find(({ path }) => projectRelativePathStrict(project, path) !== null);
+  return source ? target + project.slice(source.path.length) : project;
+});
+// During initial loading the plugin defaults to the session's active
+// checkout. Avoid probing another directory until the native list arrives.
+const probeRoot = computed(() =>
+  !selectedWorktree.value && spcodeStatus.status.value.umo === session.umo.value
+    && spcodeStatus.status.value.activeWorktree
+    ? spcodeStatus.status.value.cwd ?? null
+    : currentRoot.value,
+);
+const gitRepoProbe = useSpcodeGitRepoProbe(selectedWorktree, probeRoot);
 
 // v3.10 (2026-11-13): the sidebar stays mounted while closed, so its
 // composables used to fire git-status / git-diff / git-branches /
@@ -529,7 +572,7 @@ const worktreesComposable = useSpcodeWorktrees();
 // everything explicitly when the sidebar opens.
 const sidebarActive = computed(() => props.modelValue);
 const worktreeDropdownTarget = ref<HTMLElement | null>(null);
-const branchesComposable = useSpcodeGitBranches(sidebarActive);
+const branchesComposable = useSpcodeGitBranches(sidebarActive, selectedWorktree);
 const branchList = computed(() => {
   const s = branchesComposable.state.value;
   return s.kind === "ok" ? s.snapshot.branches : [];
@@ -701,28 +744,13 @@ const remoteNames = computed<string[]>(() => {
 const localBranchNames = computed<string[]>(() =>
   branchList.value.filter((b) => !b.remote).map((b) => b.name),
 );
-// Spec 2026-07-16: "is this a Git repo?" probe + init mutation. Used by
-// the GitRepoInitPrompt slot in the template to surface a one-click
-// `git init` flow when the loaded directory has no .git/.
-const gitRepoProbe = useSpcodeGitRepoProbe();
-const worktreeList = computed(() => {
-  const s = worktreesComposable.state.value;
-  if (s.kind !== "ok") return [];
-  return s.snapshot.worktrees;
-});
-const hasMultipleWorktrees = computed(() => worktreeList.value.length > 0);
-// Path of the main worktree (used as the "active" comparison when
-// selectedWorktree is null). Lets the main tab stay highlighted.
-const mainWorktreePath = computed(
-  () => worktreeList.value.find((w) => w.isMain)?.path ?? null,
-);
 // 2026-09-09 (elecvoid243) head-sha: 当前工作树的 HEAD 提交 SHA —— 取自
 // `git worktree list --porcelain` 的 head_sha（git 权威值），而不是历史
 // 列表的第一行（筛选生效后第一行只是「最新一条命中结果」）。
 // amend / reset / squash 的可见性判定全部改用这个值（见 GitLogView 的
 // headSha prop）。null = worktree 列表尚未加载 / 请求失败。
 const currentHeadSha = computed<string | null>(() => {
-  const target = selectedWorktree.value ?? mainWorktreePath.value;
+  const target = selectedWorktree.value;
   if (!target) return null;
   return worktreeList.value.find((w) => w.path === target)?.headSha || null;
 });
@@ -735,7 +763,7 @@ watch(selectedScope, (v) => safeSetItem(STORAGE_KEYS.selectedScope, v), {
   flush: "post",
 });
 watch(
-  selectedWorktree,
+  selectedTab,
   (v) => safeSetItem(STORAGE_KEYS.selectedWorktree, v === null ? "null" : v),
   { flush: "post" },
 );
@@ -746,19 +774,13 @@ watch(
 // unambiguous; Vue's `<script setup>` does not hoist `let`.
 let prevWorktreePaths: ReadonlySet<string> | null = null;
 
-const spcodeStatus = useSpcodeProjectStatus();
-// Session identity for every spcode call below: the sidebar acts on the
-// conversation it belongs to, not on whatever the shared singleton holds.
-const session = useSpcodeSession();
-const projectRoot = session.directory;
-
 // Loading a project can leave the worktree list empty before and after
 // the load. Initialize Files as soon as the session supplies a directory.
 watch(
   projectRoot,
   (root, previousRoot) => {
     // Keep the persisted worktree on mount so the worktree list can validate it.
-    if (previousRoot !== undefined) selectedWorktree.value = null;
+    if (previousRoot !== undefined) selectedTab.value = null;
     if (!root || (viewMode.value === "files" && fileBrowserPreviewPath.value)) {
       return;
     }
@@ -817,10 +839,10 @@ watch(
 
     // Validate selectedWorktree
     if (
-      selectedWorktree.value &&
-      !wtList.some((w) => w.path === selectedWorktree.value)
+      selectedTab.value &&
+      !wtList.some((w) => w.path === selectedTab.value)
     ) {
-      selectedWorktree.value = null;
+      selectedTab.value = null;
     }
     // Keep the manual target, but normalize project selection independently.
     // Explicit navigation consults the editor guard before replacing the file.
@@ -829,10 +851,7 @@ watch(
     // Fall back to projectRoot for non-git projects (no worktrees →
     // no main worktree path); otherwise fileBrowserCurrentPath would
     // collapse to "" and the file-browser fetch would be skipped.
-    const root =
-      selectedWorktree.value ??
-      wtList.find((w) => w.isMain)?.path ??
-      projectRoot.value;
+    const root = currentRoot.value;
     const validated = validateCurrentPath(fileBrowserCurrentPath.value, root);
     if (fileBrowserCurrentPath.value !== validated) {
       fileBrowserCurrentPath.value = validated;
@@ -855,9 +874,9 @@ watch(
 // current viewMode" — we don't want stale paths leaking into a
 // different worktree. The preview path is also cleared: a preview
 // pointing into the old worktree is meaningless in the new one.
-watch(selectedWorktree, (newVal) => {
+watch(selectedWorktree, () => {
   if (viewMode.value === "files" && fileBrowserPreviewPath.value) return;
-  const root = newVal ?? mainWorktreePath.value;
+  const root = currentRoot.value;
   if (root && fileBrowserCurrentPath.value !== root) {
     fileBrowserCurrentPath.value = root;
     persistCurrentPath(root);
@@ -907,9 +926,7 @@ const gitTag = useSpcodeGitTag();
 // (viewMode watcher below) fetches the default HEAD + 20 view.
 const gitLog = useSpcodeGitLog(
   // Freeze the absolute root in each request, including the main checkout.
-  computed(
-    () => selectedWorktree.value ?? mainWorktreePath.value ?? projectRoot.value,
-  ),
+  selectedWorktree,
   computed(() => viewMode.value === "history"),
 );
 // 2026-07-17 git-revert: History-view per-commit revert. The sidebar
@@ -2023,9 +2040,17 @@ const isProjectLoaded = computed(
 const isGitRepo = computed(
   () => isProjectLoaded.value && gitRepoProbe.state.value.kind === "ok",
 );
+watch(() => gitRepoProbe.state.value.kind, (kind) => {
+  if (kind === "not_a_git_repo" && ["diff", "history"].includes(viewMode.value)) {
+    viewMode.value = "files";
+  }
+});
 const isRepoInitSubmitting = ref(false);
 const repoInitLastError = ref<{ reason: string; stderr?: string } | null>(null);
-const repoPromptDismissed = ref(false);
+const repoPromptDismissed = ref(true);
+watch(projectRoot, (root) => {
+  if (root) repoPromptDismissed.value = true;
+});
 const showRepoInitPrompt = computed(
   () =>
     isProjectLoaded.value &&
@@ -2761,7 +2786,7 @@ watch(
   () => spcodeStatus.status.value.loaded,
   (loaded) => {
     if (!loaded) {
-      selectedWorktree.value = null;
+      selectedTab.value = null;
       if (
         !hostFileTarget.value &&
         !(viewMode.value === "files" && fileBrowserPreviewPath.value) &&
@@ -2814,12 +2839,9 @@ watch(
 // via the directory watcher above — do NOT clobber scope.
 async function onWorktreeChange(path: string | null): Promise<void> {
   if (!(await confirmLeaveEditing())) return;
-  // Spec 2026-07-16: switching worktrees is a new "did the user already
-  // dismiss the prompt?" boundary. Reset so a different non-Git
-  // worktree re-presents the init flow.
-  repoPromptDismissed.value = false;
+  repoPromptDismissed.value = true;
   fileBrowserPreviewPath.value = null;
-  selectedWorktree.value = path;
+  selectedTab.value = path;
   selectedScope.value = DEFAULT_SCOPE;
   pendingScope.value = null;
   // 2026-09-08 (elecvoid243): the History view's focused commit (set by
@@ -3585,8 +3607,8 @@ async function onCreateSubmit(params: WorktreeAddParams): Promise<void> {
     // spec §7.4: 自动切到新 worktree + 切到 Files 视图
     const newWt = result.snapshot.worktrees.find((w) => w.path === params.path);
     if (newWt && (await showProjectFiles())) {
-      selectedWorktree.value = newWt.isMain ? null : newWt.path;
-      fileBrowserCurrentPath.value = newWt.path;
+      selectedTab.value = newWt.isMain ? null : newWt.path;
+      fileBrowserCurrentPath.value = currentRoot.value ?? "";
       fileBrowserPreviewPath.value = null;
     }
     createDialogOpen.value = false;
@@ -3722,10 +3744,9 @@ async function onConfirmRemove(force: boolean): Promise<void> {
   if (result.ok) {
     // spec §7.5: 若被删的是当前 worktree,回退到主 worktree
     if (selectedWorktree.value === target.path) {
-      selectedWorktree.value = null;
+      selectedTab.value = null;
       // projectRoot.value is string|null; coerce to string with final fallback
-      fileBrowserCurrentPath.value =
-        mainWorktreePath.value ?? projectRoot.value ?? "";
+      fileBrowserCurrentPath.value = currentRoot.value ?? "";
     }
     removeDialogOpen.value = false;
     removeDialogTarget.value = null;
@@ -4530,13 +4551,13 @@ function onCancelCommit(): void {
 // handler takes any meaningful arguments beyond the existing
 // composable state.
 async function onRepoInitConfirm(): Promise<void> {
-  // projectRoot (from /spcode/project-status) is the primary path source,
+  // The mapped project directory is the primary path source,
   // but it is a live computed over a ref other code refreshes — if it has
   // been momentarily emptied while the probe still holds a directory
   // snapshot, falling back to that snapshot keeps the click functional.
   // Returning silently here was indistinguishable from a dead button.
   const path =
-    projectRoot.value ||
+    currentRoot.value ||
     (gitRepoProbe.state.value.kind === "not_a_git_repo"
       ? gitRepoProbe.state.value.directory
       : "");
@@ -4560,12 +4581,10 @@ async function onRepoInitConfirm(): Promise<void> {
   });
   isRepoInitSubmitting.value = false;
   if (result.ok) {
-    // Success path: the composable has already transitioned state to
-    // `ok` and cleared its cache, so the prompt will unmount itself
-    // via the `showRepoInitPrompt` computed. Reset the dismiss flag
-    // so re-probing the same project (rare) re-shows the prompt if
-    // the user manually nukes .git/ again.
-    repoPromptDismissed.value = false;
+    repoPromptDismissed.value = true;
+    if (session.umo.value && spcodeStatus.status.value.gitStatus) {
+      void spcodeStatus.refresh(session.umo.value, true);
+    }
     return;
   }
   repoInitLastError.value = {
@@ -4935,15 +4954,6 @@ const directoryPath = computed(() => {
 // gone — the list endpoint no longer ships patch text, and per-file
 // truncation is flagged by the file endpoint (rendered in the row body).
 
-// Root path for FileBrowserView: the active worktree, then the main
-// worktree, then the loaded project's root directory. We pass this
-// to FileBrowserView so it can render the breadcrumb. The projectRoot
-// fallback ensures non-git projects still get a meaningful root for
-// the breadcrumb (and a non-empty path for the file-browser fetch).
-const currentRoot = computed<string | null>(() => {
-  return selectedWorktree.value ?? mainWorktreePath.value ?? projectRoot.value;
-});
-
 // 2026-08-14 open-on-disk: expose the effective root to deeply-nested
 // file rows (GitDiffFileItem via DiffDirectoryNode, GitLogView) so
 // they can glue repo-relative paths into absolute ones for the
@@ -5048,7 +5058,7 @@ watch(
               </v-tooltip>
             </div>
             <div
-              v-if="selectedWorktree && worktreeList.length > 0"
+              v-if="selectedTab && worktreeList.length > 0"
               class="git-diff-sidebar-path-sub"
             >
               {{
@@ -5166,6 +5176,7 @@ watch(
               }}</span>
             </button>
             <button
+              v-if="isGitRepo"
               type="button"
               role="tab"
               :aria-selected="viewMode === 'diff'"
@@ -5182,6 +5193,7 @@ watch(
             </button>
             <!-- Spec 2026-06-24 §2 决策 #10:History 是第 3 个 viewMode。 -->
             <button
+              v-if="isGitRepo"
               type="button"
               role="tab"
               :aria-selected="viewMode === 'history'"
@@ -5670,7 +5682,7 @@ watch(
 
           <GitWorktreeSwitcher
             :worktrees="worktreeList"
-            :selected-path="selectedWorktree"
+            :selected-path="selectedTab"
             :dropdown-target="worktreeDropdownTarget"
             @change="onWorktreeChange"
             @create="openCreateDialog"
@@ -6530,6 +6542,7 @@ watch(
         <!-- Worktree CREATE dialog (spec 2026-06-27 §2.2.A) -->
         <WorktreeCreateDialog
           v-model="createDialogOpen"
+          :main-worktree-path="mainWorktreePath"
           :is-submitting="isCreating"
           :branches="branchNameList"
           :tags="tagNameList"
@@ -6754,7 +6767,6 @@ watch(
   </Teleport>
   <ProjectDirectoryBrowser
     v-model="hostDirectoryPickerOpen"
-    host-browsing
     @select="openHostPath"
   />
 </template>

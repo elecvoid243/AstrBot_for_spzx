@@ -6,8 +6,12 @@ from astrbot.core.astr_agent_context import AstrAgentContext
 from astrbot.core.db import BaseDatabase
 from astrbot.core.utils.astrbot_path import get_astrbot_workspaces_path
 from astrbot.core.workspace import (
+    PlatformWorkspaceDenied,
+    RunWorkspace,
+    WorkspaceUnavailable,
+    can_use_platform_workspace,
     normalize_umo_for_workspace,
-    resolve_workspace_root_for_umo,
+    workspace_for_event,
 )
 
 
@@ -26,24 +30,57 @@ def workspace_root(umo: str) -> Path:
 
 
 async def workspace_root_for_context(
-    context: ContextWrapper[AstrAgentContext],
+    context: ContextWrapper[AstrAgentContext], *, workdir: Path | None = None
 ) -> Path:
     """Resolve the workspace root for a tool call context.
 
     Args:
         context: Tool call context.
+        workdir: Proposed explicit directory at creation or delegation.
 
     Returns:
         Workspace root used as cwd.
+
+    Raises:
+        WorkspaceUnavailable: The pinned directory disappeared or changed.
+        PermissionError: The explicit directory is outside current permissions.
     """
-    umo = context.context.event.unified_msg_origin
     db = getattr(context.context.context, "_db", None)
-    if not isinstance(db, BaseDatabase):
-        return workspace_root(umo)
-    try:
-        return await resolve_workspace_root_for_umo(umo, db)
-    except Exception:
-        return workspace_root(umo)
+    event = context.context.event
+    selected = getattr(context.context, "run_workspace", None)
+    if isinstance(selected, WorkspaceUnavailable):
+        raise WorkspaceUnavailable("Workspace unavailable")
+    if isinstance(selected, RunWorkspace):
+        selected.validate()
+    else:
+        selected = await workspace_for_event(
+            event,
+            db if isinstance(db, BaseDatabase) else None,
+            plugin_context=context.context.context,
+        )
+    if selected.platform_bound and not can_use_platform_workspace(
+        event, context.context.context
+    ):
+        raise PermissionError("Platform workspace access denied")
+    workdir = workdir or getattr(context.context, "subagent_workdir", None)
+    if not isinstance(workdir, Path):
+        return selected.cwd
+
+    # Check the original grants before the child cwd can become a tool root.
+    from astrbot.core.tools import fs_access
+
+    if not workdir.is_relative_to(selected.cwd):
+        if check_admin_permission(context, "Subagent workdir"):
+            raise PermissionError("Subagent workdir access denied")
+        await fs_access.load_mode_for_umo(fs_access.permission_origin(context))
+        if fs_access.get_mode(context) is not fs_access.FileAccessMode.FULL:
+            roots = await fs_access.write_roots(
+                context, current_workspace_root=selected.cwd
+            )
+            if not any(workdir.is_relative_to(root) for root in roots):
+                raise PermissionError("Subagent workdir access denied")
+    RunWorkspace(workdir, workdir).validate()
+    return workdir
 
 
 def is_local_runtime(context: ContextWrapper[AstrAgentContext]) -> bool:
@@ -67,10 +104,21 @@ def check_admin_permission(
     Returns:
         A permission error, or None when the operation is permitted.
     """
-    cfg = context.context.context.get_config(
-        umo=context.context.event.unified_msg_origin
-    )
+    from astrbot.core.tools import fs_access
+
+    cfg = context.context.context.get_config(umo=fs_access.permission_origin(context))
     provider_settings = cfg.get("provider_settings", {})
+    selected = getattr(context.context, "run_workspace", None) or getattr(
+        context.context.event, "run_workspace", None
+    )
+    if isinstance(selected, PlatformWorkspaceDenied) or (
+        isinstance(selected, RunWorkspace)
+        and selected.platform_bound
+        and not can_use_platform_workspace(
+            context.context.event, context.context.context
+        )
+    ):
+        return "error: Platform workspace access denied."
     require_admin = provider_settings.get("computer_use_require_admin", True)
     is_admin = context.context.event.role == "admin"
     execution = current_team_execution.get()

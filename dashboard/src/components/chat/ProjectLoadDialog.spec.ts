@@ -8,9 +8,10 @@
 
 import { mount, type VueWrapper } from "@vue/test-utils";
 import { computed, defineComponent, nextTick } from "vue";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
 import ProjectLoadDialog from "./ProjectLoadDialog.vue";
+import WorkspaceRecovery from "./WorkspaceRecovery.vue";
 import { SPCODE_SESSION_KEY } from "@/composables/useSpcodeSession";
 
 const dialogStub = defineComponent({
@@ -101,6 +102,27 @@ async function submitPayload(
   return wrapper.emitted("submit")!.at(-1)![0] as Record<string, unknown>;
 }
 
+describe("Project workspace recovery", () => {
+  it("distinguishes shared relocation from leaving only this session", async () => {
+    localStorage.setItem("role", "admin");
+    const wrapper = mount(WorkspaceRecovery, {
+      props: { project: { project_id: "docs", title: "Docs", workspace_path: "C:/offline" }, busy: false },
+      global: { stubs },
+    });
+    expect(wrapper.text()).toContain("C:/offline");
+    await buttonByText(wrapper, "重试").trigger("click");
+    expect(wrapper.emitted("retry")).toHaveLength(1);
+    await buttonByText(wrapper, "重新定位").trigger("click");
+    expect(wrapper.text()).toContain("项目中的所有会话");
+    await wrapper.get('[data-testid="browse-directory"]').trigger("click");
+    await wrapper.get('[data-testid="dir-browser-emit"]').trigger("click");
+    await buttonByText(wrapper, "重新定位", true).trigger("click");
+    expect(wrapper.emitted("relocate")).toEqual([["C:/picked/dir"]]);
+    await buttonByText(wrapper, "仅此会话退出项目").trigger("click");
+    expect(wrapper.emitted("leave")).toHaveLength(1);
+  });
+});
+
 describe("ProjectLoadDialog project mode", () => {
   it("renders only the path field", async () => {
     const wrapper = mountDialog();
@@ -124,28 +146,38 @@ describe("ProjectLoadDialog project mode", () => {
     expect(payload).toMatchObject({
       mode: "project",
       path: "C:/projects/demo",
-      force: true,
-      legacyText: "/project load C:/projects/demo replace",
     });
+    expect(payload.legacyText).toBeUndefined();
+    expect(payload.force).toBeUndefined();
     expect(payload.noAgentsmd).toBeUndefined();
     expect(payload.noCodegraph).toBeUndefined();
     expect(payload.create).toBeUndefined();
     expect(payload.gitInit).toBeUndefined();
   });
 
-  it("quotes a whitespace path", async () => {
+  it("preserves spaces in the selected directory", async () => {
     const wrapper = mountDialog();
     await openDialog(wrapper);
 
     const payload = await submitPayload(wrapper, "C:/projects/my app");
-    expect(payload.legacyText).toBe(
-      '/project load "C:/projects/my app" replace',
-    );
+    expect(payload.legacyText).toBeUndefined();
     expect(payload.path).toBe("C:/projects/my app");
   });
 });
 
 describe("ProjectLoadDialog in-app file browser", () => {
+  beforeEach(() => {
+    localStorage.setItem("role", "admin");
+    return () => localStorage.removeItem("role");
+  });
+
+  it("hides host browsing for ordinary accounts", async () => {
+    localStorage.setItem("role", "user");
+    const wrapper = mountDialog();
+    await openDialog(wrapper);
+    expect(wrapper.find('[data-testid="browse-directory"]').exists()).toBe(false);
+  });
+
   it("browse button opens the browser and a picked path fills the field", async () => {
     const wrapper = mountDialog();
     await openDialog(wrapper);
@@ -178,7 +210,7 @@ describe("ProjectLoadDialog in-app file browser", () => {
       unknown
     >;
     expect(payload.path).toBe("C:/picked/dir");
-    expect(payload.legacyText).toBe("/project load C:/picked/dir replace");
+    expect(payload.legacyText).toBeUndefined();
   });
 });
 

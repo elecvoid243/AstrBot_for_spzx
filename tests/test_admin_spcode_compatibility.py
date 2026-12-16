@@ -1,44 +1,32 @@
-"""Administrator project loading through real SPCode routes and Dashboard auth."""
+"""Real SPCode consumers of AstrBot workspace selections and Dashboard auth."""
 
+import asyncio
 import importlib
 import os
+import subprocess
 import sys
 import types
 
 import pytest
 
+from astrbot.core.provider.entities import ProviderRequest
+from astrbot.core.workspace import RunWorkspace
 from tests.test_multi_user_chat import account_dashboard as account_dashboard
 from tests.test_multi_user_chat import fake_core_lifecycle as fake_core_lifecycle
 from tests.test_multi_user_chat import ordinary_chat as ordinary_chat
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "root_variable", ["ASTRBOT_TEST_SPCODE_ROOT", "ASTRBOT_TEST_LEGACY_SPCODE_ROOT"]
-)
-async def test_admin_loads_manual_project_without_relaxing_user_access(
-    ordinary_chat, monkeypatch, tmp_path, root_variable
-):
-    """Keep host directory selection while enforcing every supplied Chat owner.
-
-    Args:
-        ordinary_chat: Real Dashboard, database and three authenticated accounts.
-        monkeypatch: Isolate plugin registration and process-wide plugin state.
-        tmp_path: Disposable host directory outside any bound Chat project.
-        root_variable: Checkout containing the current or legacy plugin handlers.
-    """
-    root = os.environ.get(root_variable)
+async def test_spcode_follows_native_worktree(ordinary_chat, monkeypatch, tmp_path):
+    root = os.environ.get("ASTRBOT_TEST_SPCODE_ROOT")
     if not root:
-        pytest.skip(f"Set {root_variable} to exercise actual plugin handlers")
-    package = types.ModuleType(f"admin_compat_{root_variable.lower()}")
+        pytest.skip("Set ASTRBOT_TEST_SPCODE_ROOT to exercise actual plugin handlers")
+    package = types.ModuleType("native_workspace_spcode")
     package.__path__ = [root]
     monkeypatch.setitem(sys.modules, package.__name__, package)
     main = importlib.import_module(f"{package.__name__}.main")
     webapi = importlib.import_module(f"{package.__name__}.tools.webapi")
-    project_module = importlib.import_module(
-        f"{package.__name__}.tools.project.manager"
-    )
-    client, server, core, db, admin, users = ordinary_chat
+    client, _, core, _, admin, users = ordinary_chat
     registered = []
     monkeypatch.setattr(
         core.star_context,
@@ -56,10 +44,6 @@ async def test_admin_loads_manual_project_without_relaxing_user_access(
     plugin.context = core.star_context
     plugin._config = dict(main._DEFAULT_CONFIG)
     plugin._webapi_active = True
-    plugin.project = project_module.ProjectManager(plugin)
-    plugin.agentsmd = main.AgentsmdSubsystem(
-        plugin=plugin, is_path_safe=main._is_path_safe
-    )
     webapi.register_webapi_routes(plugin)
     identities = []
     for account in [admin, *users]:
@@ -73,65 +57,146 @@ async def test_admin_loads_manual_project_without_relaxing_user_access(
     directory = tmp_path / "manually-selected"
     directory.mkdir()
     (directory / "example.txt").write_text("administrator project")
+
+    (directory / "module").mkdir()
+    (directory / "module" / "example.txt").write_text("module version")
+    for args in (
+        ["init", "-q"],
+        ["add", "."],
+        [
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-qm",
+            "Initial",
+        ],
+        ["worktree", "add", "-qb", "alternate", str(tmp_path / "linked")],
+    ):
+        await asyncio.to_thread(
+            subprocess.run,
+            ["git", "-C", str(directory), *args],
+            check=True,
+            capture_output=True,
+        )
+    linked = tmp_path / "linked"
+    (linked / "example.txt").write_text("linked content")
+    for route, fields in [
+        ("workspace", {"directory": str(directory)}),
+        ("worktrees/activate", {"path": str(linked)}),
+    ]:
+        response = await client.post(
+            f"/api/v1/chat/{route}",
+            headers=admin_headers,
+            json={"umo": admin_origin, **fields},
+        )
+        assert response.json()["status"] == "ok", response.text
     for base in ["/api/v1/plugins/extensions/spcode", "/api/plug/spcode"]:
-        for route in ["home-directory", "drives", "file-browser"]:
-            for origin in [None, admin_origin]:
-                params = {"path": str(directory)} if route == "file-browser" else {}
-                if origin:
-                    params["umo"] = origin
-                response = await client.get(
-                    f"{base}/{route}", headers=admin_headers, params=params
-                )
-                assert response.status_code == 200, response.text
-                if route == "file-browser":
-                    assert "example.txt" in response.text
-        loaded = await client.post(
-            f"{base}/project-load",
+        response = await client.get(
+            f"{base}/git-status", headers=admin_headers, params={"umo": admin_origin}
+        )
+        assert "alternate" in response.text, response.text
+        response = await client.get(
+            f"{base}/file-browser",
+            headers=admin_headers,
+            params={"umo": admin_origin, "path": "example.txt"},
+        )
+        assert "linked content" in response.text, response.text
+        for caller, own_origin in identities:
+            for _, other_origin in identities:
+                if own_origin != other_origin:
+                    denied = await client.get(
+                        f"{base}/git-status",
+                        headers=caller,
+                        params={"umo": other_origin},
+                    )
+                    assert denied.status_code == 403
+        assert (
+            await client.get(f"{base}/git-status", headers=admin_headers)
+        ).status_code == 403
+        preview = await client.get(
+            f"{base}/file-browser",
+            headers=admin_headers,
+            params={
+                "umo": admin_origin,
+                "path": "example.txt",
+                "worktree": str(directory),
+            },
+        )
+        assert "administrator project" in preview.text, preview.text
+        current = await client.get(
+            f"{base}/file-browser",
+            headers=admin_headers,
+            params={"umo": admin_origin, "path": "example.txt"},
+        )
+        assert "linked content" in current.text, current.text
+        stale = await client.post(
+            f"{base}/file-write",
             headers=admin_headers,
             json={
                 "umo": admin_origin,
-                "directory": str(directory),
-                "no_agentsmd": True,
-                "no_codegraph": True,
+                "path": "example.txt",
+                "content": "stale",
+                "worktree": str(tmp_path),
             },
         )
-        assert loaded.status_code == 200, loaded.text
-        assert loaded.json()["data"]["success"], loaded.text
-        status = await client.get(
-            f"{base}/project-status",
-            headers=admin_headers,
-            params={"umo": admin_origin},
+        assert stale.status_code == 403, stale.text
+        assert (directory / "example.txt").read_text() == "administrator project"
+        assert (linked / "example.txt").read_text() == "linked content"
+    assert not any(
+        route.startswith(
+            ("/spcode/project-", "/spcode/git-worktree", "/spcode/worktree-")
         )
-        assert status.json()["data"]["loaded"] is True, status.text
-        assert "all_loaded_count" not in status.text
-        # Neither a privileged account nor another user can address this session.
-        for caller, own_origin in identities:
-            for _, other_origin in identities:
-                if own_origin == other_origin:
-                    continue
-                denied = await client.post(
-                    f"{base}/project-unload", headers=caller, json={"umo": other_origin}
-                )
-                assert denied.status_code == 403, denied.text
-            if caller is not admin_headers:
-                denied = await client.get(
-                    f"{base}/file-browser",
-                    headers=caller,
-                    params={"umo": own_origin, "path": str(directory)},
-                )
-                assert denied.status_code == 403, denied.text
-        ambiguous = await client.get(f"{base}/project-status", headers=admin_headers)
-        assert ambiguous.status_code == 403, ambiguous.text
-        conflicting = await client.post(
-            f"{base}/project-unload",
-            headers=admin_headers,
-            params={"umo": identities[1][1]},
-            json={"umo": admin_origin},
-        )
-        assert conflicting.status_code == 400, conflicting.text
-        unloaded = await client.post(
-            f"{base}/project-unload",
-            headers=admin_headers,
-            json={"umo": admin_origin},
-        )
-        assert unloaded.json()["data"]["success"], unloaded.text
+        for route, *_ in registered
+    )
+    assert not hasattr(plugin, "agentsmd")
+    assert not hasattr(plugin, "project")
+    cleared = await client.post(
+        "/api/v1/chat/worktrees/activate",
+        headers=admin_headers,
+        json={"umo": admin_origin, "path": None},
+    )
+    assert cleared.json()["status"] == "ok", cleared.text
+    current = await client.get(
+        f"{base}/file-browser",
+        headers=admin_headers,
+        params={"umo": admin_origin, "path": "example.txt"},
+    )
+    assert "administrator project" in current.text, current.text
+
+    extras = {}
+    event = types.SimpleNamespace(
+        run_workspace=RunWorkspace(directory, linked),
+        stage_assistant_file_comments=lambda comments: None,
+        set_extra=extras.__setitem__,
+    )
+    prompt = f"Directory {linked}\nExample AGENTS.md instructions"
+    request = ProviderRequest(system_prompt=prompt)
+    await plugin._review_guidance(event, request)
+    assert request.system_prompt.count(str(linked)) == 1
+    assert request.system_prompt.count("Example AGENTS.md instructions") == 1
+    assert request.system_prompt.count("# Inline file review comments") == 1
+    assert extras["_spcode_assistant_comment_root"] == str(linked)
+    module_load = await client.post(
+        "/api/v1/chat/workspace",
+        headers=admin_headers,
+        json={"umo": admin_origin, "directory": str(directory / "module")},
+    )
+    assert module_load.json()["status"] == "ok", module_load.text
+    (linked / "module" / "changed.txt").write_text("module change")
+    (linked / "outside.txt").write_text("outside")
+    params = {"umo": admin_origin, "worktree": str(linked)}
+    status = await client.get(
+        f"{base}/git-status", headers=admin_headers, params=params
+    )
+    assert "outside.txt" not in status.text, status.text
+    assert [file["path"] for file in status.json()["data"]["files"]] == [
+        "changed.txt"
+    ], status.text
+    historical = await client.get(
+        f"{base}/git-file",
+        headers=admin_headers,
+        params={**params, "path": "example.txt", "ref": "HEAD"},
+    )
+    assert "module version" in historical.text, historical.text

@@ -68,15 +68,9 @@ def restore_manager_state():
     """Snapshot and restore SubAgentManager class-level state around each test."""
     sessions = dict(SubAgentManager._sessions)
     SubAgentManager._sessions.clear()
-    # Avoid creating workspace directories from prompts built during tests.
-    prev = SubAgentManager._build_workdir_prompt
-    SubAgentManager._build_workdir_prompt = classmethod(
-        lambda cls, session_id, agent_name=None: ""
-    )
     yield
     SubAgentManager._sessions.clear()
     SubAgentManager._sessions.update(sessions)
-    SubAgentManager._build_workdir_prompt = prev
 
 
 @pytest.fixture
@@ -965,3 +959,160 @@ async def test_llm_compress_strategy_applies_in_fork_mode(mock_ctx, mock_event):
     kwargs = get_tool_loop_agent_kwargs(mock_ctx)
     assert kwargs["prompt"].startswith("[SUBAGENT MODE: FORK]")
     assert kwargs["llm_compress_provider"] is compress_provider
+
+
+@pytest.mark.asyncio
+async def test_delegated_tools_follow_the_prompt_across_project_switch(
+    mock_ctx, mock_event, tmp_path
+):
+    from astrbot.core.db.sqlite import SQLiteDatabase
+    from astrbot.core.subagent_tools import CreateSubAgentTool, WaitForSubagentTool
+    from astrbot.core.tools.computer_tools.fs import FileReadTool, FileWriteTool
+    from astrbot.core.tools.computer_tools.python import LocalPythonTool
+    from astrbot.core.tools.computer_tools.shell import LocalExecuteShellTool
+
+    db = SQLiteDatabase(str(tmp_path / "chat.db"))
+    release = asyncio.Event()
+    try:
+        await db.initialize()
+        chat = await db.create_platform_session(creator="owner", platform_id="webchat")
+        mock_event.unified_msg_origin = (
+            f"webchat:FriendMessage:webchat!owner!{chat.session_id}"
+        )
+        mock_event.role = "admin"
+        mock_event.get_extra.return_value = None
+        mock_event.get_sender_id.return_value = "owner"
+        mock_ctx._db = db
+        mock_ctx.get_config.return_value = {
+            "provider_settings": {"computer_use_runtime": "local"}
+        }
+        mock_ctx.get_llm_tool_manager.return_value.get_func.return_value = None
+        runner = _FakeMainRunner(ToolSet())
+        runner.done = lambda: False
+        parent = make_run_context(
+            mock_ctx, mock_event, [], extra={"main_agent_runner": runner}
+        )
+        first, second = tmp_path / "first", tmp_path / "second"
+        explicit = first / "module"
+        projects = []
+        for directory in (first, second):
+            directory.mkdir()
+            projects.append(
+                await db.create_chatui_project(
+                    creator="owner",
+                    title=directory.name,
+                    workspace_type="custom",
+                    workspace_path=str(directory),
+                )
+            )
+        explicit.mkdir()
+        for directory in (first, explicit):
+            (directory / "label").write_text(directory.name, encoding="utf-8")
+        await db.add_session_to_project(chat.session_id, projects[0].project_id)
+        assert "first" in str(await FileReadTool().call(parent, path="label"))
+
+        prompts = {}
+        outputs = {}
+
+        async def run_child(*, agent_context, system_prompt, prompt, **kwargs):
+            prompts[prompt] = system_prompt
+            await release.wait()
+            child = ContextWrapper(context=agent_context)
+            python, shell = await asyncio.gather(
+                LocalPythonTool().call(child, code="print(open('label').read())"),
+                LocalExecuteShellTool().call(child, command="cat label"),
+            )
+            outputs[prompt] = (str(python), str(shell))
+            await FileWriteTool().call(child, path=prompt, content=prompt)
+            return LLMResponse(role="assistant", completion_text="finished")
+
+        mock_ctx.tool_loop_agent.side_effect = run_child
+        tasks = {"inherited": first, "specified": explicit}
+        for name, directory in tasks.items():
+            await CreateSubAgentTool().call(
+                parent,
+                name=name,
+                system_prompt="Check",
+                workdir=str(directory) if name == "specified" else None,
+            )
+            async for result in FunctionToolExecutor.execute(
+                TRANSFER_TO_SUBAGENT_TOOL,
+                parent,
+                name=name,
+                input=name,
+                background_task=True,
+            ):
+                assert "submitted" in result.content[0].text
+        await db.add_session_to_project(chat.session_id, projects[1].project_id)
+        release.set()
+        for name, directory in tasks.items():
+            result = await WaitForSubagentTool().call(
+                parent, subagent_name=name, timeout=15, poll_interval=0.1
+            )
+            assert "finished" in result, result
+            assert f"`{directory}`" in prompts[name]
+            for output in outputs[name]:
+                assert directory.name in output, output
+            assert (directory / name).read_text(encoding="utf-8") == name
+            assert not (second / name).exists()
+    finally:
+        release.set()
+        await db.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_delegated_workdir_does_not_grant_access(
+    mock_ctx, mock_event, tmp_path, monkeypatch
+):
+    from astrbot.core.subagent_tools import CreateSubAgentTool
+    from astrbot.core.tools import fs_access
+    from astrbot.core.tools.computer_tools.fs import FileWriteTool
+    from astrbot.core.workspace import RunWorkspace
+
+    main = tmp_path / "main"
+    other = tmp_path / "other"
+    main.mkdir()
+    other.mkdir()
+    mock_event.role = "admin"
+    mock_event.run_workspace = RunWorkspace(main, main)
+    parent = make_run_context(mock_ctx, mock_event, [])
+    settings = {
+        "computer_use_runtime": "local",
+        "file_access_default_mode": "workspace",
+    }
+    mock_ctx.get_config.return_value = {"provider_settings": settings}
+    mock_ctx.get_llm_tool_manager.return_value.get_func.return_value = None
+    monkeypatch.setattr(
+        fs_access, "get_astrbot_system_tmp_path", lambda: str(tmp_path / "temp")
+    )
+    create = CreateSubAgentTool()
+    denied = await create.call(parent, name="outside", workdir=str(other))
+    assert "Error" in denied
+    assert "Error" in await create.call(parent, name="bad", workdir="../other")
+    settings["file_access_default_mode"] = "full"
+    mock_event.role = "member"
+    assert "Error" in await create.call(parent, name="member", workdir=str(other))
+    mock_event.role = "admin"
+    settings["file_access_default_mode"] = "workspace"
+    settings["file_access_extra_roots"] = [str(other)]
+    assert "Created" in await create.call(parent, name="allowed", workdir=str(other))
+
+    async def run_child(*, agent_context, **kwargs):
+        child = ContextWrapper(context=agent_context)
+        write = FileWriteTool()
+        await write.call(child, path="before", content="allowed")
+        settings["file_access_extra_roots"] = []
+        denied = await write.call(child, path="after", content="forbidden")
+        return LLMResponse(role="assistant", completion_text=str(denied))
+
+    mock_ctx.tool_loop_agent.side_effect = run_child
+    results = [
+        r
+        async for r in FunctionToolExecutor.execute(
+            TRANSFER_TO_SUBAGENT_TOOL, parent, name="allowed", input="write"
+        )
+    ]
+    assert (other / "before").read_text(encoding="utf-8") == "allowed"
+    assert "denied" in results[-1].content[0].text.lower()
+    assert not (other / "after").exists()
+    assert not (main / "after").exists()

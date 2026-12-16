@@ -7,12 +7,12 @@ These tools are used by the main agent to create, manage, and interact with suba
 from __future__ import annotations
 
 import asyncio
-import os
 import platform
 import re
 import time
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from astrbot import logger
 from astrbot.core.agent.handoff import HANDOFF_CONTEXT_MODE_SCHEMA
@@ -33,6 +33,7 @@ from astrbot.core.subagent_manager import (
     SubAgentManager,
 )
 from astrbot.core.subagent_policy import current_subagent_policy
+from astrbot.core.workspace import history_origin
 
 
 @dataclass
@@ -76,77 +77,49 @@ class CreateSubAgentTool(FunctionTool):
         }
     )
 
-    def _check_path_safety(self, path_str: str) -> bool:
+    def _check_path_safety(self, directory: Path) -> bool:
+        """Apply the existing system directory exclusions to a canonical path.
+
+        Args:
+            directory: Resolved absolute directory requested by the model.
+
+        Returns:
+            Whether this directory may be checked against the caller's grants.
         """
-        检查路径是否合法、安全
-        """
-        if not path_str or not isinstance(path_str, str):
-            return False
-
-        if not os.path.isabs(path_str):
-            return False
-
-        try:
-            resolved = os.path.realpath(path_str)
-        except (OSError, ValueError):
-            return False
-
-        # 使用路径组件匹配而非子字符串匹配
-        path_parts = {part.lower() for part in os.path.normpath(resolved).split(os.sep)}
-
-        # Windows 特殊目录检查（作为独立的路径组件）
-        windows_dangerous_components = {
-            "windows",
-            "system32",
-            "syswow64",
-            "boot",
-            "recovery",
-            "programdata",
-            "$recycle.bin",
-            "system volume information",
-        }
-
-        system = platform.system().lower()
-        if system == "windows":
-            if path_parts & windows_dangerous_components:
-                return False
-        elif system == "linux":
-            # 检查是否在危险目录下（前缀匹配）
-            linux_dangerous_prefixes = [
-                "/etc",
-                "/bin",
-                "/sbin",
-                "/lib",
-                "/lib64",
-                "/boot",
-                "/dev",
-                "/proc",
-                "/sys",
-                "/root",
-            ]
-            resolved_norm = os.path.normpath(resolved)
-            for prefix in linux_dangerous_prefixes:
-                if resolved_norm.startswith(prefix + "/") or resolved_norm == prefix:
-                    return False
-        elif system == "darwin":
-            darwin_dangerous_prefixes = [
-                "/System",
-                "/Library",
-                "/private/var",
-                "/usr",
-            ]
-            resolved_norm = os.path.normpath(resolved)
-            for prefix in darwin_dangerous_prefixes:
-                if resolved_norm.startswith(prefix + "/") or resolved_norm == prefix:
-                    return False
-
-        # 通用检查：父目录跳转
-        if ".." in path_str:
-            return False
-
-        if not os.path.exists(resolved):
-            return False
-
+        system = platform.system()
+        if system == "Windows":
+            excluded = {
+                "windows",
+                "system32",
+                "syswow64",
+                "boot",
+                "recovery",
+                "programdata",
+                "$recycle.bin",
+                "system volume information",
+            }
+            return excluded.isdisjoint(part.lower() for part in directory.parts)
+        if system == "Linux":
+            return not any(
+                directory.is_relative_to(root)
+                for root in (
+                    "/etc",
+                    "/bin",
+                    "/sbin",
+                    "/lib",
+                    "/lib64",
+                    "/boot",
+                    "/dev",
+                    "/proc",
+                    "/sys",
+                    "/root",
+                )
+            )
+        if system == "Darwin":
+            return not any(
+                directory.is_relative_to(root)
+                for root in ("/System", "/Library", "/private/var", "/usr")
+            )
         return True
 
     async def call(self, context, **kwargs) -> str:
@@ -171,9 +144,27 @@ class CreateSubAgentTool(FunctionTool):
         workdir = kwargs.get("workdir")
         provider_id = kwargs.get("provider_id")
 
-        session_id = context.context.event.unified_msg_origin
-        if not self._check_path_safety(workdir):
-            workdir = None
+        session_id = history_origin(context.context.event)
+        if workdir:
+            from astrbot.core.tools.computer_tools.util import (
+                workspace_root_for_context,
+            )
+
+            if (
+                not isinstance(workdir, str)
+                or not Path(workdir).is_absolute()
+                or ".." in workdir
+            ):
+                return "Error: Invalid subagent workdir."
+            try:
+                directory = Path(workdir).resolve(strict=True)
+                if not self._check_path_safety(directory):
+                    return "Error: Invalid subagent workdir."
+                workdir = str(
+                    await workspace_root_for_context(context, workdir=directory)
+                )
+            except (OSError, RuntimeError, ValueError):
+                return "Error: Subagent workdir unavailable or access denied."
         config = SubAgentConfig(
             name=name,
             system_prompt=system_prompt,
@@ -214,7 +205,7 @@ class RemoveSubagentTool(FunctionTool):
         name = kwargs.get("name", "")
         if not name:
             return "Error: name required"
-        session_id = context.context.event.unified_msg_origin
+        session_id = history_origin(context.context.event)
         remove_status = SubAgentManager.remove_subagent(session_id, name)
         if remove_status.startswith(RET_SUBAGENT_REMOVED):
             return f"Cleaned {name} Subagent"
@@ -241,7 +232,7 @@ class ListSubagentsTool(FunctionTool):
 
     async def call(self, context, **kwargs) -> str:
         include_status = kwargs.get("include_status", True)
-        session_id = context.context.event.unified_msg_origin
+        session_id = history_origin(context.context.event)
         session = SubAgentManager.get_session(session_id)
         if not session or not session.subagents:
             return "No subagents available."
@@ -316,7 +307,7 @@ class ResetSubAgentTool(FunctionTool):
         name = kwargs.get("name", "")
         if not name:
             return "Error: name required"
-        session_id = context.context.event.unified_msg_origin
+        session_id = history_origin(context.context.event)
         reset_status = SubAgentManager.clear_subagent_history(session_id, name)
         if reset_status == RET_HISTORY_CLEARED:
             return f"Subagent {name} was reset"
@@ -359,7 +350,7 @@ class BroadCastSharedContextTool(FunctionTool):
         target = kwargs.get("target", "all")
         if not content:
             return "Error: content is required"
-        session_id = context.context.event.unified_msg_origin
+        session_id = history_origin(context.context.event)
         add_status = SubAgentManager.add_shared_context(
             session_id, "System", context_type, content, target
         )
@@ -410,7 +401,7 @@ Not used for informing the main agent, return the results directly instead.
         sender = kwargs.get("sender", "YourName")
         if not content:
             return "Error: content is required"
-        session_id = context.context.event.unified_msg_origin
+        session_id = history_origin(context.context.event)
         add_status = SubAgentManager.add_shared_context(
             session_id, sender, context_type, content, target
         )
@@ -435,7 +426,7 @@ inter-agent messages, and system announcements."""
     )
 
     async def call(self, context, **kwargs) -> str:
-        session_id = context.context.event.unified_msg_origin
+        session_id = history_origin(context.context.event)
         shared_context = SubAgentManager.get_shared_context(session_id)
 
         if not shared_context:
@@ -511,7 +502,7 @@ parameter
         poll_interval = kwargs.get("poll_interval", 5)
         if poll_interval > 60 or poll_interval <= 0:
             return "Error: poll_interval is invalid. Must be between 1 and 60"
-        session_id = context.context.event.unified_msg_origin
+        session_id = history_origin(context.context.event)
         session = SubAgentManager.get_session(session_id)
 
         if not session:
@@ -701,7 +692,7 @@ class OrchestrateTasksTool(FunctionTool):
             return "Error: DAG orchestration is disabled."
         tasks_data = kwargs.get("tasks", [])
         max_parallel = kwargs.get("max_parallel", 5)
-        session_id = context.context.event.unified_msg_origin
+        session_id = history_origin(context.context.event)
 
         if not tasks_data:
             return "Error: At least one task is required."

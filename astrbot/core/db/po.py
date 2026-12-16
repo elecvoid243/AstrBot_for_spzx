@@ -1153,10 +1153,14 @@ class ChatUIProject(TimestampMixin, SQLModel, table=True):
     """Title of the project"""
     description: str | None = Field(default=None, max_length=1000)
     """Description of the project"""
-    workspace_type: str = Field(default="session", nullable=False, max_length=32)
-    """Workspace mode: session, project, or custom"""
+    workspace_type: str = Field(default="project", nullable=False, max_length=32)
+    """Workspace mode: project or custom"""
     workspace_path: str | None = Field(default=None, max_length=1024)
     """Custom workspace path"""
+    workspace_key: str | None = Field(default=None)
+    workspace_conflict: bool = Field(
+        default=False, nullable=False, sa_column_kwargs={"server_default": "0"}
+    )
     spcode_auto_load: bool = Field(default=True, nullable=False)
     """Legacy:静默加载开关。2026-09-09 起前端不再提供该选项,
     custom 工作区项目一律静默加载,该字段仅为兼容旧数据保留。"""

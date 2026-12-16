@@ -3,14 +3,8 @@
   Spec: docs/superpowers/specs/2026-07-09-chat-input-chips-beautify-design.md §5.1, §5.2
   Updated: elecvoid243, 2026-10-03 — single-capsule redesign.
 
-  SpcodeProjectIndicator — ghost capsule for the loaded/unloaded spcode
-  project. The 2026-10-03 redesign folds the two side buttons (services
-  popover trigger + worktree activation trigger) into ONE capsule whose
-  dropdown has three sections:
-    1. 项目       — current project (static) + switch/reload entry
-    2. LLM 工作树 — which worktree the LLM works in (prompt injection,
-                    backend applies it via extra_user_content_parts)
-    3. 服务       — codegraph / vivado / tc-memory MCP status + manage
+  Native workspace and worktree selection share a single menu.
+  Optional developer services appear only when SPCode is enabled.
   The active worktree renders directly on the capsule label
   ("project · ⎇ branch") so the pinned state is visible without opening
   anything.
@@ -34,10 +28,12 @@ import { useSpcodeOperationProgress } from "@/composables/useSpcodeOperationProg
 import { useSpcodeCodegraphStatus } from "@/composables/useSpcodeCodegraphStatus";
 import { useTcMemoryStatus } from "@/composables/useTcMemoryStatus";
 import { useSpcodeVivadoStatus } from "@/composables/useSpcodeVivadoStatus";
-import { useSpcodeWorktrees } from "@/composables/useSpcodeWorktrees";
+import { useSpcodeWorktrees, type WorktreeAddParams } from "@/composables/useSpcodeWorktrees";
+import { classifyWorktreeReason } from "@/composables/parseSpcodeWorktreeManagement";
+import WorktreeCreateDialog from "./message_list_comps/WorktreeCreateDialog.vue";
 import type { SpcodeGitWorktree } from "@/composables/parseSpcodeWorktrees";
 
-const props = withDefaults(defineProps<{ consumerOnly?: boolean }>(), { consumerOnly: false });
+const props = withDefaults(defineProps<{ consumerOnly?: boolean; pluginEnabled?: boolean }>(), { consumerOnly: false, pluginEnabled: true });
 
 const { status } = useSpcodeProjectStatus();
 const { tm } = useModuleI18n("features/chat");
@@ -153,6 +149,25 @@ const tooltipText = computed(() => {
 // data sources are the same module-level singleton composables as before
 // (ChatInput's polling/foreground refresh keeps driving them).
 const menuOpen = ref(false);
+const showMissingGit = ref(false);
+const gitNoticeKey = "astrbot.workspace.gitMissingShown";
+watch(
+  () => status.value.loaded ? status.value.gitStatus : null,
+  (state) => {
+    if (state !== "missing") {
+      showMissingGit.value = false;
+      return;
+    }
+    try {
+      if (sessionStorage.getItem(gitNoticeKey)) return;
+      sessionStorage.setItem(gitNoticeKey, "1");
+    } catch {
+      // Keep project controls usable when browser storage is disabled.
+    }
+    showMissingGit.value = true;
+  },
+  { immediate: true },
+);
 
 const codegraph = useSpcodeCodegraphStatus();
 const vivado = useSpcodeVivadoStatus();
@@ -274,21 +289,56 @@ function openCodegraphManager(): void {
   if (!props.consumerOnly) emit("open-codegraph-dialog");
 }
 
-// ── Worktree 激活 (2026-08-20) ────────────────────────────────────────
-// worktree 激活(指定 LLM 工作在哪个 worktree,后端以
-// extra_user_content_parts 注入每次 LLM 请求)。2026-10-03 起并入胶囊
-// 下拉;激活的分支直接渲染在胶囊标签上。
-// 数据与操作复用 useSpcodeWorktrees(GET /spcode/git-worktrees +
-// POST /spcode/worktree-activate)。
-const worktrees = useSpcodeWorktrees();
+// Native worktree controls remain available without the developer plugin.
+const canListWorktrees = computed(() =>
+  !props.consumerOnly && status.value.loaded && status.value.gitStatus === "repository",
+);
+const worktrees = useSpcodeWorktrees(() => canListWorktrees.value);
 const isSelectingWorktree = ref(false);
 
 const worktreeList = computed(() => {
   const s = worktrees.state.value;
   return s.kind === "ok" ? s.snapshot.worktrees : [];
 });
+const mainCheckout = computed(() => worktreeList.value.find(wt => wt.isMain));
+const createOpen = ref(false);
+const createError = ref("");
+const morePath = ref("");
+const removing = ref<SpcodeGitWorktree | null>(null);
+const management = "spcodeProjectLoad.diffSidebar.worktreeMgmt";
+watch([() => status.value.umo, () => status.value.directory], () => {
+  createOpen.value = false;
+  morePath.value = "";
+  removing.value = null;
+});
+
+async function manageWorktree(
+  action: "add" | "lock" | "unlock" | "remove",
+  params: WorktreeAddParams,
+): Promise<void> {
+  if (isSelectingWorktree.value || !canListWorktrees.value) return;
+  isSelectingWorktree.value = true;
+  createError.value = "";
+  morePath.value = "";
+  const branch = params.branch ?? pathBasename(params.path);
+  const result = await worktrees[action](params);
+  isSelectingWorktree.value = false;
+  removing.value = null;
+  if (!result.ok) {
+    if (result.reason === "aborted") return;
+    const meta = classifyWorktreeReason(result.reason, action);
+    const message = tm(`spcodeProjectLoad.diffSidebar.${meta.i18nKey}`, { reason: result.reason });
+    if (action === "add") createError.value = message;
+    else showBubble(message);
+    return;
+  }
+  createOpen.value = false;
+  showBubble(tm(`${management}.${action === "add" ? "create" : action}.success`, { branch }));
+}
+
 const activeWorktree = computed(() => {
   const s = worktrees.state.value;
+  if (status.value.activeWorktree !== undefined) return status.value.activeWorktree;
   return s.kind === "ok" ? s.snapshot.meta.activeWorktree : null;
 });
 // idle counts as loading so the menu never flashes its empty hint before
@@ -302,7 +352,8 @@ const worktreesFailed = computed(() => worktrees.state.value.kind === "error");
 // 打开下拉时刷新列表(worktree 增删多发生在 GitDiffSidebar/外部,这里不轮询;
 // 项目加载/切换由 useSpcodeWorktrees 内部的 umo/directory watcher 自动刷新)。
 watch(menuOpen, (open) => {
-  if (open && status.value.loaded) void worktrees.refresh();
+  if (!open) morePath.value = "";
+  if (open && canListWorktrees.value) void worktrees.refresh();
 });
 
 function worktreeLabel(wt: SpcodeGitWorktree): string {
@@ -313,6 +364,7 @@ function worktreeLabel(wt: SpcodeGitWorktree): string {
 
 /** Branch/label of the activated worktree, rendered on the capsule. */
 const activeWorktreeLabel = computed(() => {
+  if (!canListWorktrees.value) return "";
   const path = activeWorktree.value;
   if (!path) return "";
   const wt = worktreeList.value.find((w) => w.path === path);
@@ -479,6 +531,47 @@ function handleManageProject(): void {
 
 <template>
   <div class="sp-chip-wrap">
+    <WorktreeCreateDialog
+      v-if="canListWorktrees"
+      v-model="createOpen"
+      :main-worktree-path="mainCheckout?.path"
+      :is-submitting="isSelectingWorktree"
+      :error="createError"
+      @submit="manageWorktree('add', $event)"
+    />
+    <v-dialog v-if="removing" :model-value="true" persistent max-width="470">
+      <v-card>
+        <v-card-title class="text-h3 pa-4 pb-0 pl-6">
+          {{ tm(`${management}.remove.confirmTitle`) }}
+        </v-card-title>
+        <v-card-text class="text-break">
+          {{ tm(`${management}.remove.confirmMessageWithPath`, { path: removing.path, branch: worktreeLabel(removing) }) }}
+        </v-card-text>
+        <v-card-actions>
+          <v-spacer />
+          <v-btn variant="text" :disabled="isSelectingWorktree" @click="removing = null">
+            {{ tm(`${management}.remove.cancel`) }}
+          </v-btn>
+          <v-btn class="sp-wt-confirm" variant="tonal" color="error" :loading="isSelectingWorktree"
+            @click="manageWorktree('remove', { path: removing.path, branch: worktreeLabel(removing) })">
+            {{ tm(`${management}.remove.confirm`) }}
+          </v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
+    <v-dialog v-if="showMissingGit" v-model="showMissingGit" max-width="480">
+      <v-card>
+        <v-card-title class="text-h3 pa-4 pb-0 pl-6">
+          {{ tm("spcodeProjectLoad.indicator.gitStatus.missing") }}
+        </v-card-title>
+        <v-card-text>{{ tm("spcodeProjectLoad.indicator.gitMissingHelp") }}</v-card-text>
+        <v-card-actions>
+          <v-btn variant="text" @click="showMissingGit = false">
+            {{ tm("spcodeProjectLoad.indicator.gitDismiss") }}
+          </v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
     <!--
       ONE capsule with the unified dropdown in every state (the services
       section stays reachable even when no project is loaded — codegraph
@@ -616,22 +709,31 @@ function handleManageProject(): void {
               }}</span>
             </button>
 
-            <button v-if="!props.consumerOnly" type="button" class="sp-menu-row" @click="menuOpen = false; emit('work-without-project')">
+            <button v-if="status.loaded" type="button" class="sp-menu-row" @click="menuOpen = false; emit('work-without-project')">
               <v-icon size="14" class="sp-menu-row__icon">mdi-close</v-icon>
               <span class="sp-menu-row__label">{{ tm("spcodeProjectLoad.indicator.workWithoutProject") }}</span>
             </button>
 
             <!-- ── LLM 工作树（仅已加载项目时） ── -->
-            <template v-if="status.loaded">
+            <div v-if="status.loaded && status.gitStatus" class="sp-menu-detail">
+              <v-icon size="12" class="sp-menu-detail__icon">mdi-git</v-icon>
+              <span>{{ tm(`spcodeProjectLoad.indicator.gitStatus.${status.gitStatus}`) }}</span>
+            </div>
+            <template v-if="canListWorktrees">
               <div class="sp-menu-divider"></div>
-              <div class="sp-menu-title">
+              <div class="sp-menu-title d-flex align-center justify-space-between">
                 {{ tm("spcodeProjectLoad.indicator.worktreeMenuTitle") }}
+                <button class="sp-wt-create" type="button"
+                  :disabled="isSelectingWorktree || !mainCheckout"
+                  @click.stop="createError = ''; createOpen = true">
+                  <v-icon size="13">mdi-plus</v-icon>
+                  {{ tm(`${management}.addButton`) }}
+                </button>
               </div>
               <div class="sp-wt-hint">
                 {{ tm("spcodeProjectLoad.indicator.worktreeMenuHint") }}
               </div>
-              <!-- "Not specified" option: clears the activation so the LLM
-                   follows the project path guidance (default behavior). -->
+              <!-- Null restores the bound project directory on the next run. -->
               <button
                 type="button"
                 class="sp-wt-row"
@@ -657,40 +759,60 @@ function handleManageProject(): void {
                 {{ tm("spcodeProjectLoad.indicator.worktreeLoading") }}
               </div>
               <template v-else-if="worktreeList.length">
-                <button
-                  v-for="wt in worktreeList"
-                  :key="wt.path"
-                  type="button"
-                  class="sp-wt-row"
-                  :class="{
-                    'sp-wt-row--selected': activeWorktree === wt.path,
-                  }"
-                  :title="wt.path"
-                  :disabled="isSelectingWorktree"
-                  @click="selectWorktree(wt.path)"
-                >
-                  <v-icon size="14" class="sp-wt-row__icon">{{
-                    wt.isMain
-                      ? "mdi-home"
-                      : wt.locked
-                        ? "mdi-lock"
-                        : "mdi-source-branch"
-                  }}</v-icon>
-                  <span class="sp-wt-row__label">{{ worktreeLabel(wt) }}</span>
-                  <span v-if="wt.isMain" class="sp-wt-row__badge">{{
-                    tm("spcodeProjectLoad.indicator.worktreeMainBadge")
-                  }}</span>
-                  <span v-else-if="!wt.branch" class="sp-wt-row__badge">{{
-                    tm("spcodeProjectLoad.indicator.worktreeDetachedBadge")
-                  }}</span>
-                  <v-icon
-                    v-if="activeWorktree === wt.path"
-                    size="14"
-                    class="sp-wt-row__check"
-                  >
-                    mdi-check
-                  </v-icon>
-                </button>
+                <div v-for="wt in worktreeList" :key="wt.path">
+                  <div class="d-flex align-center">
+                    <button
+                      type="button"
+                      class="sp-wt-row"
+                      :class="{
+                        'sp-wt-row--selected': activeWorktree === wt.path,
+                      }"
+                      :title="wt.path"
+                      :disabled="isSelectingWorktree || wt.prunable"
+                      @click="selectWorktree(wt.path)"
+                    >
+                      <v-icon size="14" class="sp-wt-row__icon">{{
+                        wt.isMain
+                          ? "mdi-home"
+                          : wt.locked
+                            ? "mdi-lock"
+                            : "mdi-source-branch"
+                      }}</v-icon>
+                      <span class="sp-wt-row__label">{{ worktreeLabel(wt) }}</span>
+                      <span v-if="wt.isMain" class="sp-wt-row__badge">{{
+                        tm("spcodeProjectLoad.indicator.worktreeMainBadge")
+                      }}</span>
+                      <span v-else-if="!wt.branch" class="sp-wt-row__badge">{{
+                        tm("spcodeProjectLoad.indicator.worktreeDetachedBadge")
+                      }}</span>
+                      <v-icon
+                        v-if="activeWorktree === wt.path"
+                        size="14"
+                        class="sp-wt-row__check"
+                      >
+                        mdi-check
+                      </v-icon>
+                    </button>
+                    <button v-if="!wt.isMain && !wt.prunable" class="sp-wt-more"
+                      type="button" :disabled="isSelectingWorktree"
+                      :aria-label="tm(`${management}.contextMenu.ariaLabel`)"
+                      :aria-expanded="morePath === wt.path"
+                      @click.stop="morePath = morePath === wt.path ? '' : wt.path">
+                      <v-icon size="16">mdi-dots-horizontal</v-icon>
+                    </button>
+                  </div>
+                  <div v-if="morePath === wt.path" class="d-flex justify-end ga-2">
+                    <button type="button" :class="wt.locked ? 'sp-wt-unlock' : 'sp-wt-lock'"
+                      @click.stop="manageWorktree(wt.locked ? 'unlock' : 'lock', { path: wt.path, branch: worktreeLabel(wt) })">
+                      {{ tm(`${management}.contextMenu.${wt.locked ? 'unlock' : 'lock'}`) }}
+                    </button>
+                    <button type="button" class="sp-wt-remove"
+                      :disabled="!!wt.locked || wt.path === activeWorktree"
+                      @click.stop="removing = wt; morePath = ''">
+                      {{ tm(`${management}.contextMenu.remove`) }}
+                    </button>
+                  </div>
+                </div>
               </template>
               <div
                 v-else-if="worktreesFailed"
@@ -703,7 +825,7 @@ function handleManageProject(): void {
               </div>
             </template>
 
-            <template v-if="!props.consumerOnly">
+            <template v-if="!props.consumerOnly && props.pluginEnabled">
             <!-- ── 服务 ── -->
             <div class="sp-menu-divider"></div>
             <div class="sp-menu-title">
@@ -1032,6 +1154,18 @@ function handleManageProject(): void {
 }
 
 /* ── Worktree rows ── */
+.sp-wt-create, .sp-wt-more, .sp-wt-lock, .sp-wt-unlock, .sp-wt-remove {
+  flex: none;
+  padding: 5px 7px;
+  border-radius: 7px;
+  color: rgb(var(--v-theme-primary));
+  font-size: 12px;
+}
+.sp-wt-remove { color: rgb(var(--v-theme-error)); }
+.sp-wt-create:hover, .sp-wt-more:hover, .sp-wt-lock:hover,
+.sp-wt-unlock:hover, .sp-wt-remove:hover { background: var(--sp-ghost-hover-bg); }
+.sp-chip-wrap button:disabled { opacity: 0.5; }
+
 .sp-wt-row {
   display: flex;
   align-items: center;

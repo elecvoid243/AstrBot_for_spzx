@@ -15,7 +15,11 @@ main-agent request assembly).
 from __future__ import annotations
 
 import threading
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from astrbot.core.skills.skill_manager import SkillInfo, SkillManager
+    from astrbot.core.workspace import RunWorkspace
 
 
 class GuideState:
@@ -171,6 +175,50 @@ def _runtime_for(context: Any, umo: str) -> str:
     return prov_settings.get("computer_use_runtime", "local")
 
 
+async def list_run_workspace_skills(
+    manager: SkillManager, context: Any, umo: str, selected: RunWorkspace | None = None
+) -> list[SkillInfo]:
+    """Resolve one skill inventory for the model and manual selection menu.
+
+    Args:
+        manager: Skill registry providing stable IDs and metadata.
+        context: Star context for a lookup outside an agent run.
+        umo: Origin of the session being queried.
+        selected: Pinned selection for a running agent, if available.
+
+    Returns:
+        Project and worktree skills, preferring current versions within a namespace.
+    """
+    from astrbot.core.db import BaseDatabase
+    from astrbot.core.workspace import (
+        RunWorkspace,
+        WorkspaceUnavailable,
+        resolve_run_workspace,
+    )
+
+    if not isinstance(selected, RunWorkspace):
+        db = getattr(context, "_db", None)
+        try:
+            selected = await resolve_run_workspace(
+                umo, db if isinstance(db, BaseDatabase) else None
+            )
+        except WorkspaceUnavailable:
+            return []
+    current = manager.list_workspace_skills(selected.cwd)
+    if selected.project_root == selected.cwd:
+        return current
+    overrides = {
+        (skill.namespace.casefold(), skill.name.casefold())
+        for skill in current
+        if not skill.error
+    }
+    return current + [
+        skill
+        for skill in manager.list_workspace_skills(selected.project_root)
+        if (skill.namespace.casefold(), skill.name.casefold()) not in overrides
+    ]
+
+
 async def resolve_all_skills(context: Any, umo: str) -> list[Any]:
     """List every skill on disk for the session's runtime (no filters).
 
@@ -195,10 +243,7 @@ async def resolve_all_skills(context: Any, umo: str) -> list[Any]:
         runtime=runtime,
     )
     if runtime == "local" and hasattr(manager, "list_workspace_skills"):
-        from astrbot.core.astr_main_agent import _get_workspace_path_for_umo
-
-        root = await _get_workspace_path_for_umo(umo, context)
-        skills.extend(manager.list_workspace_skills(root))
+        skills.extend(await list_run_workspace_skills(manager, context, umo))
         qualify_skills(skills)
     return skills
 
@@ -234,10 +279,7 @@ async def resolve_active_skills(context: Any, umo: str) -> tuple[list[Any], Any 
     workspace_skills = []
     manager = SkillManager()
     if runtime == "local" and hasattr(manager, "list_workspace_skills"):
-        from astrbot.core.astr_main_agent import _get_workspace_path_for_umo
-
-        root = await _get_workspace_path_for_umo(umo, context)
-        workspace_skills = manager.list_workspace_skills(root)
+        workspace_skills = await list_run_workspace_skills(manager, context, umo)
 
     conversation_persona_id: str | None = None
     try:

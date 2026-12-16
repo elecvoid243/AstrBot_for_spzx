@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 from collections import defaultdict
 from collections.abc import Callable
+from itertools import chain
+from pathlib import Path
 from typing import TYPE_CHECKING
 from weakref import WeakKeyDictionary, WeakValueDictionary
 
@@ -194,6 +196,27 @@ class ActiveEventRegistry:
         if self.get_background_stop_signal(event).is_set():
             self._background_cancel_requested.add(task)
             task.cancel()
+
+    def uses_worktree(self, tree: Path) -> bool:
+        """Check running and background events before removing a worktree.
+
+        Args:
+            tree: Canonical absolute checkout root under consideration.
+
+        Returns:
+            Whether a live event still uses this checkout, even after a switch.
+        """
+        from astrbot.core.workspace import RunWorkspace
+
+        background = (tasks.values() for tasks in self._background_tasks.values())
+        for events in chain(self._events.values(), background):
+            for event in events:
+                selected = getattr(event, "run_workspace", None)
+                if isinstance(selected, RunWorkspace) and selected.cwd.is_relative_to(
+                    tree
+                ):
+                    return True
+        return False
 
     def stop_all(
         self,

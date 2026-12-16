@@ -187,6 +187,7 @@ Use chat capabilities and manage ChatUI sessions and projects.
 | `POST` | `/api/v1/chat/sessions/{session_id}/archive` | — |
 | `GET` | `/api/v1/chat/sessions/{session_id}/config` | — |
 | `PUT` | `/api/v1/chat/sessions/{session_id}/config` | — |
+| `GET` | `/api/v1/chat/sessions/{session_id}/creation-relations` | — |
 | `GET` | `/api/v1/chat/sessions/{session_id}/export` | — |
 | `GET` | `/api/v1/chat/sessions/{session_id}/goal` | — |
 | `POST` | `/api/v1/chat/sessions/{session_id}/goal` | — |
@@ -197,6 +198,7 @@ Use chat capabilities and manage ChatUI sessions and projects.
 | `PATCH` | `/api/v1/chat/sessions/{session_id}/messages/{message_id}` | — |
 | `POST` | `/api/v1/chat/sessions/{session_id}/messages/{message_id}/branch` | — |
 | `POST` | `/api/v1/chat/sessions/{session_id}/messages/{message_id}/regenerate` | — |
+| `POST` | `/api/v1/chat/sessions/{session_id}/next-step-suggestion` | — |
 | `GET` | `/api/v1/chat/sessions/{session_id}/selection` | — |
 | `PUT` | `/api/v1/chat/sessions/{session_id}/selection` | — |
 | `GET` | `/api/v1/chat/sessions/{session_id}/shell-sessions` | — |
@@ -367,6 +369,7 @@ Manage Skills, archives, files, and Shipyard Neo Skill workflows.
 | `GET` | `/api/v1/skills/file` | — |
 | `PUT` | `/api/v1/skills/file` | — |
 | `GET` | `/api/v1/skills/files` | — |
+| `POST` | `/api/v1/skills/namespace` | — |
 | `GET` | `/api/v1/skills/neo/candidates` | — |
 | `POST` | `/api/v1/skills/neo/candidates/delete` | — |
 | `POST` | `/api/v1/skills/neo/evaluate` | — |

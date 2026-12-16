@@ -1,4 +1,4 @@
-/* Auto-generated MDI subset – 418 icons */
+/* Auto-generated MDI subset – 419 icons */
 /* Do not edit manually. Run: pnpm run subset-icons */
 
 @font-face {
@@ -866,6 +866,10 @@
 
 .mdi-function-variant::before {
   content: "\F0871";
+}
+
+.mdi-git::before {
+  content: "\F02A2";
 }
 
 .mdi-github::before {

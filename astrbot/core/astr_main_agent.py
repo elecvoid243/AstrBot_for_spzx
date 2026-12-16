@@ -37,6 +37,10 @@ from astrbot.core.astr_main_agent_resources import (
 from astrbot.core.computer.booters.local import resolve_local_shell
 from astrbot.core.conversation_mgr import Conversation
 from astrbot.core.db import BaseDatabase
+from astrbot.core.directory_instructions import (
+    load_directory_instructions,
+    read_workspace_text,
+)
 from astrbot.core.message.components import File, Image, Record, Reply, Video
 from astrbot.core.persona_error_reply import (
     extract_persona_custom_error_message_from_persona,
@@ -54,7 +58,10 @@ from astrbot.core.provider.request_snapshot import (
     request_snapshot_scope,
     request_snapshots,
 )
-from astrbot.core.skills.skill_guide import inject_pending_guidance
+from astrbot.core.skills.skill_guide import (
+    inject_pending_guidance,
+    list_run_workspace_skills,
+)
 from astrbot.core.skills.skill_manager import (
     SkillInfo,
     SkillManager,
@@ -136,7 +143,6 @@ from astrbot.core.tools.web_search_tools import (
 )
 from astrbot.core.utils.astrbot_path import (
     get_astrbot_system_tmp_path,
-    get_astrbot_workspaces_path,
 )
 from astrbot.core.utils.file_extract import extract_file_moonshotai
 from astrbot.core.utils.image_input import prepare_request_images
@@ -160,8 +166,12 @@ from astrbot.core.utils.quoted_message_parser import (
 from astrbot.core.utils.string_utils import normalize_and_dedupe_strings
 from astrbot.core.utils.webchat_access import DashboardPrincipal
 from astrbot.core.workspace import (
-    normalize_umo_for_workspace,
-    resolve_workspace_root_for_umo,
+    PlatformWorkspaceDenied,
+    RunWorkspace,
+    WorkspaceUnavailable,
+    history_origin,
+    parse_webchat_umo,
+    workspace_for_event,
 )
 
 LLM_ERROR_MESSAGE_EXTRA_KEY = "_llm_error_message"
@@ -351,7 +361,7 @@ async def _get_session_conv(
         RuntimeError: The pinned member context was deleted or cannot be created.
     """
     conv_mgr = plugin_context.conversation_manager
-    umo = event.unified_msg_origin
+    umo = history_origin(event)
     execution = event.get_extra("agent_team_execution")
     if conversation_id := getattr(execution, "conversation_id", None):
         conversation = await conv_mgr.get_conversation(umo, conversation_id)
@@ -468,64 +478,55 @@ def _apply_prompt_prefix(req: ProviderRequest, cfg: dict) -> None:
         req.prompt = f"{prefix}{req.prompt}"
 
 
-async def _get_workspace_path_for_umo(umo: str, plugin_context: Context) -> Path:
-    """Resolve the workspace path for the current request.
-
-    Args:
-        umo: Unified message origin.
-        plugin_context: Star context containing the database instance.
-
-    Returns:
-        Workspace path used as cwd.
-    """
-    fallback_root = (
-        Path(get_astrbot_workspaces_path()) / normalize_umo_for_workspace(umo)
-    ).resolve(strict=False)
-    db = getattr(plugin_context, "_db", None)
-    if not isinstance(db, BaseDatabase):
-        return fallback_root
-    try:
-        return await resolve_workspace_root_for_umo(umo, db)
-    except Exception:
-        return fallback_root
-
-
-async def _apply_workspace_extra_prompt(
+def _apply_workspace_instructions(
     event: AstrMessageEvent,
     req: ProviderRequest,
-    plugin_context: Context,
+    runtime: str,
 ) -> None:
-    workspace_root = await _get_workspace_path_for_umo(
-        event.unified_msg_origin,
-        plugin_context,
-    )
-    extra_prompts: list[str] = []
-    extra_prompt_path = workspace_root / "EXTRA_PROMPT.md"
-    if extra_prompt_path.is_file():
-        try:
-            extra_prompt = extra_prompt_path.read_text(encoding="utf-8").strip()
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "Failed to read workspace extra prompt for umo=%s from %s: %s",
-                event.unified_msg_origin,
-                extra_prompt_path,
-                exc,
-            )
-        else:
-            if extra_prompt:
-                extra_prompts.append(f"From `{extra_prompt_path}`:\n{extra_prompt}")
+    """Supply authorized instructions for this run without creating files.
 
-    if not extra_prompts:
+    Args:
+        event: Incoming event with the pinned workspace selection.
+        req: Request to decorate.
+        runtime: Computer runtime configured for this run.
+    """
+    selected = getattr(event, "run_workspace", None)
+    if not isinstance(selected, RunWorkspace):
         return
 
-    extra_prompt_text = "\n\n".join(extra_prompts)
-    req.system_prompt = (
-        f"{req.system_prompt or ''}\n"
-        "[Workspace Extra Prompt]\n"
-        "The following instructions are loaded from the current workspace "
-        "`EXTRA_PROMPT.md` file.\n"
-        f"{extra_prompt_text}\n"
-    )
+    if runtime == "local" or selected.project_id is not None or selected.platform_bound:
+        req.system_prompt = (
+            f"{req.system_prompt or ''}\n"
+            "Evaluate directory instructions separately for each target file. "
+            "Apply all applicable ancestor instructions together. Only when rules conflict, "
+            "the closest applicable directory takes precedence, regardless of delivery order.\n"
+        )
+        block, warning = load_directory_instructions(
+            event, selected, selected.cwd, selected.cwd
+        )
+        for part in (block, warning):
+            if part:
+                req.system_prompt += f"\n{part}\n"
+                _record_prompt_provenance(req, "environment", part)
+
+    extra_path = selected.project_root / "EXTRA_PROMPT.md"
+    try:
+        extra_prompt = read_workspace_text(selected.project_root, extra_path).strip()
+    except FileNotFoundError:
+        return
+    except (OSError, RuntimeError, UnicodeError) as exc:
+        logger.warning(
+            "Failed to read workspace extra prompt at %s: %s", extra_path, exc
+        )
+        return
+    if extra_prompt:
+        req.system_prompt = (
+            f"{req.system_prompt or ''}\n"
+            "[Workspace Extra Prompt]\n"
+            "The following instructions are loaded from the current workspace "
+            "`EXTRA_PROMPT.md` file.\n"
+            f"From `{extra_path}`:\n{extra_prompt}\n"
+        )
 
 
 def _apply_local_env_tools(
@@ -782,16 +783,19 @@ async def _ensure_persona_and_skills(
     except Exception:
         logger.exception("Failed to list skills while preparing LLM request.")
     workspace_skills: list[SkillInfo] = []
-    if runtime == "local" and skill_manager:
-        workspace_root = await _get_workspace_path_for_umo(
-            event.unified_msg_origin,
-            plugin_context,
-        )
-        workspace_skills.extend(
+    selected = getattr(event, "run_workspace", None)
+    if (
+        runtime == "local"
+        and skill_manager
+        and not isinstance(selected, WorkspaceUnavailable)
+    ):
+        workspace_skills = [
             skill
-            for skill in skill_manager.list_workspace_skills(workspace_root)
+            for skill in await list_run_workspace_skills(
+                skill_manager, plugin_context, event.unified_msg_origin, selected
+            )
             if not skill.error
-        )
+        ]
 
     if skills or workspace_skills:
         persona_skills = persona.get("skills") if persona else None
@@ -1380,7 +1384,7 @@ async def _decorate_llm_request(
     if tz is None:
         tz = plugin_context.get_config().get("timezone")
     _append_system_reminders(event, req, cfg, tz)
-    await _apply_workspace_extra_prompt(event, req, plugin_context)
+    _apply_workspace_instructions(event, req, config.computer_use_runtime)
     return captioned_refs
 
 
@@ -1541,7 +1545,7 @@ async def _apply_subagent_manager_tools(
             policy.dynamic_enabled if policy else dynamic_cfg.get("enabled", False)
         )
 
-        session_id = event.unified_msg_origin
+        session_id = history_origin(event)
         # Register static subagents from config into SubAgentManager for unified management
         so.register_static_subagents_to_manager(session_id, handoffs)
 
@@ -2204,6 +2208,21 @@ async def build_main_agent(
             )
         return None
 
+    event.run_workspace = None
+    db = getattr(plugin_context, "_db", None)
+    try:
+        await workspace_for_event(
+            event,
+            db if isinstance(db, BaseDatabase) else None,
+            plugin_context=plugin_context,
+        )
+    except PlatformWorkspaceDenied:
+        pass
+    except WorkspaceUnavailable:
+        logger.warning(
+            "Workspace unavailable for %s", event.unified_msg_origin, exc_info=True
+        )
+
     collected_request = req is None or (
         any(isinstance(part, Reply) for part in event.message_obj.message)
         and not any(
@@ -2220,6 +2239,24 @@ async def build_main_agent(
     if req is None:
         return None
 
+    # Requests prepared by a handler may predate a project load or unload.
+    # Never persist an administrator's result to a shared group conversation.
+    owner = history_origin(event)
+    previous = getattr(req.conversation, "user_id", None)
+    if any(
+        isinstance(key, str) and key.startswith("platform-workspace/") and key != owner
+        for key in (previous, req.session_id)
+    ):
+        # A prepared request can also carry private prompts and tool results.
+        _set_llm_error_message(event, "工作区访问权限已变化，请重新发送消息。")
+        return None
+    if (
+        req.conversation is not None
+        and previous != owner
+        and owner != event.unified_msg_origin
+    ):
+        req.conversation = await _get_session_conv(event, plugin_context)
+        req.contexts = json.loads(req.conversation.history)
     for_discovery = config.tool_schema_mode == "tool_discovery"
     if for_discovery and req.func_tool is not None:
         # A caller can reuse its tool set across requests with different modes.
@@ -2338,8 +2375,8 @@ async def build_main_agent(
 
     await _apply_kb(event, req, plugin_context, config)
 
-    if not req.session_id:
-        req.session_id = event.unified_msg_origin
+    if not req.session_id or owner != event.unified_msg_origin:
+        req.session_id = owner
 
     _plugin_tool_fix(event, req)
     await _apply_web_search_tools(event, req, plugin_context)
@@ -2349,7 +2386,9 @@ async def build_main_agent(
 
     if config.computer_use_runtime == "sandbox":
         _apply_sandbox_tools(config, req, req.session_id)
-    elif config.computer_use_runtime == "local":
+    elif config.computer_use_runtime == "local" and not isinstance(
+        event.run_workspace, PlatformWorkspaceDenied
+    ):
         _apply_local_env_tools(req, plugin_context, event.unified_msg_origin)
 
     if config.context_limit_reached_strategy == "token_budget":
@@ -2357,7 +2396,10 @@ async def build_main_agent(
 
     agent_runner = AgentRunner()
     astr_agent_ctx = AstrAgentContext(
-        context=plugin_context, event=event, extra={"main_agent_runner": agent_runner}
+        context=plugin_context,
+        event=event,
+        extra={"main_agent_runner": agent_runner},
+        run_workspace=event.run_workspace,
     )
 
     if config.add_cron_tools:
@@ -2441,23 +2483,54 @@ async def build_main_agent(
         # reminder) so later requests re-send the exact bytes the provider
         # already cached, and the fresh copy in every new user message always
         # carries the current path.
-        workspace_root = await _get_workspace_path_for_umo(
-            event.unified_msg_origin,
-            plugin_context,
-        )
+        selected = event.run_workspace
         workspace_reminder = (
-            "<system_reminder>\n"
-            f"Current workspace: `{workspace_root}`. "
-            "`astrbot_execute_shell` and `astrbot_execute_python` use it as "
-            "their working directory. `astrbot_file_read_tool`, "
-            "`astrbot_file_write_tool`, `astrbot_file_edit_tool`, and "
-            "`astrbot_grep_tool` resolve relative paths from it. Prefer relative "
-            "paths within the workspace; do not assume this behavior for other "
-            "tools.\n"
-            "</system_reminder>"
+            (
+                "<system_reminder>\n"
+                f"Current workspace: `{selected.cwd}`. "
+                "`astrbot_execute_shell` and `astrbot_execute_python` use it as "
+                "their working directory. `astrbot_file_read_tool`, "
+                "`astrbot_file_write_tool`, `astrbot_file_edit_tool`, "
+                "`astrbot_grep_tool`, `astrbot_file_remove`, and `astrbot_apply_patch` "
+                "resolve relative paths from it. Prefer relative "
+                "paths within the workspace; do not assume this behavior for other "
+                "tools.\n"
+                "</system_reminder>"
+            )
+            if isinstance(selected, RunWorkspace)
+            else "<system_reminder>Workspace unavailable. Local workspace operations are paused.</system_reminder>"
         )
         req.extra_user_content_parts.append(TextPart(text=workspace_reminder))
         _record_prompt_provenance(req, "environment", workspace_reminder)
+
+    # Only a newly built main turn advances the directory remembered for a
+    # session. Consumed follow-ups stay on their existing runner and side
+    # chats cannot consume the main session's one-time notice.
+    selected = event.run_workspace
+    origin = parse_webchat_umo(event.unified_msg_origin)
+    if (
+        isinstance(selected, RunWorkspace)
+        and isinstance(db, BaseDatabase)
+        and origin
+        and selected.session_id == origin[1]
+    ):
+        key = ("webchat_session", origin[1], "last_run_workspace")
+        previous = await db.get_preference(*key)
+        identity = {"owner": origin[0], "cwd": str(selected.cwd)}
+        if previous is None or previous.value != identity:
+            if previous and previous.value.get("owner") == origin[0]:
+                notice = (
+                    "<system_reminder>Workspace changed for this run. "
+                    f"Previous working directory: `{previous.value['cwd']}`. "
+                    f"Current working directory: `{selected.cwd}`. "
+                    "Earlier paths and file contents may be stale. Recheck them "
+                    "against the current workspace before use.</system_reminder>"
+                )
+                req.extra_user_content_parts.append(
+                    TextPart(text=notice).mark_as_temp()
+                )
+                _record_prompt_provenance(req, "environment", notice)
+            await db.insert_preference_or_update(*key, identity)
 
     action_type = event.get_extra("action_type")
     if action_type == "live":

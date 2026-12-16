@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import mimetypes
+import os
 import sqlite3
 import threading
 import typing as T
@@ -160,6 +161,24 @@ def _webchat_session_title_match(keyword: str):
             )
         )
         .exists()
+    )
+
+
+def _delete_active_worktree(session_id: str):
+    """Build the cleanup performed atomically with session membership changes.
+
+    Args:
+        session_id: Session whose active selection is being discarded.
+
+    Returns:
+        A deletion restricted to the session's worktree selection.
+    """
+    from astrbot.core.workspace import ACTIVE_WORKTREE_KEY
+
+    return delete(Preference).where(
+        col(Preference.scope) == "chat_workspace",
+        col(Preference.scope_id) == session_id,
+        col(Preference.key) == ACTIVE_WORKTREE_KEY,
     )
 
 
@@ -371,6 +390,7 @@ class SQLiteDatabase(BaseDatabase):
             await self._ensure_session_list_indexes(conn)
             await conn.commit()
         await self._backfill_session_branch_relations_once()
+        self.inited = True
 
     async def _ensure_session_list_indexes(self, conn) -> None:
         """Create the sidebar/branch indexes on databases created before them.
@@ -744,17 +764,68 @@ class SQLiteDatabase(BaseDatabase):
             await conn.execute(
                 text("ALTER TABLE chatui_projects ADD COLUMN workspace_path VARCHAR")
             )
-        await conn.execute(
-            text(
-                "UPDATE chatui_projects SET "
-                "workspace_type = CASE "
-                "WHEN LOWER(workspace_type) = 'custom' THEN 'project' "
-                "ELSE workspace_type END, "
-                "workspace_path = NULL "
-                "WHERE SUBSTR(creator, 1, 8) = 'api_key:' "
-                "AND (LOWER(workspace_type) = 'custom' OR workspace_path IS NOT NULL)"
-            )
+        from astrbot.core.workspace import (
+            project_workspace_root,
+            workspace_path_to_root,
         )
+
+        if "workspace_key" not in columns:
+            await conn.exec_driver_sql(
+                "ALTER TABLE chatui_projects ADD COLUMN workspace_key TEXT"
+            )
+        if "workspace_conflict" not in columns:
+            await conn.exec_driver_sql(
+                "ALTER TABLE chatui_projects ADD COLUMN workspace_conflict BOOLEAN NOT NULL DEFAULT 0"
+            )
+
+        # Only legacy session projects need a new directory. Missing roots
+        # of previously managed projects must stay missing across restarts.
+        rows = await conn.exec_driver_sql(
+            "SELECT project_id FROM chatui_projects WHERE lower(workspace_type) = 'session' "
+            "OR (substr(creator, 1, 8) = 'api_key:' AND lower(workspace_type) = 'custom')"
+        )
+        for (project_id,) in rows:
+            try:
+                project_workspace_root(project_id).mkdir(parents=True, exist_ok=True)
+            except (OSError, ValueError, RuntimeError):
+                logger.warning(
+                    "Cannot provision project workspace %s", project_id, exc_info=True
+                )
+            await conn.exec_driver_sql(
+                "UPDATE chatui_projects SET workspace_type='project', workspace_path=NULL, workspace_key=NULL WHERE project_id=?",
+                (project_id,),
+            )
+        await conn.exec_driver_sql(
+            "UPDATE chatui_projects SET workspace_path=NULL WHERE substr(creator,1,8)='api_key:' AND workspace_path IS NOT NULL"
+        )
+        await conn.exec_driver_sql(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ux_project_workspace ON chatui_projects (creator, workspace_key)"
+        )
+        # Preserve every legacy board and session. The oldest binding wins
+        # and additional projects stay unavailable until explicitly relocated.
+        rows = await conn.exec_driver_sql(
+            "SELECT project_id,workspace_type,workspace_path FROM chatui_projects "
+            "WHERE workspace_key IS NULL AND NOT workspace_conflict ORDER BY inner_id"
+        )
+        for project_id, mode, path in rows:
+            try:
+                root = (
+                    workspace_path_to_root(path)
+                    if mode == "custom"
+                    else project_workspace_root(project_id)
+                )
+            except (OSError, ValueError, RuntimeError, TypeError):
+                logger.warning("Unavailable project workspace %s", project_id)
+                continue
+            result = await conn.exec_driver_sql(
+                "UPDATE OR IGNORE chatui_projects SET workspace_key=? WHERE project_id=?",
+                (os.path.normcase(root), project_id),
+            )
+            if not result.rowcount:
+                await conn.exec_driver_sql(
+                    "UPDATE chatui_projects SET workspace_conflict=1 WHERE project_id=?",
+                    (project_id,),
+                )
 
     async def _ensure_chatui_project_spcode_columns(self, conn) -> None:
         """Ensure chatui_projects has spcode integration columns (BOOLEAN)."""
@@ -3526,6 +3597,7 @@ class SQLiteDatabase(BaseDatabase):
         async with self.get_db() as session:
             session: AsyncSession
             async with session.begin():
+                await session.execute(_delete_active_worktree(session_id))
                 # Branch edges are metadata owned by the two sessions; drop
                 # both directions so no orphan row survives the delete.
                 await session.execute(
@@ -3670,12 +3742,8 @@ class SQLiteDatabase(BaseDatabase):
         title: str,
         emoji: str | None = "📁",
         description: str | None = None,
-        workspace_type: str = "session",
+        workspace_type: str = "project",
         workspace_path: str | None = None,
-        spcode_auto_load: bool = True,
-        spcode_force: bool = False,
-        spcode_no_agentsmd: bool = False,
-        spcode_no_codegraph: bool = False,
     ) -> ChatUIProject:
         """Create a new ChatUI project.
 
@@ -3684,13 +3752,8 @@ class SQLiteDatabase(BaseDatabase):
             title: Title of the project.
             emoji: Emoji icon for the project.
             description: Description of the project.
-            workspace_type: Workspace mode (session, project, or custom).
+            workspace_type: Workspace mode (project or custom).
             workspace_path: Custom workspace path.
-            spcode_auto_load: Legacy 静默加载开关(2026-09-09 起前端不再读写,
-                custom 工作区项目一律静默加载)。
-            spcode_force: 静默 load 时若 umo 已加载其他项目,是否强制覆盖。
-            spcode_no_agentsmd: Legacy 字段(2026-11-07 起不再被消费)。
-            spcode_no_codegraph: Legacy 字段(2026-11-07 起不再被消费)。
         """
         async with self.get_db() as session:
             session: AsyncSession
@@ -3702,15 +3765,32 @@ class SQLiteDatabase(BaseDatabase):
                     description=description,
                     workspace_type=workspace_type,
                     workspace_path=workspace_path,
-                    spcode_auto_load=spcode_auto_load,
-                    spcode_force=spcode_force,
-                    spcode_no_agentsmd=spcode_no_agentsmd,
-                    spcode_no_codegraph=spcode_no_codegraph,
                 )
-                session.add(project)
-                await session.flush()
-                await session.refresh(project)
-                return project
+                from astrbot.core.workspace import (
+                    project_workspace_root,
+                    workspace_path_to_root,
+                )
+
+                if workspace_type == "project":
+                    root = project_workspace_root(project.project_id)
+                    root.mkdir(parents=True, exist_ok=True)
+                elif workspace_type == "custom" and workspace_path:
+                    root = workspace_path_to_root(workspace_path)
+                else:
+                    raise ValueError("Invalid project workspace type")
+                project.workspace_key = os.path.normcase(root)
+                await session.execute(
+                    sqlite_insert(ChatUIProject)
+                    .values(**project.model_dump(exclude={"inner_id"}))
+                    .on_conflict_do_nothing(index_elements=["creator", "workspace_key"])
+                )
+                result = await session.execute(
+                    select(ChatUIProject).where(
+                        ChatUIProject.creator == creator,
+                        ChatUIProject.workspace_key == project.workspace_key,
+                    )
+                )
+                return result.scalar_one()
 
     async def get_chatui_project_by_id(self, project_id: str) -> ChatUIProject | None:
         """Get a ChatUI project by its ID."""
@@ -3750,10 +3830,6 @@ class SQLiteDatabase(BaseDatabase):
         description: str | None = None,
         workspace_type: str | None = None,
         workspace_path: str | None = None,
-        spcode_auto_load: bool | None = None,
-        spcode_force: bool | None = None,
-        spcode_no_agentsmd: bool | None = None,
-        spcode_no_codegraph: bool | None = None,
     ) -> None:
         """Update a ChatUI project.
 
@@ -3766,14 +3842,6 @@ class SQLiteDatabase(BaseDatabase):
             workspace_path: New workspace path, or None to leave unchanged.
                 Note: when workspace_type is not None, this is written
                 unconditionally (see pre-existing behavior).
-            spcode_auto_load: Legacy 静默加载开关(2026-09-09 起前端不再读写)。
-                None 表示不变。
-            spcode_force: 静默 load 时若 umo 已加载其他项目,是否强制覆盖。
-                None 表示不变。
-            spcode_no_agentsmd: Legacy 字段(2026-11-07 起不再被消费)。
-                None 表示不变。
-            spcode_no_codegraph: Legacy 字段(2026-11-07 起不再被消费)。
-                None 表示不变。
         """
         async with self.get_db() as session:
             session: AsyncSession
@@ -3786,16 +3854,41 @@ class SQLiteDatabase(BaseDatabase):
                 if description is not None:
                     values["description"] = description
                 if workspace_type is not None:
+                    from astrbot.core.workspace import (
+                        project_workspace_root,
+                        workspace_path_to_root,
+                    )
+
+                    await session.execute(text("BEGIN IMMEDIATE"))
+                    existing = (
+                        await session.execute(
+                            select(ChatUIProject).where(
+                                ChatUIProject.project_id == project_id
+                            )
+                        )
+                    ).scalar_one()
+                    if workspace_type == "project":
+                        root = project_workspace_root(project_id)
+                        if existing.workspace_type != "project":
+                            root.mkdir(parents=True, exist_ok=True)
+                    elif workspace_type == "custom" and workspace_path:
+                        root = workspace_path_to_root(workspace_path)
+                    else:
+                        raise ValueError("Invalid project workspace type")
+                    key = os.path.normcase(root)
+                    collision = await session.execute(
+                        select(ChatUIProject.project_id).where(
+                            ChatUIProject.creator == existing.creator,
+                            ChatUIProject.project_id != project_id,
+                            ChatUIProject.workspace_key == key,
+                        )
+                    )
+                    if collision.first():
+                        raise ValueError("Workspace already belongs to another project")
+                    values["workspace_key"] = key
+                    values["workspace_conflict"] = False
                     values["workspace_type"] = workspace_type
                     values["workspace_path"] = workspace_path
-                if spcode_auto_load is not None:
-                    values["spcode_auto_load"] = spcode_auto_load
-                if spcode_force is not None:
-                    values["spcode_force"] = spcode_force
-                if spcode_no_agentsmd is not None:
-                    values["spcode_no_agentsmd"] = spcode_no_agentsmd
-                if spcode_no_codegraph is not None:
-                    values["spcode_no_codegraph"] = spcode_no_codegraph
 
                 await session.execute(
                     update(ChatUIProject)
@@ -3805,10 +3898,20 @@ class SQLiteDatabase(BaseDatabase):
 
     async def delete_chatui_project(self, project_id: str) -> None:
         """Delete a ChatUI project by its ID."""
+        from astrbot.core.workspace import ACTIVE_WORKTREE_KEY
+
         async with self.get_db() as session:
             session: AsyncSession
             async with session.begin():
-                # First remove all session relations
+                # Membership and activation end together. A dedicated checkout
+                # remains owned by its branch session until that session is deleted.
+                await session.execute(
+                    delete(Preference).where(
+                        col(Preference.scope) == "chat_workspace",
+                        col(Preference.key) == ACTIVE_WORKTREE_KEY,
+                        col(Preference.value)["project_id"].as_string() == project_id,
+                    )
+                )
                 await session.execute(
                     delete(SessionProjectRelation).where(
                         col(SessionProjectRelation.project_id) == project_id,
@@ -3829,12 +3932,16 @@ class SQLiteDatabase(BaseDatabase):
         session_id: str,
         project_id: str,
         position: int | None = None,
+        *,
+        active_worktree: dict[str, str] | None = None,
     ) -> SessionProjectRelation:
         """Add a session to a project, optionally at an ordered position.
 
         Args:
             session_id: Session to associate with the project.
             project_id: Target project.
+            active_worktree: Verified linked checkout to activate in the
+                same transaction as the project change.
             position: 0-based index in the project's *visible* session list
                 (0 = top). ``None`` prepends the session to the top, matching
                 the old "newest first" ordering. The remaining sessions are
@@ -3853,6 +3960,34 @@ class SQLiteDatabase(BaseDatabase):
         async with self.get_db() as session:
             session: AsyncSession
             async with session.begin():
+                same_project = select(SessionProjectRelation).where(
+                    col(SessionProjectRelation.session_id) == session_id,
+                    col(SessionProjectRelation.project_id) == project_id,
+                )
+                if active_worktree is not None:
+                    from astrbot.core.workspace import ACTIVE_WORKTREE_KEY
+
+                    await session.execute(_delete_active_worktree(session_id))
+                    session.add(
+                        Preference(
+                            scope="chat_workspace",
+                            scope_id=session_id,
+                            key=ACTIVE_WORKTREE_KEY,
+                            value={**active_worktree, "project_id": project_id},
+                        )
+                    )
+                    existing = (
+                        await session.execute(same_project)
+                    ).scalar_one_or_none()
+                    if existing is not None and position is None:
+                        return existing
+                else:
+                    # Reordering a project session must preserve its selection.
+                    await session.execute(
+                        _delete_active_worktree(session_id).where(
+                            ~same_project.exists()
+                        )
+                    )
                 # Move between projects / reorder within the same project:
                 # drop any existing relation first, then re-insert.
                 await session.execute(
@@ -3916,6 +4051,7 @@ class SQLiteDatabase(BaseDatabase):
         async with self.get_db() as session:
             session: AsyncSession
             async with session.begin():
+                await session.execute(_delete_active_worktree(session_id))
                 await session.execute(
                     delete(SessionProjectRelation).where(
                         col(SessionProjectRelation.session_id) == session_id,

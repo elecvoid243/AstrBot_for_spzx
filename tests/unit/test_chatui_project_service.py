@@ -1,4 +1,7 @@
+import asyncio
+import os
 from datetime import datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -146,102 +149,88 @@ def test_custom_workspace_accepts_absolute_path_outside_workspaces(
     assert workspace_path == str(outside_workspace)
 
 
-# === spcode integration: workspace_type='project' validation ===
-
-
-def test_project_workspace_accepts_existing_directory(tmp_path, monkeypatch):
-    """Project workspace paths must accept existing usable directories (no os.access check)."""
-    repo = tmp_path / "code-repo"
-    repo.mkdir()
+@pytest.mark.asyncio
+async def test_managed_project_cannot_also_specify_a_path(tmp_path, monkeypatch):
     monkeypatch.setattr(
-        "astrbot.core.workspace.get_astrbot_workspaces_path",
-        lambda: str(tmp_path),
+        "astrbot.core.workspace.get_astrbot_workspaces_path", lambda: str(tmp_path)
     )
+    db = SQLiteDatabase(str(tmp_path / "projects.db"))
+    try:
+        service = ChatUIProjectService(db)
+        with pytest.raises(ChatUIProjectServiceError, match="custom"):
+            await service.create_project(
+                "alice",
+                {
+                    "title": "demo",
+                    "workspace_type": "project",
+                    "workspace_path": str(tmp_path),
+                },
+            )
+    finally:
+        await db.engine.dispose()
 
-    workspace_type, workspace_path = ChatUIProjectService._normalize_workspace_config(
-        {
-            "workspace_type": "project",
-            "workspace_path": str(repo),
-        }
-    )
 
-    assert workspace_type == "project"
-    assert workspace_path == str(repo)
-
-
-def test_project_workspace_rejects_missing_path(tmp_path, monkeypatch):
-    """Project workspace paths must reject non-existent directories."""
+@pytest.mark.asyncio
+async def test_custom_workspace_cannot_escape_through_directory_link(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / "managed"
+    root.mkdir()
     monkeypatch.setattr(
-        "astrbot.core.workspace.get_astrbot_workspaces_path",
-        lambda: str(tmp_path),
+        "astrbot.core.workspace.get_astrbot_workspaces_path", lambda: str(root)
     )
+    outside = tmp_path / "external"
+    outside.mkdir()
+    link = root / "link"
+    try:
+        link.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        if os.name != "nt":
+            raise
+        import _winapi
 
-    with pytest.raises(ChatUIProjectServiceError, match="does not exist"):
-        ChatUIProjectService._normalize_workspace_config(
-            {
-                "workspace_type": "project",
-                "workspace_path": str(tmp_path / "does-not-exist"),
-            }
+        _winapi.CreateJunction(str(outside), str(link))
+    db = SQLiteDatabase(str(tmp_path / "projects.db"))
+    try:
+        service = ChatUIProjectService(db)
+        data = {"title": "demo", "workspace_type": "custom", "workspace_path": "link"}
+        with pytest.raises(ChatUIProjectServiceError, match="within"):
+            await service.create_project("alice", data)
+        explicit = await service.create_project(
+            "alice", {**data, "workspace_path": str(outside)}
         )
-
-
-def test_project_workspace_rejects_file_path(tmp_path, monkeypatch):
-    """Project workspace paths must reject regular files (not just missing dirs)."""
-    monkeypatch.setattr(
-        "astrbot.core.workspace.get_astrbot_workspaces_path",
-        lambda: str(tmp_path),
-    )
-    file_path = tmp_path / "workspace.txt"
-    file_path.write_text("not a directory", encoding="utf-8")
-
-    with pytest.raises(ChatUIProjectServiceError, match="must be a directory"):
-        ChatUIProjectService._normalize_workspace_config(
-            {
-                "workspace_type": "project",
-                "workspace_path": str(file_path),
-            }
+        alias = await service.create_project(
+            "alice", {**data, "workspace_path": str(link)}
         )
+        assert alias["project_id"] == explicit["project_id"]
+    finally:
+        await db.engine.dispose()
 
 
-def test_project_workspace_rejects_empty_path(tmp_path, monkeypatch):
-    """Project workspace requires a non-empty path."""
+@pytest.mark.asyncio
+async def test_project_rejects_session_mode_on_create_and_edit(tmp_path, monkeypatch):
     monkeypatch.setattr(
-        "astrbot.core.workspace.get_astrbot_workspaces_path",
-        lambda: str(tmp_path),
+        "astrbot.core.workspace.get_astrbot_workspaces_path", lambda: str(tmp_path)
     )
-
-    with pytest.raises(ChatUIProjectServiceError, match="requires a path"):
-        ChatUIProjectService._normalize_workspace_config(
-            {
-                "workspace_type": "project",
-                "workspace_path": "",
-            }
-        )
-
-
-def test_session_workspace_unchanged_by_project_branch(tmp_path, monkeypatch):
-    """Session type still clears workspace_path (regression for split branch)."""
-    monkeypatch.setattr(
-        "astrbot.core.workspace.get_astrbot_workspaces_path",
-        lambda: str(tmp_path),
-    )
-
-    workspace_type, workspace_path = ChatUIProjectService._normalize_workspace_config(
-        {
-            "workspace_type": "session",
-            "workspace_path": "/should/be/cleared",
-        }
-    )
-
-    assert workspace_type == "session"
-    assert workspace_path is None
+    db = SQLiteDatabase(str(tmp_path / "projects.db"))
+    try:
+        await db.initialize()
+        service = ChatUIProjectService(db)
+        for user in ("user", "api_key:key"):
+            legacy = {"title": "legacy", "workspace_type": "session"}
+            with pytest.raises(ChatUIProjectServiceError, match="workspace type"):
+                await service.create_project(user, legacy)
+            project = await service.create_project(user, {"title": "managed"})
+            assert project["workspace_type"] == "project"
+            with pytest.raises(ChatUIProjectServiceError, match="workspace type"):
+                await service.update_project(
+                    user, {**legacy, "project_id": project["project_id"]}
+                )
+    finally:
+        await db.engine.dispose()
 
 
-# === spcode integration: _serialize_project emits new fields ===
-
-
-def test_serialize_project_emits_spcode_fields():
-    """_serialize_project must include all spcode_* integration fields."""
+def test_serialize_project_omits_legacy_plugin_fields():
     from types import SimpleNamespace
 
     project = SimpleNamespace(
@@ -262,10 +251,7 @@ def test_serialize_project_emits_spcode_fields():
 
     result = ChatUIProjectService._serialize_project(project)
 
-    assert result["spcode_auto_load"] is True
-    assert result["spcode_force"] is False
-    assert result["spcode_no_agentsmd"] is True
-    assert result["spcode_no_codegraph"] is True
+    assert not any(key.startswith("spcode_") for key in result)
 
 
 def test_serialize_project_uses_defaults_when_fields_missing():
@@ -287,10 +273,7 @@ def test_serialize_project_uses_defaults_when_fields_missing():
 
     result = ChatUIProjectService._serialize_project(project)
 
-    assert result["spcode_auto_load"] is True  # default
-    assert result["spcode_force"] is False  # default
-    assert result["spcode_no_agentsmd"] is False  # default
-    assert result["spcode_no_codegraph"] is False  # default
+    assert not any(key.startswith("spcode_") for key in result)
 
 
 @pytest.mark.asyncio
@@ -370,10 +353,6 @@ async def test_api_key_project_defaults_to_managed_project_workspace():
         description=None,
         workspace_type="project",
         workspace_path=None,
-        spcode_auto_load=True,
-        spcode_force=False,
-        spcode_no_agentsmd=False,
-        spcode_no_codegraph=False,
     )
 
 
@@ -497,24 +476,152 @@ async def test_api_key_custom_workspace_cannot_expose_external_files(
 
 
 @pytest.mark.asyncio
-async def test_database_migrates_api_key_custom_workspaces(tmp_path):
-    """Database startup should downgrade existing API key custom workspaces."""
-    db = SQLiteDatabase(str(tmp_path / "workspace-migration.db"))
+async def test_project_reuses_only_same_owner_and_exact_workspace(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "astrbot.core.workspace.get_astrbot_workspaces_path", lambda: str(tmp_path)
+    )
+    db = SQLiteDatabase(str(tmp_path / "projects.db"))
+    root = tmp_path / "src"
+    module = root / "module"
+    module.mkdir(parents=True)
+    try:
+        service = ChatUIProjectService(db)
+        data = {
+            "title": "demo",
+            "workspace_type": "custom",
+            "workspace_path": str(root),
+        }
+        projects = await asyncio.gather(
+            *(service.create_project("alice", data) for _ in range(5))
+        )
+        first = projects[0]["project_id"]
+        assert {p["project_id"] for p in projects} == {first}
+        bob = await service.create_project("bob", data)
+        child = await service.create_project(
+            "alice", {**data, "workspace_path": str(module)}
+        )
+        assert len({first, child["project_id"], bob["project_id"]}) == 3
+        with pytest.raises(ChatUIProjectServiceError, match="already"):
+            await service.update_project(
+                "alice", {**data, "project_id": child["project_id"]}
+            )
+        assert (await service.get_project("alice", child["project_id"]))[
+            "workspace_path"
+        ] == str(module)
+        await db.initialize()
+        again = await service.create_project(
+            "alice", {**data, "title": "ignored", "workspace_path": "src/module/.."}
+        )
+        assert again["project_id"] == first and again["title"] == "demo"
+        managed = await service.create_project("alice", {"title": "managed"})
+        path = managed["resolved_workspace_path"]
+        assert Path(path).is_dir()
+        reused = await service.create_project("alice", {**data, "workspace_path": path})
+        assert reused["project_id"] == managed["project_id"]
+    finally:
+        await db.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_upgrade_shares_project_without_touching_old_session_files(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "astrbot.core.workspace.get_astrbot_workspaces_path", lambda: str(tmp_path)
+    )
+    db = SQLiteDatabase(str(tmp_path / "historic.db"))
     try:
         await db.initialize()
-        project = await db.create_chatui_project(
-            creator="api_key:key-id",
-            title="Legacy API project",
-            workspace_type="custom",
-            workspace_path="/external/workspace",
-        )
+        async with db.engine.begin() as conn:
+            await conn.exec_driver_sql(
+                "INSERT INTO chatui_projects (project_id, creator, title, workspace_type, "
+                "todo_lane_order, created_at, updated_at, spcode_auto_load, spcode_force, "
+                "spcode_no_agentsmd, spcode_no_codegraph) VALUES "
+                "('historic', 'alice', 'old', 'session', '[]', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0, 0, 0, 0)"
+            )
+        service = ChatUIProjectService(db)
+        old = {}
+        for sid in ("one", "two", "ordinary"):
+            await db.create_platform_session("alice", session_id=sid)
+            umo = f"webchat:FriendMessage:webchat!alice!{sid}"
+            _, root = await service.require_chat_workspace("alice", umo)
+            root.mkdir(exist_ok=True)
+            (root / "note").write_text(sid)
+            old[umo] = root
+            if sid != "ordinary":
+                await service.add_session_to_project(
+                    "alice", {"session_id": sid, "project_id": "historic"}
+                )
 
         await db.initialize()
-        migrated = await db.get_chatui_project_by_id(project.project_id)
+        shared = tmp_path / "project_historic"
+        assert shared.is_dir() and not list(shared.iterdir())
+        for umo, root in old.items():
+            _, actual = await service.require_chat_workspace("alice", umo)
+            assert actual == (root if umo.endswith("ordinary") else shared)
+            assert (root / "note").read_text() == umo.split("!")[-1]
+        shared.rmdir()
+        await db.initialize()
+        assert not shared.exists()
+    finally:
+        await db.engine.dispose()
 
-        assert migrated is not None
-        assert migrated.workspace_type == "project"
-        assert migrated.workspace_path is None
+
+@pytest.mark.asyncio
+async def test_old_database_keeps_boards_and_downgrades_api_keys(tmp_path, monkeypatch):
+    """Retain duplicate project identities and activate only the oldest binding."""
+    monkeypatch.setattr(
+        "astrbot.core.workspace.get_astrbot_workspaces_path", lambda: str(tmp_path)
+    )
+    db = SQLiteDatabase(str(tmp_path / "workspace-migration.db"))
+    root = tmp_path / "external"
+    root.mkdir()
+    (root / "sentinel").write_text("private")
+    try:
+        async with db.engine.begin() as conn:
+            await conn.exec_driver_sql(
+                "CREATE TABLE chatui_projects (inner_id INTEGER PRIMARY KEY, project_id TEXT UNIQUE, "
+                "creator TEXT, title TEXT, emoji TEXT, description TEXT, workspace_type TEXT, "
+                "workspace_path TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, "
+                "updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, todo_lane_order TEXT DEFAULT '[]')"
+            )
+            await conn.exec_driver_sql(
+                "INSERT INTO chatui_projects(project_id,creator,title,workspace_type,workspace_path) "
+                "VALUES(?, ?, 'old', 'custom', ?)",
+                [
+                    ("first", "alice", str(root)),
+                    ("second", "alice", "external"),
+                    ("api", "api_key:key-id", str(root)),
+                ],
+            )
+        service = ChatUIProjectService(db)
+        for _ in range(2):
+            await db.initialize()
+            migrated = await service.get_project("api_key:key-id", "api")
+            assert migrated["workspace_type"] == "project"
+            assert migrated["workspace_path"] is None
+            assert Path(migrated["resolved_workspace_path"]).is_dir()
+            assert {p["project_id"] for p in await service.list_projects("alice")} == {
+                "first",
+                "second",
+            }
+            assert (await service.get_project("alice", "first"))[
+                "resolved_workspace_path"
+            ] == str(root)
+            assert (await service.get_project("alice", "second"))[
+                "resolved_workspace_path"
+            ] is None
+            with pytest.raises(ChatUIProjectServiceError):
+                await service.list_workspace_files("alice", "second")
+        await service.update_project(
+            "alice", {"project_id": "second", "workspace_type": "project"}
+        )
+        assert Path(
+            (await service.get_project("alice", "second"))["resolved_workspace_path"]
+        ).is_dir()
+        assert (root / "sentinel").read_text() == "private"
     finally:
         await db.engine.dispose()
 

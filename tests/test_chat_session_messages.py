@@ -185,6 +185,7 @@ async def messaging_runtime(ordinary_chat, monkeypatch, tmp_path):
     )
     providers = {}
     context = MessagingContext(core, service, providers)
+    context._db = db
     core.plugin_manager.context = context
     await Main(context).initialize()
     adapter = WebChatAdapter({}, {}, asyncio.Queue())
@@ -274,10 +275,13 @@ def tool_call(name, args):
 
 
 async def wait_until(predicate):
-    for _ in range(1000):
+    # Windows may coalesce short sleeps, so measure the actual ten-second budget.
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 10
+    while loop.time() < deadline:
         if predicate():
             return
-        await asyncio.sleep(0.01)
+        await asyncio.sleep(0.02)
     raise AssertionError("Timed out waiting for chat execution")
 
 

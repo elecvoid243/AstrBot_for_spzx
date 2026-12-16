@@ -6,7 +6,7 @@ import {
 import { chatApi } from "@/api/v1";
 import type { Project } from "@/components/chat/ProjectList.vue";
 
-type WorkspaceType = "session" | "project" | "custom";
+type WorkspaceType = "project" | "custom";
 
 function projectErrorMessage(error: unknown, fallback: string) {
   const responseMessage = (error as any)?.response?.data?.message;
@@ -60,8 +60,6 @@ export function useProjects() {
         emoji: emoji || "📁",
         description,
         workspace_type: workspaceType,
-        // Only the custom workspace mode takes a path; session and
-        // project workspaces are auto-allocated by the backend.
         ...(workspaceType === "custom" && workspacePath
           ? { workspace_path: workspacePath }
           : {}),
@@ -94,8 +92,6 @@ export function useProjects() {
         emoji,
         description,
         workspace_type: workspaceType,
-        // Only the custom workspace mode takes a path; session and
-        // project workspaces are auto-allocated by the backend.
         ...(workspaceType === "custom" && workspacePath
           ? { workspace_path: workspacePath }
           : {}),

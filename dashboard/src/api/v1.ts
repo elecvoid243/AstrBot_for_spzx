@@ -17,6 +17,7 @@ import {
   type BackupUploadSessionRequest,
   type BotConfigRequest,
   type BotRegistrationRequest,
+  type ChatBranchWorkspace,
   type ChatChunkUploadRequest,
   type ChatMessagePatchRequest,
   type ChatMessageRegenerateRequest,
@@ -924,6 +925,50 @@ export const remoteChatApi = {
   },
 };
 
+export type { ChatBranchWorkspace };
+export interface ChatBranchOptions {
+  git: true;
+  source: string;
+  main_root: string;
+  head: string;
+  branch: string;
+  path: string;
+}
+
+export interface ChatWorkspace {
+  umo: string;
+  project: {
+    project_id: string;
+    title: string;
+    emoji?: string;
+    resolved_workspace_path?: string | null;
+    workspace_path?: string | null;
+  } | null;
+  unavailable: "project" | "worktree" | null;
+  loaded: boolean;
+  directory: string | null;
+  cwd: string | null;
+  active_worktree: string | null;
+  running_cwd: string | null;
+  git_status: "repository" | "not_repository" | "missing" | "unavailable" | null;
+  agents_md: boolean;
+}
+
+export interface ChatWorktrees {
+  umo: string;
+  loaded: boolean;
+  directory: string | null;
+  active_worktree: string | null;
+  worktrees: Array<{
+    path: string;
+    head_sha: string;
+    branch: string | null;
+    is_main: boolean;
+    prunable: boolean;
+    locked: string | null;
+  }>;
+}
+
 export const chatApi = {
   prepareWorkspace(sessionId: string) {
     return typed<{ path: string }>(
@@ -1134,9 +1179,17 @@ export const chatApi = {
       }),
     );
   },
-  deleteSession(sessionId: string) {
+  previewWorktreeCleanup(sessionId: string) {
+    return typed<{ worktree_path: string | null }>(
+      openApiV1.previewSessionWorktreeCleanup({ path: { session_id: sessionId } }),
+    );
+  },
+  deleteSession(sessionId: string, cleanupWorktree = false) {
     return typed<any>(
-      openApiV1.deleteChatSession({ path: { session_id: sessionId } }),
+      openApiV1.deleteChatSession({
+        path: { session_id: sessionId },
+        query: cleanupWorktree ? { cleanup_worktree: true } : undefined,
+      }),
     );
   },
   exportSession(sessionId: string) {
@@ -1264,9 +1317,13 @@ export const chatApi = {
     return `/api/v1/chat/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(String(messageId))}/regenerate`;
   },
 
-  branchMessage(sessionId: string, messageId: string | number) {
+  branchOptions(sessionId: string) {
+    return typed<ChatBranchOptions | {git:false}>(openApiV1.getChatBranchOptions({path:{session_id:sessionId}}));
+  },
+  branchMessage(sessionId: string, messageId: string | number, workspace?: ChatBranchWorkspace) {
     return typed<any>(
       openApiV1.branchChatMessage({
+        body: workspace,
         path: { session_id: sessionId, message_id: String(messageId) },
       }) as any,
     );
@@ -1304,6 +1361,27 @@ export const chatApi = {
   },
   sendThreadMessageUrl(threadId: string) {
     return `/api/v1/chat/threads/${encodeURIComponent(threadId)}/messages`;
+  },
+  manageWorktree(body: openApiV1.ManageChatWorktreeData["body"]) {
+    return typed<ChatWorktrees>(openApiV1.manageChatWorktree({ body }));
+  },
+  getWorktrees(umo: string) {
+    return typed<ChatWorktrees>(openApiV1.getChatWorktrees({ query: { umo } }));
+  },
+  activateWorktree(umo: string, path: string | null) {
+    return typed<ChatWorkspace>(openApiV1.activateChatWorktree({ body: { umo, path } }));
+  },
+  getWorkspace(umo: string) {
+    return typed<ChatWorkspace>(openApiV1.getChatWorkspace({ query: { umo } }));
+  },
+  changeWorkspace(umo: string, directory: string | null) {
+    return typed<ChatWorkspace>(openApiV1.changeChatWorkspace({ body: { umo, directory } }));
+  },
+  browseHostDirectories(query: { path?: string; drives?: boolean } = {}) {
+    return typed<
+      | { drives: string[] }
+      | { path: string; entries: { name: string; path: string }[]; truncated: boolean }
+    >(openApiV1.browseHostDirectories({ query }));
   },
   listProjects() {
     return typed<any>(openApiV1.listChatProjects());

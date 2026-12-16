@@ -32,10 +32,6 @@ PROJECT_FIELDS = {
     "description",
     "workspace_type",
     "workspace_path",
-    "spcode_auto_load",
-    "spcode_force",
-    "spcode_no_agentsmd",
-    "spcode_no_codegraph",
 }
 
 CHAT_TOOL_OPERATIONS = {
@@ -92,6 +88,8 @@ PROJECT_THREAD_OPERATIONS = {
         {"session_id", "request_id", "revision", "guidance"},
         set(),
     ),
+    "get_chat_workspace": (set(), {"umo"}),
+    "change_chat_workspace": ({"umo", "directory"}, set()),
     "list_chat_projects": (set(), set()),
     "list_dashboard_chat_projects": (set(), set()),
     "create_chat_project": (PROJECT_FIELDS, set()),

@@ -155,7 +155,6 @@ class LocalPythonTool(FunctionTool):
             )
         try:
             current_workspace_root = await workspace_root_for_context(context)
-            current_workspace_root.mkdir(parents=True, exist_ok=True)
             sandbox_spec = await fs_access.sandbox_spec_for_context(
                 context,
                 current_workspace_root=current_workspace_root,

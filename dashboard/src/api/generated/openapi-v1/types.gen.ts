@@ -345,6 +345,22 @@ export type ChatAgentMessageSource = {
     instance_name?: (string) | null;
 };
 
+export type ChatBranchWorkspace = {
+    mode: 'inherit' | 'new';
+    branch?: string;
+    path?: string;
+    /**
+     * Regenerate a suggested branch on collision.
+     */
+    automatic?: boolean;
+    /**
+     * Copy the selected project’s uncommitted changes into a newly created checkout.
+     */
+    include_uncommitted?: boolean;
+};
+
+export type mode2 = 'inherit' | 'new';
+
 export type ChatChunkUploadRequest = {
     upload_id: string;
     chunk_index: number;
@@ -544,27 +560,19 @@ export type ChatProjectRequest = {
     emoji?: string;
     description?: string;
     /**
-     * Workspace mode. API key callers may use only session or project; project is the default.
+     * Shared workspace mode. API keys support only the default project mode.
      */
-    workspace_type?: 'session' | 'project' | 'custom';
+    workspace_type?: 'project' | 'custom';
     /**
      * Dashboard-only custom workspace path. API key callers cannot set this field.
      */
     workspace_path?: string;
-    /**
-     * Legacy silent-load switch. Since 2026-09-09 custom-workspace projects always load silently; the field is kept for backward compatibility only.
-     * @deprecated
-     */
-    spcode_auto_load?: (boolean) | null;
-    spcode_force?: (boolean) | null;
-    spcode_no_agentsmd?: (boolean) | null;
-    spcode_no_codegraph?: (boolean) | null;
 };
 
 /**
- * Workspace mode. API key callers may use only session or project; project is the default.
+ * Shared workspace mode. API keys support only the default project mode.
  */
-export type workspace_type = 'session' | 'project' | 'custom';
+export type workspace_type = 'project' | 'custom';
 
 export type ChatRequest = {
     /**
@@ -775,7 +783,7 @@ export type ChatUiThinkingEffortPreset = {
     slider?: ChatUiThinkingEffortSlider;
 };
 
-export type mode2 = 'levels' | 'slider';
+export type mode3 = 'levels' | 'slider';
 
 /**
  * Full thinking-effort definition submitted by the ChatUI preset editor. `active_preset` is normalized to the first preset when it names nothing; omitting `value` keeps the stored selection.
@@ -1647,7 +1655,7 @@ export type RemoteExposureRequest = {
     session_ids?: Array<(string)>;
 };
 
-export type mode3 = 'all' | 'selected';
+export type mode4 = 'all' | 'selected';
 
 export type RemoteTextRequest = {
     text?: string;
@@ -1958,7 +1966,7 @@ export type TrialRunRequest = {
 
 export type kind5 = 'workflow' | 'autonomous';
 
-export type mode4 = 'full' | 'single' | 'partial';
+export type mode5 = 'full' | 'single' | 'partial';
 
 export type TrialSource = {
     content?: ({
@@ -3974,6 +3982,12 @@ export type DeleteChatSessionData = {
     path: {
         session_id: string;
     };
+    query?: {
+        /**
+         * Dashboard administrator opt-in to remove only this session's dedicated, clean worktree.
+         */
+        cleanup_worktree?: boolean;
+    };
 };
 
 export type DeleteChatSessionResponse = (SuccessEnvelope);
@@ -4351,7 +4365,31 @@ export type RegenerateChatMessageResponse = (unknown);
 
 export type RegenerateChatMessageError = unknown;
 
+export type PreviewSessionWorktreeCleanupData = {
+    path: {
+        session_id: string;
+    };
+};
+
+export type PreviewSessionWorktreeCleanupResponse = (SuccessEnvelope);
+
+export type PreviewSessionWorktreeCleanupError = unknown;
+
+export type GetChatBranchOptionsData = {
+    path: {
+        session_id: string;
+    };
+};
+
+export type GetChatBranchOptionsResponse = (SuccessEnvelope);
+
+export type GetChatBranchOptionsError = unknown;
+
 export type BranchChatMessageData = {
+    /**
+     * Dashboard administrators can choose a checkout. Omit to inherit the session selection.
+     */
+    body?: ChatBranchWorkspace;
     path: {
         message_id: string;
         session_id: string;
@@ -4518,6 +4556,92 @@ export type ListChatSideThreadsData = {
 export type ListChatSideThreadsResponse = (SuccessEnvelope);
 
 export type ListChatSideThreadsError = unknown;
+
+export type BrowseHostDirectoriesData = {
+    query?: {
+        /**
+         * Return mounted roots instead of listing directory entries.
+         */
+        drives?: boolean;
+        /**
+         * Absolute directory path. Defaults to the host account's home.
+         */
+        path?: string;
+    };
+};
+
+export type BrowseHostDirectoriesResponse = (SuccessEnvelope);
+
+export type BrowseHostDirectoriesError = unknown;
+
+export type GetChatWorkspaceData = {
+    query: {
+        umo: string;
+    };
+};
+
+export type GetChatWorkspaceResponse = (SuccessEnvelope);
+
+export type GetChatWorkspaceError = unknown;
+
+export type ChangeChatWorkspaceData = {
+    body: {
+        umo: string;
+        /**
+         * Absolute directory path. Null leaves the project.
+         */
+        directory: (string) | null;
+    };
+};
+
+export type ChangeChatWorkspaceResponse = (SuccessEnvelope);
+
+export type ChangeChatWorkspaceError = unknown;
+
+export type GetChatWorktreesData = {
+    query: {
+        umo: string;
+    };
+};
+
+export type GetChatWorktreesResponse = (SuccessEnvelope);
+
+export type GetChatWorktreesError = unknown;
+
+export type ActivateChatWorktreeData = {
+    body: {
+        umo: string;
+        /**
+         * Absolute worktree root. Null restores the project directory.
+         */
+        path: (string) | null;
+    };
+};
+
+export type ActivateChatWorktreeResponse = (SuccessEnvelope);
+
+export type ActivateChatWorktreeError = unknown;
+
+export type ManageChatWorktreeData = {
+    body: {
+        umo: string;
+        action: 'add' | 'lock' | 'unlock' | 'remove';
+        /**
+         * Existing worktree or absolute destination. Omit on add to use the suggested sibling directory.
+         */
+        path?: (string) | null;
+        branch?: (string) | null;
+        existing?: boolean;
+        detach?: boolean;
+        base?: string;
+        force?: boolean;
+        reason?: (string) | null;
+    };
+};
+
+export type ManageChatWorktreeResponse = (SuccessEnvelope);
+
+export type ManageChatWorktreeError = unknown;
 
 export type ListChatProjectsResponse = (SuccessEnvelope);
 

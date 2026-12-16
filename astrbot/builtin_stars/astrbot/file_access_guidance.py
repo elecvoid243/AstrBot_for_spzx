@@ -26,7 +26,11 @@ from astrbot.core.provider.request_snapshot import (
     record_provenance,
 )
 from astrbot.core.tools import fs_access
-from astrbot.core.workspace import resolve_workspace_root_for_umo
+from astrbot.core.workspace import (
+    RunWorkspace,
+    WorkspaceUnavailable,
+    resolve_workspace_root_for_umo,
+)
 
 _MODE_MARKER = "[File access mode: "
 
@@ -98,7 +102,9 @@ def _already_injected(req: ProviderRequest, text: str) -> bool:
     return last == text or text in last
 
 
-async def _workspace_writable_roots(cfg: dict, umo: str) -> tuple[str, ...]:
+async def _workspace_writable_roots(
+    cfg: dict, umo: str, selected: RunWorkspace | WorkspaceUnavailable | None = None
+) -> tuple[str, ...]:
     """Resolve the effective writable roots for workspace mode.
 
     Mirrors :func:`astrbot.core.tools.fs_access.write_roots` but starts from a
@@ -110,12 +116,19 @@ async def _workspace_writable_roots(cfg: dict, umo: str) -> tuple[str, ...]:
     Args:
         cfg: Effective config for the conversation.
         umo: Unified message origin.
+        selected: Current directory selection when running inside an agent.
 
     Returns:
         Absolute roots, deduplicated case-insensitively, in display order.
     """
+    if isinstance(selected, WorkspaceUnavailable):
+        return ()
     try:
-        workspace = await resolve_workspace_root_for_umo(umo)
+        workspace = (
+            selected.cwd
+            if isinstance(selected, RunWorkspace)
+            else await resolve_workspace_root_for_umo(umo)
+        )
     except Exception:
         logger.warning(
             "[fs_access] failed to resolve workspace root for %s", umo, exc_info=True
@@ -123,6 +136,7 @@ async def _workspace_writable_roots(cfg: dict, umo: str) -> tuple[str, ...]:
         return ()
 
     extra = (
+        *((selected.project_root,) if isinstance(selected, RunWorkspace) else ()),
         *fs_access.configured_extra_roots(cfg),
         *fs_access.get_dynamic_roots(umo),
         *(await fs_access.get_custom_roots(umo)),
@@ -142,7 +156,12 @@ async def inject_file_access_guidance(
         event: Message event carrying the unified message origin.
         req: Request about to be handed to the agent runner.
     """
-    umo = event.unified_msg_origin
+    selected = getattr(event, "run_workspace", None)
+    umo = (
+        selected.permission_umo
+        if isinstance(selected, RunWorkspace) and selected.permission_umo
+        else event.unified_msg_origin
+    )
     try:
         cfg = context.get_config(umo=umo)
     except Exception:
@@ -161,7 +180,7 @@ async def inject_file_access_guidance(
 
     roots: tuple[str, ...] = ()
     if mode is fs_access.FileAccessMode.WORKSPACE:
-        roots = await _workspace_writable_roots(cfg, umo)
+        roots = await _workspace_writable_roots(cfg, umo, selected)
 
     guidance = fs_access.mode_guidance(mode, writable_roots=roots)
     if not _already_injected(req, guidance):

@@ -22,6 +22,7 @@ const { getMock, postMock } = vi.hoisted(() => ({
 }));
 
 vi.mock("@/api/v1", () => ({
+  chatApi: { getWorktrees: (umo: string) => getMock("chat/worktrees", { params: { umo } }) },
   pluginExtensionApi: { get: getMock, post: postMock },
 }));
 
@@ -127,7 +128,7 @@ beforeEach(() => {
   // 2026-09-09 head-sha: worktrees 端点返回一个带 head_sha 的主工作树，
   // 供「headSha 透传」用例断言；其余端点回空信封。
   getMock.mockImplementation(async (path: string) => {
-    if (path === "spcode/git-worktrees") {
+    if (path === "chat/worktrees") {
       return okEnvelope({
         loaded: true,
         directory: "F:/github/testproj",
@@ -157,7 +158,6 @@ beforeEach(() => {
     umo: "session:test",
     allLoadedCount: 1,
     fetchedAt: 1,
-    bootId: null,
     agentsMd: false,
   };
 });

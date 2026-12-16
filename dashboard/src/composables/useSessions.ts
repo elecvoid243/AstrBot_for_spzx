@@ -249,9 +249,9 @@ export function useSessions(
     return sessionCreationPromise;
   }
 
-  async function deleteSession(sessionId: string): Promise<boolean> {
+  async function deleteSession(sessionId: string, cleanupWorktree = false): Promise<boolean> {
     try {
-      const response = await chatApi.deleteSession(sessionId);
+      const response = await chatApi.deleteSession(sessionId, cleanupWorktree);
       assertCurrentAccount(accountRevision);
       if (response.data?.status !== "ok")
         throw new Error(response.data?.message || "Failed to delete session");

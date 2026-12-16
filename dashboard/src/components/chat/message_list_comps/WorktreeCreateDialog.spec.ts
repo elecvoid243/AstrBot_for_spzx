@@ -88,6 +88,7 @@ const stubs = {
   "v-chip": { template: "<span><slot /></span>" },
   "v-icon": { template: "<i><slot /></i>" },
   "v-btn": buttonStub,
+  ProjectDirectoryBrowser: {template: '<button class="pick" @click="$emit(\'select\', \'D:/picked\')">Pick</button>'},
   "v-spacer": { template: "<span />" },
 };
 
@@ -139,14 +140,14 @@ describe("WorktreeCreateDialog start point", () => {
     expect(attr(wrapper, '[data-name="wtc-base"]', "data-items")).toBe("master|feat/x|v1.0");
   });
 
-  it("keeps the branch field free-text in create mode and lists branches in force mode", async () => {
+  it("keeps the branch field free-text in create mode and lists branches in existing branch mode", async () => {
     const wrapper = mountDialog();
     await open(wrapper);
     // create mode: the NEW branch name cannot come from a list
     expect(wrapper.find('[data-name="wtc-branch"][data-tag="text-field"]').exists()).toBe(true);
     expect(wrapper.find('[data-name="wtc-branch"][data-tag="combobox"]').exists()).toBe(false);
 
-    await wrapper.find('[data-value="force"]').trigger("click");
+    await wrapper.find('[data-value="existing"]').trigger("click");
     await nextTick();
     expect(wrapper.find('[data-name="wtc-branch"][data-tag="combobox"]').exists()).toBe(true);
     expect(attr(wrapper, '[data-name="wtc-branch"]', "data-items")).toBe("master|feat/x");
@@ -166,8 +167,25 @@ describe("WorktreeCreateDialog start point", () => {
       path: "C:/repo/.worktrees/feat-new",
       umo: null,
       branch: "feat/new",
-      create: true,
       base: "feat/x",
     });
   });
+});
+
+it("suggests a sibling of the main checkout and keeps manually chosen paths", async () => {
+    const wrapper = mount(WorktreeCreateDialog, {
+      props: { modelValue: false, mainWorktreePath: "C:/main repo" },
+      global: { stubs },
+    });
+    await open(wrapper);
+    const branch=wrapper.get('[data-name="wtc-branch"] input');
+    await branch.setValue("team/feature");
+    expect(inputValue(wrapper,'[data-name="wtc-path"] input')).toBe("C:/main repo.worktrees/team-feature");
+    await wrapper.get('[data-name="wtc-path"] input').setValue("D:/typed");
+    await branch.setValue("team/second");
+    expect(inputValue(wrapper,'[data-name="wtc-path"] input')).toBe("D:/typed");
+    await wrapper.get(".wtc-browse").trigger("click");
+    await wrapper.get(".pick").trigger("click");
+    await branch.setValue("team/third");
+    expect(inputValue(wrapper,'[data-name="wtc-path"] input')).toBe("D:/picked");
 });

@@ -1,6 +1,7 @@
 import hashlib
 import json
 import uuid
+from pathlib import Path
 from typing import cast
 
 from pydantic import ValidationError
@@ -10,6 +11,11 @@ from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.core.agent_teams.assets import RoleAssetError
 from astrbot.core.agent_teams.chat import ChatCaller
 from astrbot.core.star.filter.command import GreedyStr
+from astrbot.core.workspace import (
+    PLATFORM_WORKSPACE_KEY,
+    RunWorkspace,
+    can_use_platform_workspace,
+)
 
 from .commands import (
     AdminCommands,
@@ -196,6 +202,59 @@ class Main(star.Star):
     async def name(self, event: AstrMessageEvent, alias: GreedyStr) -> None:
         """Set display name for current UMO"""
         await self.name_c.name(event, alias)
+
+    @filter.command("project")
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    async def project(self, event: AstrMessageEvent, request: GreedyStr) -> None:
+        """管理当前消息来源的工作区：load <绝对路径> / status / unload。
+
+        Args:
+            event: Incoming message with its original platform identity.
+            request: Operation and optional directory.
+        """
+        context = cast(star.Context, self.context)
+        if not can_use_platform_workspace(event, context):
+            event.set_result(
+                event.plain_result("仅限非 ChatUI 平台的 AstrBot 管理员使用。")
+            )
+            return
+        umo = event.unified_msg_origin
+        db = context.get_db()
+        # CommandFilter collapses repeated whitespace, including inside paths.
+        raw = event.get_message_str().split(maxsplit=1)
+        parts = (raw[1] if len(raw) > 1 else request).strip().split(maxsplit=1)
+        if len(parts) == 2 and parts[0] == "load":
+            try:
+                directory = Path(parts[1]).expanduser()
+                if not directory.is_absolute():
+                    raise ValueError
+                root = directory.resolve(strict=True)
+                RunWorkspace(root, root).validate()
+                next(root.iterdir(), None)
+            except (OSError, RuntimeError, ValueError):
+                reply = "目录不可用，请提供可访问的绝对目录路径。原工作区未更改。"
+            else:
+                await db.insert_preference_or_update(
+                    "umo", umo, PLATFORM_WORKSPACE_KEY, {"val": str(root)}
+                )
+                reply = f"已加载工作区：{root}"
+        elif parts == ["status"]:
+            binding = await db.get_preference("umo", umo, PLATFORM_WORKSPACE_KEY)
+            reply = "当前消息来源未加载工作区。"
+            if binding is not None:
+                root = Path(binding.value["val"])
+                try:
+                    RunWorkspace(root, root).validate()
+                except OSError:
+                    reply = f"工作区不可用：{root}"
+                else:
+                    reply = f"当前工作区：{root}"
+        elif parts == ["unload"]:
+            await db.remove_preference("umo", umo, PLATFORM_WORKSPACE_KEY)
+            reply = "已卸载当前消息来源的工作区。"
+        else:
+            reply = "用法：/project load <绝对路径> | /project status | /project unload"
+        event.set_result(event.plain_result(reply))
 
     @filter.command("mode")
     @filter.permission_type(filter.PermissionType.ADMIN)

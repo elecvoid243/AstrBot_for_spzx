@@ -1,19 +1,8 @@
 <script lang="ts">
-/**
- * Structured payload emitted by ProjectLoadDialog on confirm / unload.
- *
- * 2026-08-06: the dialog no longer emits a raw chat-command string. It
- * emits this payload so ChatInput can dispatch the silent webapi call
- * (no chat-history pollution). `legacyText` keeps the exact command text
- * for the no-session fallback path (dispatched verbatim as before).
- */
-export interface ProjectLoadSubmitPayload {
-  mode: "project" | "codegraph" | "codegraph-init" | "unload";
-  path?: string;
-  force?: boolean;
-  /** Legacy chat-command text, dispatched verbatim when no session exists. */
-  legacyText: string;
-}
+export type ProjectLoadSubmitPayload =
+  | { mode: "project"; path: string }
+  | { mode: "unload" }
+  | { mode: "codegraph" | "codegraph-init"; path: string; legacyText: string };
 </script>
 
 <script setup lang="ts">
@@ -24,53 +13,10 @@ import { useSpcodeSession } from "@/composables/useSpcodeSession";
 import ProjectDirectoryBrowser from "./ProjectDirectoryBrowser.vue";
 import SpSegmentedControl from "./SpSegmentedControl.vue";
 
-/**
- * Compose the final chat input text for the load/set command.
- *
- * Args:
- *   wakePrefix: Wake prefix configured for chat commands.
- *   path: User-entered project path.
- *   cmdMode: Project-load or Codegraph-set command mode.
- *   extraFlags: Additional ``/project load`` flags appended verbatim
- *     (currently only ``replace``). Ignored for the ``codegraph``
- *     command mode. Defaults to no extra flags.
- *
- * Returns:
- *   The complete command string to submit through ChatInput.
- */
-function buildLoadCommand(
-  wakePrefix: string,
-  path: string,
-  cmdMode: "project" | "codegraph" | "codegraph-init",
-  extraFlags: string[] = [],
-): string {
-  const prefix = wakePrefix || "/";
-  const trimmed = path.trim();
-  const alreadyQuoted =
-    trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2;
-  const needsQuoting = !alreadyQuoted && /\s/.test(trimmed);
-  const finalPath = needsQuoting ? `"${trimmed}"` : trimmed;
-  const verb =
-    cmdMode === "codegraph-init"
-      ? "codegraph init"
-      : cmdMode === "codegraph"
-        ? "codegraph set"
-        : "project load";
-  const flags = cmdMode === "project" ? extraFlags : [];
-  return `${prefix}${verb} ${[finalPath, ...flags].join(" ")}`;
-}
-
-// ── Props / Emits ───────────────────────────────────────────────────────
 interface Props {
   wakePrefixes: string[];
-  /**
-   * Controls the command and UI layout:
-   * - `'project'` (default): ``/project load <path>`` with the
-   *   mode/kind/options UI and an unload button.
-   * - `'codegraph'`: ``/codegraph set <path>``, no unload button and
-   *   none of the project-only options (unchanged from before).
-   */
   commandMode?: "project" | "codegraph";
+  relocate?: boolean;
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -89,7 +35,7 @@ const { tm } = useModuleI18n("features/chat");
 const dialogTitle = computed(() =>
   props.commandMode === "codegraph"
     ? tm("spcodeProjectLoad.dialog.codegraphTitle")
-    : tm("spcodeProjectLoad.dialog.title"),
+    : props.relocate ? tm("project.recovery.relocate") : tm("spcodeProjectLoad.dialog.title"),
 );
 
 // ── Codegraph 管理双子页(2026-09-08) ───────────────────────────────────
@@ -107,6 +53,7 @@ const codegraphHint = computed(() =>
     : tm("spcodeProjectLoad.dialog.codegraphSetHint"),
 );
 const submitLabel = computed(() => {
+  if (props.relocate) return tm("project.recovery.relocate");
   if (props.commandMode !== "codegraph") {
     return tm("spcodeProjectLoad.dialog.submit");
   }
@@ -119,6 +66,7 @@ const submitLabel = computed(() => {
 const dialogOpen = ref(false);
 const path = ref("");
 // 应用内目录选择器开关(2026-08-15):"浏览…"按钮打开它,选中绝对路径回填 path。
+const canBrowse = localStorage.getItem("role") === "admin";
 const browserOpen = ref(false);
 
 // Shared recent-path history (localStorage-backed singleton); also fed
@@ -177,15 +125,6 @@ function onBrowserSelect(selectedPath: string): void {
 }
 
 /**
- * Confirm the dialog: build the command for the current mode and emit
- * it through ChatInput.
- *
- * For the ``project`` mode the backend validates the new path and loads
- * its AGENTS.md before swapping out an already-loaded project, so the
- * dialog can always submit ``replace`` without a confirmation prompt: a
- * failed load leaves the previous project intact.
- */
-/**
  * Run the active codegraph sub-page against the session’s loaded project.
  *
  * The shortcut only fills the same path field the user would type into, so
@@ -201,37 +140,18 @@ async function onUseCurrentProject(): Promise<void> {
 async function onConfirm(): Promise<void> {
   const trimmed = path.value.trim();
   if (!trimmed) return;
-  const prefix = props.wakePrefixes[0] || "/";
-
-  // Codegraph mode: two sub-pages sharing the path field. "init" hits
-  // POST /spcode/codegraph-init (codegraph init, backend auto-retries with
-  // --force when the directory is already indexed); "set" keeps the legacy
-  // POST /spcode/codegraph-set. No mode/kind/overwrite logic either way.
+  addToPathHistory(trimmed);
   if (props.commandMode === "codegraph") {
-    addToPathHistory(trimmed);
     const isInit = codegraphTab.value === "init";
+    const quoted = /\s/.test(trimmed) && !trimmed.startsWith('"') ? `"${trimmed}"` : trimmed;
     emit("submit", {
       mode: isInit ? "codegraph-init" : "codegraph",
       path: trimmed,
-      legacyText: buildLoadCommand(
-        prefix,
-        trimmed,
-        isInit ? "codegraph-init" : "codegraph",
-      ),
+      legacyText: `${props.wakePrefixes[0] || "/"}codegraph ${isInit ? "init" : "set"} ${quoted}`,
     });
-    dialogOpen.value = false;
-    return;
+  } else {
+    emit("submit", { mode: "project", path: trimmed });
   }
-
-  addToPathHistory(trimmed);
-  emit("submit", {
-    mode: "project",
-    path: trimmed,
-    // Atomic replace: the backend swaps only after the new path is valid
-    // and its AGENTS.md has loaded, so no confirmation is needed.
-    force: true,
-    legacyText: buildLoadCommand(prefix, trimmed, "project", ["replace"]),
-  });
   dialogOpen.value = false;
 }
 
@@ -244,6 +164,7 @@ async function onConfirm(): Promise<void> {
         {{ dialogTitle }}
       </v-card-title>
       <v-card-text>
+        <p v-if="props.relocate" class="mb-3">{{ tm("project.recovery.scope") }}</p>
         <v-form @submit.prevent="onConfirm">
           <!--
             Codegraph 管理双子页(2026-09-08):"初始化 / 更新" 对指定目录
@@ -289,6 +210,7 @@ async function onConfirm(): Promise<void> {
           >
             <template #append-inner>
               <v-btn
+                v-if="canBrowse"
                 icon="mdi-folder-search-outline"
                 variant="text"
                 size="small"

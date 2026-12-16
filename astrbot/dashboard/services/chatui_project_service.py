@@ -1,25 +1,40 @@
 from __future__ import annotations
 
+import asyncio
 import os
+import stat
+import subprocess
 from pathlib import Path
 
 from sqlmodel import col, select
 
 from astrbot.core.db import BaseDatabase
 from astrbot.core.db.po import ChatSessionCreation, PlatformSession, WebChatThread
+from astrbot.core.git_workspace import GitWorkspace, git_status
+from astrbot.core.utils.astrbot_path import get_astrbot_workspaces_path
 from astrbot.core.utils.datetime_utils import to_utc_isoformat
 from astrbot.core.utils.webchat_access import dashboard_account_context
 from astrbot.core.workspace import (
+    ACTIVE_WORKTREE_KEY,
     API_KEY_USERNAME_PREFIX,
     WORKSPACE_TYPE_CUSTOM,
     WORKSPACE_TYPE_PROJECT,
-    WORKSPACE_TYPE_SESSION,
+    WorkspaceUnavailable,
+    WorktreeUnavailable,
+    default_workspace_root,
     normalize_project_workspace_type,
     normalize_workspace_path,
     parse_webchat_umo,
     resolve_project_workspace_root,
+    resolve_run_workspace,
     workspace_path_to_root,
 )
+from astrbot.dashboard.schemas import (
+    ChatWorkspaceChange,
+    ChatWorktreeActivation,
+    ChatWorktreeManagement,
+)
+from astrbot.dashboard.services.worktree_cleanup import guard_worktree_removal
 
 _WORKSPACE_FILE_MAX_BYTES = 512 * 1024
 
@@ -32,7 +47,263 @@ class ChatUIProjectService:
     def __init__(self, db: BaseDatabase) -> None:
         self.db = db
 
+    async def chat_workspace(
+        self, username: str, umo: str, *, change: ChatWorkspaceChange | None = None
+    ) -> dict:
+        """Query or change one owned session's persisted project binding.
+
+        Args:
+            username: Authenticated resource owner.
+            umo: Exact WebChat session origin.
+            change: Omit for status. A null directory exits the project.
+
+        Returns:
+            The confirmed project and current working directory.
+
+        Raises:
+            ChatUIProjectServiceError: Invalid owner, session, or directory.
+        """
+        from astrbot.core.pipeline.process_stage.follow_up import active_run_directory
+
+        parsed = parse_webchat_umo(umo)
+        if not parsed or parsed[0] != username:
+            raise ChatUIProjectServiceError("Permission denied")
+        session = await self._get_owned_session(username, parsed[1])
+        kind = "GroupMessage" if session.is_group else "FriendMessage"
+        if (
+            session.platform_id != "webchat"
+            or umo != f"webchat:{kind}:webchat!{username}!{session.session_id}"
+        ):
+            raise ChatUIProjectServiceError("Permission denied")
+        current = await self.db.get_project_by_session(session.session_id, creator=None)
+        if current and current.creator != username:
+            raise ChatUIProjectServiceError("Permission denied")
+        if change is not None:
+            if change.directory is None:
+                if current:
+                    try:
+                        default_workspace_root(umo).mkdir(parents=True, exist_ok=True)
+                    except (OSError, ValueError, RuntimeError) as exc:
+                        raise ChatUIProjectServiceError(
+                            "Session workspace unavailable"
+                        ) from exc
+                    await self.db.remove_session_from_project(session.session_id)
+            else:
+                path = Path(change.directory.strip())
+                if not path.is_absolute():
+                    raise ChatUIProjectServiceError(
+                        "An absolute project path is required"
+                    )
+                target, activation = await self._create_workspace_project(
+                    username,
+                    {
+                        "title": path.name or str(path),
+                        "workspace_type": WORKSPACE_TYPE_CUSTOM,
+                        "workspace_path": str(path),
+                    },
+                )
+                if not target["resolved_workspace_path"]:
+                    raise ChatUIProjectServiceError("Project workspace is unavailable")
+                if (
+                    activation
+                    or not current
+                    or current.project_id != target["project_id"]
+                ):
+                    await self.db.add_session_to_project(
+                        session.session_id,
+                        target["project_id"],
+                        active_worktree=activation,
+                    )
+                else:
+                    await self.db.remove_preference(
+                        "chat_workspace", session.session_id, ACTIVE_WORKTREE_KEY
+                    )
+        try:
+            selected = await resolve_run_workspace(umo, self.db)
+        except WorkspaceUnavailable as exc:
+            if not current or change:
+                raise ChatUIProjectServiceError(str(exc)) from exc
+            project = self._serialize_project(current)
+            tree_failed = isinstance(exc, WorktreeUnavailable)
+            directory = project["resolved_workspace_path"]
+            return {
+                "umo": umo,
+                "project": project,
+                "unavailable": "worktree" if tree_failed else "project",
+                "active_worktree": exc.path if tree_failed else None,
+                "loaded": False,
+                "directory": None,
+                "cwd": None,
+                "running_cwd": active_run_directory(umo),
+                "git_status": await asyncio.to_thread(git_status, Path(directory))
+                if tree_failed and directory and exc.path
+                else None,
+                "agents_md": False,
+            }
+        except (ValueError, OSError, RuntimeError) as exc:
+            raise ChatUIProjectServiceError(str(exc)) from exc
+        project = (
+            await self.get_project(username, selected.project_id)
+            if selected.project_id
+            else None
+        )
+        agents_md = False
+        if project:
+            for directory in dict.fromkeys((selected.cwd, selected.project_root)):
+                try:
+                    info = (directory / "AGENTS.md").lstat()
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    break
+                agents_md = (
+                    stat.S_ISREG(info.st_mode)
+                    and info.st_nlink == 1
+                    and info.st_size > 0
+                )
+                break
+        return {
+            "umo": umo,
+            "project": project,
+            "unavailable": None,
+            "loaded": project is not None,
+            "directory": str(selected.project_root) if project else None,
+            "active_worktree": str(selected.active_worktree)
+            if selected.active_worktree
+            else None,
+            "cwd": str(selected.cwd),
+            "running_cwd": active_run_directory(umo),
+            "git_status": await asyncio.to_thread(git_status, selected.cwd)
+            if project
+            else None,
+            "agents_md": agents_md,
+        }
+
+    async def chat_worktrees(
+        self,
+        username: str,
+        umo: str,
+        *,
+        change: ChatWorktreeActivation | ChatWorktreeManagement | None = None,
+    ) -> dict:
+        """List, manage or select checkouts for the project of one owned main session.
+
+        Args:
+            username: Authenticated Dashboard administrator's resource owner.
+            umo: Exact main session origin.
+            change: Optional management operation or activation change.
+
+        Returns:
+            Git checkout list for reads or confirmed workspace for changes.
+
+        Raises:
+            ChatUIProjectServiceError: The session, repository or selection is invalid.
+        """
+        session, root = await self.require_chat_workspace(username, umo)
+        if not isinstance(session, PlatformSession):
+            raise ChatUIProjectServiceError("Select a worktree in the main session")
+        sid = session.session_id
+        project = await self.db.get_project_by_session(sid, creator=username)
+        if (
+            project is None
+            or resolve_project_workspace_root(project, fallback_umo=umo) != root
+        ):
+            raise ChatUIProjectServiceError("No project loaded")
+        if isinstance(change, ChatWorktreeActivation) and change.path is None:
+            await self.db.remove_preference("chat_workspace", sid, ACTIVE_WORKTREE_KEY)
+            return await self.chat_workspace(username, umo)
+        try:
+            repo = await asyncio.to_thread(GitWorkspace.inspect, root)
+            if isinstance(change, ChatWorktreeManagement):
+                try:
+                    if change.action == "add":
+                        selected = await resolve_run_workspace(umo, self.db)
+                        source = await asyncio.to_thread(
+                            GitWorkspace.inspect, selected.cwd
+                        )
+                        if (
+                            source.common_dir != repo.common_dir
+                            or selected.project_id != project.project_id
+                        ):
+                            raise ChatUIProjectServiceError("worktree_invalid")
+                        await asyncio.to_thread(
+                            source.add_worktree,
+                            change.branch,
+                            Path(change.path) if change.path is not None else None,
+                            existing=change.existing,
+                            detach=change.detach,
+                            base=change.base,
+                        )
+                    else:
+                        target = Path(change.path or "")
+                        if change.action == "remove":
+                            async with guard_worktree_removal(self.db, target):
+                                await asyncio.to_thread(
+                                    repo.manage_worktree,
+                                    change.action,
+                                    target,
+                                    force=change.force,
+                                )
+                        else:
+                            await asyncio.to_thread(
+                                repo.manage_worktree,
+                                change.action,
+                                target,
+                                reason=change.reason,
+                            )
+                except ValueError as exc:
+                    raise ChatUIProjectServiceError(str(exc)) from exc
+                repo = await asyncio.to_thread(GitWorkspace.inspect, root)
+            if not isinstance(change, ChatWorktreeActivation):
+                active = await self.db.get_preference(
+                    "chat_workspace", sid, ACTIVE_WORKTREE_KEY
+                )
+                return {
+                    "umo": umo,
+                    "loaded": True,
+                    "directory": str(root),
+                    "worktrees": repo.worktrees,
+                    "active_worktree": active.value["path"]
+                    if active and active.value.get("project_id") == project.project_id
+                    else None,
+                }
+            tree = Path(change.path or "")
+            await asyncio.to_thread(repo.working_directory, tree)
+        except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
+            raise ChatUIProjectServiceError(
+                "Git worktree or corresponding project directory is unavailable"
+            ) from exc
+        await self.db.insert_preference_or_update(
+            "chat_workspace",
+            sid,
+            ACTIVE_WORKTREE_KEY,
+            {
+                "project_id": project.project_id,
+                "path": str(tree),
+                "common_dir": str(repo.common_dir),
+            },
+        )
+        return await self.chat_workspace(username, umo)
+
     async def create_project(self, username: str, data: object) -> dict:
+        project, _ = await self._create_workspace_project(username, data)
+        return project
+
+    async def _create_workspace_project(
+        self, username: str, data: object
+    ) -> tuple[dict, dict[str, str] | None]:
+        """Create or reuse a project without changing any session selection.
+
+        Args:
+            username: Authenticated resource owner.
+            data: Project metadata and workspace choice.
+
+        Returns:
+            Serialized project and an optional checkout for a session load.
+
+        Raises:
+            ChatUIProjectServiceError: The request or workspace is invalid.
+        """
         payload = self._as_payload(data)
         if username.startswith(API_KEY_USERNAME_PREFIX):
             requested_workspace_type = normalize_project_workspace_type(
@@ -45,32 +316,26 @@ class ChatUIProjectService:
                 raise ChatUIProjectServiceError(
                     "API key projects cannot use custom workspaces"
                 )
-            payload = {**payload, "workspace_type": requested_workspace_type}
         title = payload.get("title")
         emoji = payload.get("emoji", "📁")
         description = payload.get("description")
-        spcode_auto_load = bool(payload.get("spcode_auto_load", True))
-        spcode_force = bool(payload.get("spcode_force", False))
-        spcode_no_agentsmd = bool(payload.get("spcode_no_agentsmd", False))
-        spcode_no_codegraph = bool(payload.get("spcode_no_codegraph", False))
-        workspace_type, workspace_path = self._normalize_workspace_config(payload)
-
         if not title:
             raise ChatUIProjectServiceError("Missing key: title")
+        workspace_type, workspace_path = self._normalize_workspace_config(payload)
+        workspace_path, activation = await self._resolve_project_target(workspace_path)
 
-        project = await self.db.create_chatui_project(
-            creator=username,
-            title=title,
-            emoji=emoji,
-            description=description,
-            workspace_type=workspace_type,
-            workspace_path=workspace_path,
-            spcode_auto_load=spcode_auto_load,
-            spcode_force=spcode_force,
-            spcode_no_agentsmd=spcode_no_agentsmd,
-            spcode_no_codegraph=spcode_no_codegraph,
-        )
-        return self._serialize_project(project)
+        try:
+            project = await self.db.create_chatui_project(
+                creator=username,
+                title=title,
+                emoji=emoji,
+                description=description,
+                workspace_type=workspace_type,
+                workspace_path=workspace_path,
+            )
+        except (OSError, ValueError) as exc:
+            raise ChatUIProjectServiceError(str(exc)) from exc
+        return self._serialize_project(project), activation
 
     async def list_projects(self, username: str) -> list[dict]:
         projects = await self.db.get_chatui_projects_by_creator(creator=username)
@@ -120,18 +385,18 @@ class ChatUIProjectService:
                 fallback_type=project.workspace_type,
                 fallback_path=project.workspace_path,
             )
-        await self.db.update_chatui_project(
-            project_id=project_id,
-            title=payload.get("title"),
-            emoji=payload.get("emoji"),
-            description=payload.get("description"),
-            workspace_type=workspace_type,
-            workspace_path=workspace_path,
-            spcode_auto_load=payload.get("spcode_auto_load"),
-            spcode_force=payload.get("spcode_force"),
-            spcode_no_agentsmd=payload.get("spcode_no_agentsmd"),
-            spcode_no_codegraph=payload.get("spcode_no_codegraph"),
-        )
+            workspace_path, _ = await self._resolve_project_target(workspace_path)
+        try:
+            await self.db.update_chatui_project(
+                project_id=project_id,
+                title=payload.get("title"),
+                emoji=payload.get("emoji"),
+                description=payload.get("description"),
+                workspace_type=workspace_type,
+                workspace_path=workspace_path,
+            )
+        except (OSError, ValueError) as exc:
+            raise ChatUIProjectServiceError(str(exc)) from exc
 
     async def delete_project(self, username: str, project_id: str | None) -> None:
         if not project_id:
@@ -551,6 +816,8 @@ class ChatUIProjectService:
             root = resolve_project_workspace_root(
                 project, fallback_umo=expected
             ).resolve()
+            if project is not None and not root.is_dir():
+                raise ChatUIProjectServiceError("Project workspace is unavailable")
             if directory is not None and (
                 not isinstance(directory, str) or Path(directory).resolve() != root
             ):
@@ -560,73 +827,6 @@ class ChatUIProjectService:
         except (OSError, ValueError) as exc:
             raise ChatUIProjectServiceError("Invalid workspace directory") from exc
         return resource, root
-
-    async def validate_project_operation(
-        self, owner: str, umo: str, operation: str, payload: dict | None = None
-    ) -> dict:
-        """Prepare the audited project plugin's public operation fields.
-
-        Args:
-            owner: Authenticated principal's resource owner.
-            umo: Explicit origin of the target chat resource.
-            operation: project-status, project-load or project-unload.
-            payload: Public fields supplied to the plugin extension.
-
-        Returns:
-            Safe plugin fields derived from the owned session and project.
-
-        Raises:
-            ChatUIProjectServiceError: Fields or project association are invalid.
-        """
-        if operation not in {"project-status", "project-load", "project-unload"}:
-            raise ChatUIProjectServiceError("Project operation is unavailable")
-        if payload is not None and not isinstance(payload, dict):
-            raise ChatUIProjectServiceError("Invalid project payload")
-        payload = dict(payload or {})
-        fields = (
-            {"umo"}
-            if operation != "project-load"
-            else {
-                "umo",
-                "directory",
-                "force",
-                "no_agentsmd",
-                "no_codegraph",
-                "create",
-                "git_init",
-            }
-        )
-        if set(payload) - fields or payload.get("umo", umo) != umo:
-            raise ChatUIProjectServiceError("Unsupported project fields")
-        resource, root = await self.require_chat_workspace(
-            owner, umo, directory=payload.get("directory")
-        )
-        if operation != "project-load":
-            return {"umo": umo}
-        session_id = (
-            resource.parent_session_id
-            if isinstance(resource, WebChatThread)
-            else resource.session_id
-        )
-        project = await self.db.get_project_by_session(session_id, owner)
-        if project is None or not isinstance(payload.get("directory"), str):
-            raise ChatUIProjectServiceError("Project is unavailable")
-        for key in ("force", "no_agentsmd", "no_codegraph", "create", "git_init"):
-            if key in payload and not isinstance(payload[key], bool):
-                raise ChatUIProjectServiceError("Invalid project flag")
-        if payload.get("create") or payload.get("git_init"):
-            raise ChatUIProjectServiceError("Project directory must already exist")
-        # 2026-11-07: project load now follows one rule on the plugin side —
-        # inject AGENTS.md when the directory already contains one, never
-        # generate it, never initialize codegraph. Legacy spcode_no_* project
-        # columns are therefore ignored instead of being replayed as load
-        # flags; keeping them here would let stale per-project settings
-        # override the new contract.
-        return {
-            "umo": umo,
-            "directory": str(root),
-            "force": payload.get("force", False),
-        }
 
     async def _get_owned_project(self, username: str, project_id: str):
         project = await self.db.get_chatui_project_by_id(project_id)
@@ -650,23 +850,17 @@ class ChatUIProjectService:
     @staticmethod
     def _serialize_project(project) -> dict:
         workspace_type = normalize_project_workspace_type(
-            getattr(project, "workspace_type", WORKSPACE_TYPE_SESSION)
+            getattr(project, "workspace_type", WORKSPACE_TYPE_PROJECT)
         )
         workspace_path = normalize_workspace_path(
             getattr(project, "workspace_path", None)
         )
-        resolved_workspace_path = None
-        if workspace_type != WORKSPACE_TYPE_SESSION:
-            fallback_umo = f"webchat:FriendMessage:webchat!{project.creator}!default"
-            try:
-                resolved_workspace_path = str(
-                    resolve_project_workspace_root(
-                        project,
-                        fallback_umo=fallback_umo,
-                    )
-                )
-            except ValueError:
-                resolved_workspace_path = None
+        try:
+            resolved_workspace_path = str(
+                resolve_project_workspace_root(project, fallback_umo="")
+            )
+        except (ValueError, OSError, RuntimeError):
+            resolved_workspace_path = None
         return {
             "project_id": project.project_id,
             "title": project.title,
@@ -675,10 +869,6 @@ class ChatUIProjectService:
             "workspace_type": workspace_type,
             "workspace_path": workspace_path,
             "resolved_workspace_path": resolved_workspace_path,
-            "spcode_auto_load": bool(getattr(project, "spcode_auto_load", True)),
-            "spcode_force": bool(getattr(project, "spcode_force", False)),
-            "spcode_no_agentsmd": bool(getattr(project, "spcode_no_agentsmd", False)),
-            "spcode_no_codegraph": bool(getattr(project, "spcode_no_codegraph", False)),
             "created_at": to_utc_isoformat(project.created_at),
             "updated_at": to_utc_isoformat(project.updated_at),
         }
@@ -704,6 +894,51 @@ class ChatUIProjectService:
         return data if isinstance(data, dict) else {}
 
     @staticmethod
+    async def _resolve_project_target(
+        workspace_path: str | None,
+    ) -> tuple[str | None, dict[str, str] | None]:
+        """Resolve an authorized linked checkout root without widening subfolders.
+
+        Args:
+            workspace_path: Previously validated custom path, or None for managed.
+
+        Returns:
+            Project binding and optional linked checkout activation.
+
+        Raises:
+            ChatUIProjectServiceError: The main or selected checkout is unavailable.
+        """
+        if not workspace_path:
+            return None, None
+        try:
+            selected = workspace_path_to_root(workspace_path)
+            # A linked checkout root contains a Git pointer file. Do not
+            # search parents of a user-selected module for a repository.
+            if not (selected / ".git").is_file():
+                return workspace_path, None
+            principal = dashboard_account_context.get()
+            if principal is not None and principal.role != "admin":
+                raise ChatUIProjectServiceError("Administrator access required")
+            repo = await asyncio.to_thread(GitWorkspace.inspect, selected)
+            main = Path(repo.worktrees[0]["path"])
+            if repo.root != selected or main == selected:
+                return workspace_path, None
+            if not Path(workspace_path).expanduser().is_absolute():
+                base = Path(get_astrbot_workspaces_path()).resolve()
+                if main == base or not main.is_relative_to(base):
+                    raise ValueError("Main checkout outside managed workspaces")
+            await asyncio.to_thread(repo.working_directory, selected)
+            await asyncio.to_thread(repo.working_directory, main)
+            return str(main), {
+                "path": str(selected),
+                "common_dir": str(repo.common_dir),
+            }
+        except (ValueError, OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+            raise ChatUIProjectServiceError(
+                "Cannot verify the selected and main worktrees"
+            ) from exc
+
+    @staticmethod
     def _normalize_workspace_config(
         payload: dict,
         *,
@@ -721,46 +956,31 @@ class ChatUIProjectService:
             Normalized workspace type and path.
 
         Raises:
-            ChatUIProjectServiceError: If a custom or project workspace has no
-                usable path, or the project path does not exist / is not a
-                directory.
+            ChatUIProjectServiceError: If the mode or custom directory is invalid.
         """
-        workspace_type = normalize_project_workspace_type(
-            payload.get("workspace_type", fallback_type or WORKSPACE_TYPE_SESSION)
+        workspace_type = payload.get(
+            "workspace_type", fallback_type or WORKSPACE_TYPE_PROJECT
         )
-        raw_path = payload.get("workspace_path", fallback_path)
+        if workspace_type not in (WORKSPACE_TYPE_PROJECT, WORKSPACE_TYPE_CUSTOM):
+            raise ChatUIProjectServiceError("Invalid project workspace type")
+        raw_path = payload.get(
+            "workspace_path",
+            fallback_path if workspace_type == WORKSPACE_TYPE_CUSTOM else None,
+        )
         workspace_path = normalize_workspace_path(raw_path)
 
-        if workspace_type == WORKSPACE_TYPE_SESSION:
-            workspace_path = None
-            return workspace_type, workspace_path
-
         if workspace_type == WORKSPACE_TYPE_PROJECT:
-            # spcode 集成:显式提供的路径必须存在且为目录;完全未提供路径时
-            # 使用托管 project 工作区(API key 调用方禁止自定义路径,只能走这里)。
-            if workspace_path is None:
-                if raw_path is not None:
-                    # Provided explicitly but blank / unusable.
-                    raise ChatUIProjectServiceError("Project workspace requires a path")
-                return workspace_type, None
-            try:
-                workspace_root = workspace_path_to_root(workspace_path)
-            except ValueError as exc:
-                raise ChatUIProjectServiceError(str(exc)) from exc
-            if not workspace_root.exists():
-                raise ChatUIProjectServiceError("Project workspace path does not exist")
-            if not workspace_root.is_dir():
+            if raw_path is not None:
                 raise ChatUIProjectServiceError(
-                    "Project workspace path must be a directory"
+                    "Select custom mode to specify a workspace path"
                 )
-            return workspace_type, workspace_path
+            return workspace_type, None
 
-        # workspace_type == WORKSPACE_TYPE_CUSTOM
         if not workspace_path:
             raise ChatUIProjectServiceError("Custom workspace requires a path")
         try:
             workspace_root = workspace_path_to_root(workspace_path)
-        except ValueError as exc:
+        except (ValueError, OSError, RuntimeError) as exc:
             raise ChatUIProjectServiceError(str(exc)) from exc
         if not workspace_root.exists():
             raise ChatUIProjectServiceError("Custom workspace path does not exist")

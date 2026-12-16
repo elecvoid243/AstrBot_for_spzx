@@ -5,11 +5,12 @@ import { computed, nextTick, ref, watch } from "vue";
 import { useModuleI18n } from "@/i18n/composables";
 import { pluginExtensionApi } from "@/api/v1";
 import type { SpcodeFileBrowserRawResponse } from "@/composables/parseSpcodeFileBrowser";
-import { buildBreadcrumbs } from "@/composables/useSpcodeDirectoryBrowser";
+import { buildBreadcrumbs } from "@/composables/useDirectoryBrowser";
 
 const props = defineProps<{
   currentPath: string;
   hostBrowsing?: boolean;
+  worktree?: string | null;
   /** Root path; null when project not loaded. */
   rootPath: string | null;
   /**
@@ -360,7 +361,13 @@ async function commitEdit(): Promise<void> {
   try {
     const resp = await pluginExtensionApi.get<SpcodeFileBrowserRawResponse>(
       "spcode/file-browser",
-      { params: { path: resolved }, signal: resolveAbort.signal },
+      {
+        params: {
+          path: resolved,
+          ...(props.worktree && !props.hostBrowsing ? { worktree: props.worktree } : {}),
+        },
+        signal: resolveAbort.signal,
+      },
     );
     const data = resp.data?.data;
     if (data?.type === "file") {

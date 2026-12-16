@@ -10,7 +10,7 @@ import {
   accountSessionRevision,
   assertCurrentAccount,
 } from "@/utils/accountSession";
-import { pluginExtensionApi } from "@/api/v1";
+import { chatApi, type ChatWorkspace } from "@/api/v1";
 import { EMPTY_STATUS, type SpcodeProjectStatus } from "./parseSpcodeStatus";
 
 // Re-export the type so existing consumers of this module keep working.
@@ -32,10 +32,6 @@ function shouldMirror(umo: string): boolean {
   return !pinned || umo === activeUmo;
 }
 
-// 2026-09-01 (elecvoid243): in-flight refresh dedup, keyed by umo.
-// The session-switch watcher and the spcode auto-load fast path may
-// both call refresh(umo) for the same session at the same tick; sharing
-// the promise avoids a duplicate GET and keeps the boot id coherent.
 const inflightRefresh = new Map<string, Promise<SpcodeProjectStatus>>();
 window.addEventListener?.("astrbot:account-changed", () => {
   entries.clear();
@@ -45,114 +41,72 @@ window.addEventListener?.("astrbot:account-changed", () => {
   status.value = { ...EMPTY_STATUS };
 });
 
-/**
- * Shared state holder for the spcode "currently loaded project" chip.
- *
- * The composable wraps the plugin's HTTP API and exposes a single
- * module-level `status` ref so every consumer (indicator chip, dialog
- * refresh, chat-stream parser) sees the same value.
- *
- * The dashboard only ever writes to the ref through one of three
- * explicit methods:
- *   - `refresh(umo?)` — pull the authoritative state from the spcode
- *     plugin's HTTP endpoint.
- *   - `setLoaded` / `setUnloaded` — optimistic local flips, used right
- *     after a `/project load` or `/project unload` command is
- *     dispatched so the chip updates before the round-trip completes.
- *   - `reset()` — wipe the ref to the empty state (e.g. on logout or
- *     when the active session becomes null).
- *
- * There is intentionally no chat-stream parser here: the dashboard
- * never inspects bot message text for status signals. All chat-driven
- * updates arrive via the `refresh()` call in `Chat.vue`'s
- * `currSessionId` watcher (and the `showSpcodeIndicator` watcher in
- * `ChatInput.vue`), keeping a single source of truth on the backend.
- */
+/** Native project selection shared by the composer and developer tools. */
 export function useSpcodeProjectStatus() {
-  /**
-   * Query the spcode plugin via its registered web API and update the
-   * shared status ref. Pass `umo` to look up a specific session.
-   *
-   * Bug fix (2026-08-15, elecvoid243): a missing/empty `umo` now resets
-   * the chip to the empty state instead of hitting the backend's
-   * "most-recently-loaded project across ALL umos" fallback. That
-   * fallback returns a value for whatever session happened to load
-   * last — a fixed, unrelated directory the chip would display as the
-   * CURRENT session's project. This is exactly the window right after
-   * "new chat" / a project title is clicked (no session exists yet, so
-   * there is no umo to address the request at). Every caller passes
-   * the resolved umo of the active session; when there is none the
-   * correct display is the empty state.
-   */
-  async function refresh(umo?: string | null): Promise<SpcodeProjectStatus> {
+  async function refresh(
+    umo?: string | null,
+    force = false,
+  ): Promise<SpcodeProjectStatus> {
     if (!umo) {
       status.value = { ...EMPTY_STATUS };
       return status.value;
     }
     const revision = accountSessionRevision.value;
-    // dedup: multiple callers in the same tick share one network request
     const existing = inflightRefresh.get(umo);
-    if (existing) return existing;
-    const promise = (async (): Promise<SpcodeProjectStatus> => {
-      try {
-        const res = await pluginExtensionApi.get<{
-          loaded: boolean;
-          directory: string | null;
-          loaded_at: number | null;
-          umo: string | null;
-          all_loaded_count: number;
-          boot_id?: string | null;
-          agents_md?: boolean;
-        }>("spcode/project-status", {
-          params: { umo },
-        });
+    if (existing && !force) return existing;
+    const request = chatApi.getWorkspace(umo);
+    const promise: Promise<SpcodeProjectStatus> = request
+      .then((res) => {
         assertCurrentAccount(revision);
         const data = res.data?.data;
-        if (!data) {
-          // Soft-fail: keep the last known state for this umo.
+        if (inflightRefresh.get(umo) !== promise || data?.umo !== umo) {
           return entries.get(umo) ?? { ...EMPTY_STATUS };
         }
-        const next: SpcodeProjectStatus = {
-          loaded: Boolean(data.loaded),
-          directory: data.directory ?? null,
-          loadedAt: typeof data.loaded_at === "number" ? data.loaded_at : null,
-          umo: data.umo ?? null,
-          allLoadedCount:
-            typeof data.all_loaded_count === "number"
-              ? data.all_loaded_count
-              : 0,
-          fetchedAt: Date.now(),
-          // 2026-09-01: backend boot id, drives dirty-tag invalidation.
-          bootId: data.boot_id ?? null,
-          agentsMd: Boolean(data.agents_md),
-        };
-        entries.set(umo, next);
-        // Only the ACTIVE session may drive the shared ref; a response that
-        // arrives after a session switch is cached (for that session's own
-        // consumers) but must not overwrite the chip/sidebar display.
-        if (shouldMirror(umo)) status.value = { ...next };
-        return next;
-      } catch (err) {
-        if (revision !== accountSessionRevision.value)
-          return { ...EMPTY_STATUS };
-        // Network or auth error: keep previous state, do not throw to callers.
-        console.warn("[useSpcodeProjectStatus] refresh failed:", err);
-        return entries.get(umo) ?? { ...EMPTY_STATUS };
-      }
-    })();
+        return applyWorkspace(data);
+      })
+      .catch(() => entries.get(umo) ?? { ...EMPTY_STATUS });
     inflightRefresh.set(umo, promise);
     try {
       return await promise;
     } finally {
-      inflightRefresh.delete(umo);
+      if (inflightRefresh.get(umo) === promise) inflightRefresh.delete(umo);
     }
   }
 
-  /**
-   * Optimistically mark `umo` as having a project loaded. Writes the umo
-   * and the directory together so the pair can never mix sessions
-   * (2026-09-16, elecvoid243).
-   */
+  function applyWorkspace(data: ChatWorkspace): SpcodeProjectStatus {
+    const next = {
+      ...EMPTY_STATUS,
+      loaded: data.loaded,
+      directory: data.directory,
+      cwd: data.cwd,
+      activeWorktree: data.active_worktree ?? null,
+      project: data.project,
+      unavailable: data.unavailable,
+      runningCwd: data.running_cwd,
+      gitStatus: data.git_status,
+      umo: data.umo,
+      fetchedAt: Date.now(),
+      agentsMd: Boolean(data.agents_md),
+    };
+    // Discard any older GET that could overwrite the confirmed selection.
+    inflightRefresh.delete(data.umo);
+    entries.set(data.umo, next);
+    if (shouldMirror(data.umo)) status.value = { ...next };
+    return next;
+  }
+
+  async function change(umo: string, directory: string | null) {
+    const revision = accountSessionRevision.value;
+    const res = await chatApi.changeWorkspace(umo, directory);
+    assertCurrentAccount(revision);
+    const data = res.data.data;
+    if (res.data.status !== "ok" || data?.umo !== umo) {
+      throw new Error(res.data.message || "Workspace unavailable");
+    }
+    applyWorkspace(data);
+    return data.project;
+  }
+
   function setLoaded(
     umo: string,
     directory: string,
@@ -169,6 +123,7 @@ export function useSpcodeProjectStatus() {
       // A different directory means any previous AGENTS.md answer is
       // stale; the next refresh supplies the authoritative value.
       agentsMd: base.directory === directory ? base.agentsMd : false,
+      gitStatus: base.directory === directory ? base.gitStatus : null,
     };
     entries.set(umo, next);
     // Mirror a copy: the shared ref must never alias a cache entry, or a
@@ -185,8 +140,6 @@ export function useSpcodeProjectStatus() {
       umo: target,
       allLoadedCount: Math.max(0, base.allLoadedCount - 1),
       fetchedAt: Date.now(),
-      // backend identity is session-independent: keep it (only refresh updates)
-      bootId: base.bootId,
     };
     if (target) entries.set(target, next);
     // Mirror a copy for the same no-alias reason as setLoaded() above.
@@ -225,17 +178,15 @@ export function useSpcodeProjectStatus() {
   function reset() {
     pinned = false;
     activeUmo = null;
-    status.value = {
-      ...EMPTY_STATUS,
-      // keep bootId so the dirty tag stays valid across session switches;
-      // the backend identity only changes when refresh() observes a new one.
-      bootId: status.value.bootId,
-    };
+    inflightRefresh.clear();
+    status.value = { ...EMPTY_STATUS };
   }
 
   return {
     status,
     refresh,
+    change,
+    applyWorkspace,
     setLoaded,
     setUnloaded,
     reset,

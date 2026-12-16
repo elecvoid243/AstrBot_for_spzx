@@ -833,6 +833,25 @@
     "replyTo": "引用",
     "notFound": "无法定位消息"
   },
+  "sessionDeletion": {
+    "title": "删除会话",
+    "cleanup": "同时删除工作树",
+    "warning": "清理会删除该工作树内的所有文件，请谨慎操作。",
+    "blocked": "工作树可能仍被使用、已锁定、已变更或包含未提交的文件。可以取消勾选后仅删除会话。"
+  },
+  "branchWorkspace": {
+    "title": "分支会话",
+    "hint": "对话历史保留到选中的回复。文件以创建分支时的工作树为准。",
+    "inherit": "共用当前工作树",
+    "new": "新建独立工作树",
+    "name": "Git 分支名",
+    "path": "工作树目录",
+    "browseParent": "选择父目录…",
+    "includeUncommitted": "包含未提交的修改",
+    "copyHint": "复制项目目录内已暂存、未暂存的修改和未跟踪的文件。取消勾选后从当前提交开始。",
+    "confirm": "创建分支会话",
+    "cancel": "取消"
+  },
   "project": {
     "title": "项目",
     "create": "创建项目",
@@ -840,6 +859,22 @@
     "name": "项目名称",
     "emoji": "图标 (Emoji)",
     "description": "项目描述（可选）",
+    "worktreeRecovery": {
+      "title": "无法验证当前工作树",
+      "hint": "聊天可继续。请重新选择工作树或切回项目目录，恢复目录操作。",
+      "choose": "重新选择工作树",
+      "reset": "切回项目目录",
+      "failed": "无法切换，请检查仓库和目录权限。"
+    },
+    "recovery": {
+      "title": "项目目录不可用",
+      "hint": "聊天可继续，目录操作已暂停。",
+      "retry": "重试",
+      "relocate": "重新定位",
+      "scope": "为项目中的所有会话选择新目录。原文件不会被移动。",
+      "leave": "仅此会话退出项目",
+      "failed": "目录仍不可用"
+    },
     "workspace": {
       "type": "工作区",
       "session": "按会话分开",
@@ -857,21 +892,13 @@
     "sessionRemoved": "已将会话移出项目",
     "moveFailed": "移动会话失败",
     "confirmDelete": "确定要删除项目 \"{title}\" 吗？项目中的对话不会被删除。",
-    "spcode": {
-      "sectionTitle": "代码项目集成（spcode）",
-      "path": "代码项目根目录（绝对路径）",
-      "pathHint": "必须是已存在的绝对路径。加载时会注入目录内的 AGENTS.md（若存在）；不会自动生成，也不会自动初始化 codegraph 索引。",
+    "workspaceStatus": {
+      "pathHint": "请输入已有目录的绝对路径。若目录内存在 AGENTS.md，AstrBot 会读取其中的规范。",
       "chipLoaded": "已加载: {directory}",
       "chipLoading": "正在加载...",
       "chipFailed": "加载失败",
       "chipNoSession": "未选择会话",
-      "chipDisabled": "spcode 功能未启用",
-      "errorPathUnsafe": "项目路径不允许",
-      "errorFeatureDisabled": "spcode 功能未启用,已跳过自动加载",
-      "errorAlreadyLoaded": "已加载其他项目 {previous},未切换到 {current}",
-      "errorGitError": "项目加载失败,详见状态条",
-      "errorNetwork": "spcode 服务无响应",
-      "errorGeneric": "项目加载失败: {reason}"
+      "chipUnknown": "工作区状态未知"
     }
   },
   "workspaceFiles": {
@@ -1111,6 +1138,16 @@
       "errorGeneric": "加载失败，请重试"
     },
     "indicator": {
+      "runningDirectory": "当前任务目录",
+      "nextDirectory": "下次任务目录",
+      "gitStatus": {
+        "repository": "Git 仓库",
+        "not_repository": "非 Git 仓库",
+        "missing": "未找到 Git",
+        "unavailable": "无法检查 Git 仓库"
+      },
+      "gitMissingHelp": "运行 AstrBot 的环境中未找到 Git，暂时无法使用工作树和其他 Git 功能。请在该环境安装 Git 或检查 PATH 环境变量。聊天和工作区文件仍可正常使用。",
+      "gitDismiss": "知道了",
       "loadedLabel": "已加载项目",
       "unloadAction": "卸载",
       "loadedAtPrefix": "加载于",
@@ -1137,18 +1174,18 @@
       "codegraphConnected": "Codegraph 已连接",
       "codegraphDisconnected": "Codegraph 已断开",
       "dismissBubble": "关闭提示",
-      "worktreeBtnTooltip": "选择 LLM 工作树",
-      "worktreeBtnTooltipActive": "LLM 工作树：{branch}",
-      "worktreeMenuTitle": "LLM 工作树",
-      "worktreeMenuHint": "指定后，该 worktree 路径将注入每次 LLM 请求，LLM 会在该路径上工作",
-      "worktreeNone": "未指定（跟随项目路径）",
+      "worktreeBtnTooltip": "选择工作树",
+      "worktreeBtnTooltipActive": "工作树 {branch}",
+      "worktreeMenuTitle": "会话工作树",
+      "worktreeMenuHint": "下次任务使用所选工作树，正在运行的任务继续使用原目录。",
+      "worktreeNone": "使用项目目录",
       "worktreeMainBadge": "主",
       "worktreeDetachedBadge": "游离",
       "worktreeLoading": "正在加载 worktree…",
       "worktreeLoadFailed": "worktree 列表加载失败",
       "worktreeEmpty": "该项目没有 git worktree",
-      "worktreeActivated": "LLM 将工作在 {branch}",
-      "worktreeDeactivated": "已取消指定 LLM 工作树",
+      "worktreeActivated": "下次任务将使用 {branch}",
+      "worktreeDeactivated": "下次任务将使用项目目录",
       "worktreeActivateFailed": "设置工作树失败：{reason}"
     },
     "diffPreview": {
@@ -1440,14 +1477,13 @@
         "create": {
           "title": "新建 worktree",
           "modeCreate": "创建新分支 (-b)",
-          "modeForce": "强制覆盖 (-B)",
+          "modeExisting": "检出现有分支",
           "modeDetach": "分离 HEAD",
-          "modeForceWarning": "该操作将覆盖已存在分支",
           "branch": "分支名",
           "branchHint": "detach 模式可省略",
           "branchRequired": "请输入分支名",
           "path": "路径",
-          "pathHint": "绝对路径,父目录必须存在",
+          "pathHint": "输入新目录或选择空目录",
           "pathRequired": "请输入路径",
           "base": "起始点",
           "baseHint": "仅创建新分支模式生效；默认当前分支，可从列表选择或直接输入 ref",
@@ -1919,6 +1955,7 @@
           "invalid_param": "起始点格式错误",
           "path_exists_nonempty": "目标路径已被占用",
           "cannot_create_existing": "分支已存在,请勾选强制覆盖",
+          "worktree_in_use": "该工作树正在被会话或任务使用",
           "worktree_not_found": "该 worktree 已不存在",
           "cannot_remove_main": "主 worktree 不可删除",
           "worktree_locked": "worktree 已锁定,请先解锁",

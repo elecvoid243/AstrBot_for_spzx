@@ -833,6 +833,25 @@
     "replyTo": "Reply to",
     "notFound": "Message not found"
   },
+  "sessionDeletion": {
+    "title": "Delete conversation",
+    "cleanup": "Also remove the worktree",
+    "warning": "Cleanup deletes every file in this worktree. Proceed with caution.",
+    "blocked": "The worktree may be in use, locked, changed or contain uncommitted files. Clear the checkbox to delete only the conversation."
+  },
+  "branchWorkspace": {
+    "title": "Branch conversation",
+    "hint": "History ends at the selected reply. Files reflect the checkout when the conversation branches.",
+    "inherit": "Share the current worktree",
+    "new": "Create a separate worktree",
+    "name": "Git branch",
+    "path": "Worktree directory",
+    "browseParent": "Choose parent directory…",
+    "includeUncommitted": "Include uncommitted changes",
+    "copyHint": "Copy staged changes, unstaged changes and untracked files within the project. Clear this option to start from the current commit.",
+    "confirm": "Create branch",
+    "cancel": "Cancel"
+  },
   "project": {
     "title": "Projects",
     "create": "Create Project",
@@ -840,6 +859,22 @@
     "name": "Project Name",
     "emoji": "Icon (Emoji)",
     "description": "Description (Optional)",
+    "worktreeRecovery": {
+      "title": "Active worktree unavailable",
+      "hint": "You can keep chatting. Select a worktree again or return to the project directory to resume directory operations.",
+      "choose": "Choose worktree",
+      "reset": "Return to project directory",
+      "failed": "Could not switch. Check the repository and directory permissions."
+    },
+    "recovery": {
+      "title": "Project directory unavailable",
+      "hint": "You can keep chatting. Directory operations are paused.",
+      "retry": "Retry",
+      "relocate": "Relocate",
+      "scope": "Choose a new directory for all sessions in this project. Existing files stay where they are.",
+      "leave": "Leave project for this session",
+      "failed": "Directory still unavailable"
+    },
     "workspace": {
       "type": "Workspace",
       "session": "Per-session workspace",
@@ -857,21 +892,13 @@
     "sessionRemoved": "Session removed from project",
     "moveFailed": "Failed to move session",
     "confirmDelete": "Are you sure you want to delete project \"{title}\"? Conversations in this project will not be deleted.",
-    "spcode": {
-      "sectionTitle": "Code project integration (spcode)",
-      "path": "Code project root directory (absolute path)",
-      "pathHint": "Must be an absolute path to an existing directory. Loading injects the directory's AGENTS.md when present; it never generates one and never initializes the codegraph index.",
+    "workspaceStatus": {
+      "pathHint": "Enter the absolute path of an existing directory. AstrBot reads AGENTS.md if present.",
       "chipLoaded": "Loaded: {directory}",
       "chipLoading": "Loading...",
       "chipFailed": "Load failed",
       "chipNoSession": "No session selected",
-      "chipDisabled": "spcode feature disabled",
-      "errorPathUnsafe": "Project path not allowed",
-      "errorFeatureDisabled": "spcode feature disabled, skipping auto-load",
-      "errorAlreadyLoaded": "Another project {previous} is already loaded, did not switch to {current}",
-      "errorGitError": "Project load failed, see status chip for details",
-      "errorNetwork": "spcode service not responding",
-      "errorGeneric": "Project load failed: {reason}"
+      "chipUnknown": "Workspace status unknown"
     }
   },
   "workspaceFiles": {
@@ -1111,6 +1138,16 @@
       "errorGeneric": "Failed to load, please retry"
     },
     "indicator": {
+      "runningDirectory": "Current run",
+      "nextDirectory": "Next run",
+      "gitStatus": {
+        "repository": "Git repository",
+        "not_repository": "Not a Git repository",
+        "missing": "Git not found",
+        "unavailable": "Could not check Git repository"
+      },
+      "gitMissingHelp": "Git is missing on the host running AstrBot. Worktrees and other Git features are unavailable. Install Git on that host or check its PATH environment variable. Chat and workspace files remain available.",
+      "gitDismiss": "Dismiss",
       "loadedLabel": "Project loaded",
       "unloadAction": "Unload",
       "loadedAtPrefix": "Loaded at",
@@ -1137,18 +1174,18 @@
       "codegraphConnected": "Codegraph connected",
       "codegraphDisconnected": "Codegraph disconnected",
       "dismissBubble": "Dismiss",
-      "worktreeBtnTooltip": "Choose the LLM worktree",
-      "worktreeBtnTooltipActive": "LLM worktree: {branch}",
-      "worktreeMenuTitle": "LLM worktree",
-      "worktreeMenuHint": "Once set, this worktree's path is injected into every LLM request so the agent works on it",
-      "worktreeNone": "Not specified (follow project path)",
+      "worktreeBtnTooltip": "Select a worktree",
+      "worktreeBtnTooltipActive": "Worktree {branch}",
+      "worktreeMenuTitle": "Session worktree",
+      "worktreeMenuHint": "The next task will use the selected worktree. A running task keeps its current directory.",
+      "worktreeNone": "Use project directory",
       "worktreeMainBadge": "main",
       "worktreeDetachedBadge": "detached",
       "worktreeLoading": "Loading worktrees…",
       "worktreeLoadFailed": "Failed to load worktrees",
       "worktreeEmpty": "No git worktrees in this project",
-      "worktreeActivated": "The LLM will work on {branch}",
-      "worktreeDeactivated": "LLM worktree cleared",
+      "worktreeActivated": "The next task will use {branch}",
+      "worktreeDeactivated": "The next task will use the project directory",
       "worktreeActivateFailed": "Failed to set worktree: {reason}"
     },
     "diffPreview": {
@@ -1440,14 +1477,13 @@
         "create": {
           "title": "New worktree",
           "modeCreate": "Create new branch (-b)",
-          "modeForce": "Force overwrite (-B)",
+          "modeExisting": "Check out existing branch",
           "modeDetach": "Detached HEAD",
-          "modeForceWarning": "This will overwrite the existing branch",
           "branch": "Branch name",
           "branchHint": "Optional in detach mode",
           "branchRequired": "Branch name is required",
           "path": "Path",
-          "pathHint": "Absolute path; parent directory must exist",
+          "pathHint": "Enter a new absolute path or select an empty folder",
           "pathRequired": "Path is required",
           "base": "Base ref",
           "baseHint": "Only used in create mode; defaults to the current branch - pick from the list or type a ref",
@@ -1919,6 +1955,7 @@
           "invalid_param": "Invalid base ref format",
           "path_exists_nonempty": "Target path is already in use",
           "cannot_create_existing": "Branch already exists; enable force overwrite",
+          "worktree_in_use": "A session or running task is using this worktree",
           "worktree_not_found": "Worktree no longer exists",
           "cannot_remove_main": "Main worktree cannot be removed",
           "worktree_locked": "Worktree is locked; unlock first",

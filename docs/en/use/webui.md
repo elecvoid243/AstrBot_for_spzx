@@ -579,7 +579,11 @@ The recipient shows a compact source card above the Agent message, with the sour
 
 ![Agent message with a clickable source card](./images/chat-session-messages.jpg)
 
-Check delivery in the original conversation. **Received** confirms delivery. **Queued** means consumption is still unconfirmed. Later receipt checks, wait results and **System notification** messages update the matching send card. **Run completed** means the processing turn ended. Open the target conversation to verify the result. For an **Unverified** remote receipt, ask the Agent to check the original request before sending again.
+ChatUI shows one progress summary per turn. A single target takes one line. Multiple assignments are grouped by conversation, with a separate status for each assignment. The summary opens while work is in progress or needs your attention and collapses when all assignments finish normally. Select it to expand or collapse it manually. Updates preserve your choice and still flag problems or requests for input when collapsed.
+
+Listing sessions and reading history add no extra cards. The incoming message indicator appears only while waiting. Select **View activity** to see each operation, target, status and duration. Expand an operation to inspect its original result.
+
+**Received** confirms delivery. **Queued** means consumption is still unconfirmed. Later receipt checks, wait results and **System notification** messages update the matching assignment. **Run completed** means the processing turn ended. Open the target conversation to verify the result. For an **Unverified** remote receipt, ask the Agent to check the original request before sending again.
 
 The wait card shows each target’s status. It counts ended runs for delivery receipts, idle sessions for session-only targets, and both for mixed waits. An idle session alone cannot confirm that an assignment finished. Select a conversation marked with an arrow to open it. Respond in person when a target **Needs your answer**. A **Timeout snapshot** preserves the state when the wait ended while the targets may continue running. Select **View activity** and expand a tool card to see available history record numbers.
 

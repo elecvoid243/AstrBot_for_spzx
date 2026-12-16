@@ -1,81 +1,130 @@
 <template>
-  <div class="session-activity" :class="{ 'activity-wait': activity.wait }">
-    <div v-if="activity.wait" class="activity-summary">
-      <span class="activity-heading" :data-state="reason">
+  <div
+    class="session-activity"
+    :class="{ 'activity-compact': !expanded && (!multiple || !showRows) }"
+  >
+    <component
+      :is="expanded || !multiple ? 'div' : 'button'"
+      v-if="multiple || !rows.length || (expanded && detail?.wait)"
+      class="activity-summary"
+      :class="{ 'activity-toggle': !expanded && multiple }"
+      :type="!expanded && multiple ? 'button' : undefined"
+      :aria-expanded="!expanded && multiple ? showRows : undefined"
+      @click="!expanded && multiple && emit('toggle', !showRows)"
+    >
+      <span class="activity-heading" :data-state="heading">
         <component
-          :is="icons[reason] ?? Layers"
-          :size="17"
+          :is="icons[heading] ?? Layers"
+          :size="15"
           aria-hidden="true"
         />
-        {{ tm(`delivery.${reason}`) }}
+        {{
+          tm(`delivery.${heading}`, { count: detail?.count ?? tasks.length })
+        }}
       </span>
-      <span v-if="rows.length" class="activity-count">
-        <span v-if="rows.length > 1" class="activity-meter" aria-hidden="true">
+      <span
+        v-if="rows.length && heading !== 'collaborationDone'"
+        class="activity-count"
+      >
+        <span
+          v-if="showRows && tasks.length > 1 && tasks.length <= 8"
+          class="activity-meter"
+          aria-hidden="true"
+        >
           <span
-            v-for="n in rows.length"
+            v-for="n in tasks.length"
             :key="n"
             :class="{ filled: n <= finishedCount }"
           />
         </span>
         {{ waitSummary }}
       </span>
-    </div>
-    <div v-else-if="!rows.length" class="activity-summary">
-      {{ tm(`delivery.${activity.reason}`, { count: activity.count }) }}
-    </div>
-    <div v-for="(row, index) in rows" :key="index" class="activity-row">
-      <div class="activity-identity">
-        <component
-          :is="row.remote ? Cloud : MessageSquareText"
-          :size="16"
-          aria-hidden="true"
-        />
-        <div class="activity-labels">
-          <button
-            v-if="row.destination"
-            type="button"
-            class="activity-target"
-            @click="row.destination.open()"
-          >
-            {{ row.destination.name }}
-            <ArrowUpRight :size="13" aria-hidden="true" />
-          </button>
-          <span v-else class="activity-target">{{
-            row.fallback || tm("delivery.target", { index: index + 1 })
-          }}</span>
-          <span class="activity-location">
-            {{ tm(row.remote ? "delivery.remote" : "delivery.local") }}
-            {{ row.destination?.connection }}
-          </span>
-          <span
-            v-if="
-              expanded && row.destination && Number.isSafeInteger(row.position)
-            "
-            class="activity-location"
-          >
-            {{ tm("delivery.history", { id: row.position! }) }}
-          </span>
-        </div>
-      </div>
-      <div class="activity-states">
-        <span class="activity-status" :data-state="row.status">
+      <ChevronDown
+        v-if="!expanded && multiple"
+        class="activity-chevron"
+        :size="14"
+        aria-hidden="true"
+      />
+    </component>
+    <template v-if="showRows">
+      <div
+        v-for="(row, index) in rows"
+        :key="row.target || index"
+        class="activity-row"
+      >
+        <div class="activity-identity">
           <component
-            :is="icons[row.status] ?? CircleDot"
-            :size="14"
+            :is="row.remote ? Cloud : MessageSquareText"
+            :size="15"
             aria-hidden="true"
           />
-          {{ tm(`delivery.${row.reason || row.status}`) }}
-        </span>
-        <span
-          v-if="row.blocked"
-          class="activity-status"
-          data-state="waiting_for_user"
-        >
-          <MessageCircleQuestionMark :size="14" aria-hidden="true" />
-          {{ tm("delivery.waiting_for_user") }}
-        </span>
+          <div class="activity-labels">
+            <button
+              v-if="row.destination"
+              type="button"
+              class="activity-target"
+              :title="row.destination.name"
+              @click="row.destination.open()"
+            >
+              <span>{{ row.destination.name }}</span>
+              <ArrowUpRight :size="13" aria-hidden="true" />
+            </button>
+            <span v-else class="activity-target">{{
+              row.fallback || tm("delivery.target", { index: index + 1 })
+            }}</span>
+            <span v-if="expanded || row.remote" class="activity-location">
+              {{ tm(row.remote ? "delivery.remote" : "delivery.local") }}
+              {{ row.destination?.connection }}
+            </span>
+            <span v-if="row.items.length > 1" class="activity-location">
+              {{ tm("delivery.assignments", { count: row.items.length }) }}
+            </span>
+            <span
+              v-if="
+                expanded &&
+                row.destination &&
+                Number.isSafeInteger(row.position)
+              "
+              class="activity-location"
+            >
+              {{ tm("delivery.history", { id: row.position! }) }}
+            </span>
+          </div>
+        </div>
+        <div class="activity-states">
+          <span
+            v-if="!expanded && !multiple && turn.waitingForMessage"
+            class="activity-location"
+          >
+            {{ tm("delivery.waitingMessage") }}
+          </span>
+          <span
+            v-else-if="!expanded && !multiple && turn.reason === 'timeout'"
+            class="activity-location"
+          >
+            {{ tm("delivery.timeout") }}
+          </span>
+          <template v-for="(item, i) in row.items" :key="i">
+            <span class="activity-status" :data-state="item.status">
+              <component
+                :is="icons[item.status] ?? CircleDot"
+                :size="13"
+                aria-hidden="true"
+              />
+              {{ tm(`delivery.${item.label}`) }}
+            </span>
+            <span
+              v-if="item.blocked"
+              class="activity-status"
+              data-state="waiting_for_user"
+            >
+              <MessageCircleQuestionMark :size="13" aria-hidden="true" />
+              {{ tm("delivery.waiting_for_user") }}
+            </span>
+          </template>
+        </div>
       </div>
-    </div>
+    </template>
     <div v-if="expanded" class="activity-note">
       {{ tm("delivery.snapshotHint") }}
     </div>
@@ -86,6 +135,7 @@
 import { computed, inject, type Component } from "vue";
 import {
   ArrowUpRight,
+  ChevronDown,
   CircleAlert,
   CircleCheck,
   CircleDashed,
@@ -102,21 +152,42 @@ import { useModuleI18n } from "@/i18n/composables";
 import type { ToolCall } from "@/composables/useMessages";
 import {
   latestDeliveries,
+  progressLabel,
   sessionActivity,
   sessionDestinations,
+  sessionTurn,
   terminal,
 } from "../sessionActivity";
 
-const props = defineProps<{
-  tool: ToolCall;
-  inert?: boolean;
-  expanded?: boolean;
-}>();
+const props = withDefaults(
+  defineProps<{
+    tools: ToolCall[];
+    inert?: boolean;
+    expanded?: boolean;
+    open?: boolean | null;
+  }>(),
+  { open: null },
+);
+const emit = defineEmits<{ toggle: [value: boolean] }>();
 const destinations = inject(sessionDestinations, null);
 const { tm } = useModuleI18n("features/chat");
 const updates = inject(latestDeliveries, null);
-const activity = computed(() => sessionActivity(props.tool));
+const detail = computed(() =>
+  props.expanded ? sessionActivity(props.tools[0]) : null,
+);
+const turn = computed(() => {
+  if (detail.value)
+    return {
+      groups: detail.value.rows.map((row) => [row]),
+      reason: detail.value.reason,
+      waitingForMessage: false,
+    };
+  return sessionTurn(props.tools, props.inert ? undefined : updates?.value);
+});
 const icons: Record<string, Component> = {
+  collaborationDone: CircleCheck,
+  failure: CircleX,
+  waitingMessage: Clock3,
   attention: CircleAlert,
   waiting_for_user: MessageCircleQuestionMark,
   completed: CircleCheck,
@@ -129,80 +200,86 @@ const icons: Record<string, Component> = {
   waiting: CircleDashed,
   running: CircleDashed,
 };
+const tasks = computed(() => turn.value.groups.flat());
+const multiple = computed(() => tasks.value.length > 1);
 const finishedCount = computed(
   () =>
-    activity.value.rows.filter((row) =>
+    tasks.value.filter((row) =>
       row.sessionOnly ? row.status === "idle" : terminal.has(row.status),
     ).length,
 );
 const waitSummary = computed(() => {
-  const targets = activity.value.rows;
-  const sessions = targets.filter((row) => row.sessionOnly).length;
+  const sessions = tasks.value.filter((row) => row.sessionOnly).length;
   const label =
     sessions === 0
       ? "finished"
-      : sessions === targets.length
+      : sessions === tasks.value.length
       ? "idleSessions"
       : "endedOrIdle";
   return tm(`delivery.${label}`, {
     count: finishedCount.value,
-    total: targets.length,
+    total: tasks.value.length,
   });
 });
-const reason = computed(() =>
-  [
-    "timeout",
-    "attention",
-    "snapshot",
-    "any",
-    "all",
-    "user_input",
-    "stopped",
-    "waiting",
-    "unavailable",
-  ].includes(activity.value.reason)
-    ? activity.value.reason
-    : "unknown",
-);
+const heading = computed(() => {
+  const { reason, waitingForMessage } = turn.value;
+  if (detail.value && !detail.value.wait) return reason;
+  if (!props.expanded) {
+    if (reason === "timeout" && showRows.value) return "timeout";
+    if (
+      tasks.value.some(
+        (row) =>
+          row.blocked ||
+          ["waiting_for_user", "unknown", "unavailable"].includes(row.status),
+      )
+    )
+      return "attention";
+    if (tasks.value.some((row) => ["failed", "rejected"].includes(row.status)))
+      return "failure";
+    if (tasks.value.some((row) => row.status === "cancelled"))
+      return "cancelled";
+    if (waitingForMessage) return "waitingMessage";
+    if (
+      !showRows.value &&
+      tasks.value.every((row) => row.status === "completed")
+    )
+      return "collaborationDone";
+    if (
+      tasks.value.length &&
+      (!reason || ["all", "any", "snapshot", "attention"].includes(reason))
+    )
+      return "collaboration";
+  }
+  return reason || "unknown";
+});
+const showRows = computed(() => {
+  if (props.expanded || !multiple.value) return true;
+  if (props.open != null) return props.open;
+  return (
+    turn.value.waitingForMessage ||
+    tasks.value.some(
+      (row) =>
+        row.blocked ||
+        (!["completed", "idle", "created", "accepted"].includes(row.status) &&
+          !(row.quiet && row.status === "queued")),
+    )
+  );
+});
 const rows = computed(() =>
-  activity.value.rows.map((original) => {
-    let row = original;
-    if (updates && !activity.value.wait && !props.inert) {
-      const checked = row.request
-        ? updates.value.get(JSON.stringify([row.target, null, row.request])) ??
-          row
-        : row;
-      row = checked.message
-        ? updates.value.get(JSON.stringify([row.target, checked.message])) ??
-          checked
-        : checked;
-    }
-    const remote = row.target.startsWith("remote:");
-    const visible = row.status !== "unavailable" && !props.inert;
-    const destination = visible
-      ? destinations?.value.get(row.target)
-      : undefined;
-    const localId = /^local:([a-zA-Z0-9_-]{1,255})$/.exec(row.target)?.[1];
+  turn.value.groups.map((items) => {
+    const { target, position } = items[0];
+    const remote = target.startsWith("remote:");
+    const visible =
+      !props.inert && items.every((row) => row.status !== "unavailable");
+    const destination = visible ? destinations?.value.get(target) : undefined;
+    const localId = /^local:([a-zA-Z0-9_-]{1,255})$/.exec(target)?.[1];
     return {
-      ...row,
+      target,
+      position,
       remote,
       destination,
-      reason:
-        row.status === "unavailable" &&
-        [
-          "remote_unsupported",
-          "remote_protocol_error",
-          "remote_unavailable",
-          "remote_unauthorized",
-          "remote_disabled",
-          "remote_rejected",
-          "remote_offline",
-          "remote_timeout",
-          "remote_binding_changed",
-        ].includes(row.reason || "")
-          ? row.reason
-          : undefined,
       fallback: visible && !destinations && !remote ? localId : "",
+      items: items.map((row) => ({ ...row, label: progressLabel(row) })),
     };
   }),
 );
@@ -246,10 +323,26 @@ const rows = computed(() =>
   flex-wrap: wrap;
   font-weight: 600;
 }
-.activity-wait .activity-summary {
+.session-activity:not(.activity-compact) .activity-summary {
   border-radius: 13px 13px 0 0;
   background: rgba(var(--v-theme-on-surface), 0.028);
   padding-block: 12px;
+}
+.activity-toggle {
+  width: 100%;
+  flex-wrap: nowrap;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.activity-toggle:is(:hover, :focus-visible) {
+  color: var(--blue);
+}
+.activity-chevron {
+  color: var(--muted);
+}
+.activity-toggle[aria-expanded="true"] .activity-chevron {
+  transform: rotate(180deg);
 }
 .activity-heading,
 .activity-count,
@@ -323,12 +416,19 @@ const rows = computed(() =>
   padding: 9px 16px;
 }
 .activity-target {
+  max-width: 100%;
   gap: 3px;
   color: rgb(var(--v-theme-primaryText));
   text-align: start;
   font-size: 14px;
   font-weight: 500;
   border-radius: 4px;
+}
+.activity-target span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
 }
 .activity-target svg {
   color: var(--muted);
@@ -357,7 +457,8 @@ button.activity-target:focus-visible {
   font-size: 12px;
   font-weight: 500;
 }
-[data-state="completed"] {
+[data-state="completed"],
+[data-state="collaborationDone"] {
   --tone: var(--green);
 }
 [data-state="running"],
@@ -365,6 +466,7 @@ button.activity-target:focus-visible {
   --tone: var(--blue);
 }
 [data-state="failed"],
+[data-state="failure"],
 [data-state="rejected"] {
   --tone: var(--red);
 }
@@ -373,6 +475,34 @@ button.activity-target:focus-visible {
 [data-state="timeout"],
 [data-state="unknown"] {
   --tone: var(--amber);
+}
+.activity-compact {
+  width: 100%;
+  background: transparent;
+  box-shadow: none;
+  border: none;
+  color: var(--muted);
+  margin: 0 0 6px;
+}
+.activity-compact .activity-summary,
+.activity-compact .activity-row {
+  width: fit-content;
+  max-width: 100%;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 4px 0;
+  min-height: 32px;
+}
+.activity-compact .activity-heading,
+.activity-compact .activity-target {
+  font-size: 13px;
+  font-weight: 500;
+}
+.activity-compact .activity-count {
+  margin: 0;
+}
+.activity-compact .activity-status {
+  padding: 2px 7px;
 }
 @container (max-width: 380px) {
   .activity-row,
@@ -395,7 +525,7 @@ button.activity-target:focus-visible {
     padding-inline: 7px;
   }
   .activity-meter {
-    width: 44px;
+    display: none;
   }
 }
 </style>

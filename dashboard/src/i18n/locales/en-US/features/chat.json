@@ -328,6 +328,19 @@
     }
   },
   "delivery": {
+    "collaboration": "Session progress",
+    "collaborationDone": "{count} assignments completed",
+    "failure": "Assignment failed",
+    "waitingMessage": "Waiting for messages",
+    "assignments": "{count} assignments",
+    "actions": {
+      "send_chat_message": "Send message",
+      "create_chat_session": "Create session",
+      "read_chat_session": "Read session",
+      "wait_for_chat_sessions": "Wait for sessions ({count})",
+      "list_chat_sessions": "List sessions",
+      "wait_for_chat_message": "Wait for messages"
+    },
     "remote_unsupported": "Unsupported by peer",
     "remote_protocol_error": "Invalid remote receipt",
     "remote_unavailable": "Remote unavailable",

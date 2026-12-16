@@ -27,7 +27,10 @@
       </div>
 
       <div class="reasoning-step">
-        <div class="reasoning-step-meta">
+        <div
+          v-if="entry.kind !== 'tool_call' || !sessionTools.has(String(entry.tool.name))"
+          class="reasoning-step-meta"
+        >
           <span class="reasoning-step-title">{{ entry.title }}</span>
         </div>
 
@@ -121,6 +124,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import IPythonToolBlock from "@/components/chat/message_list_comps/IPythonToolBlock.vue";
 import ToolCallCard from "@/components/chat/message_list_comps/ToolCallCard.vue";
+import { sessionTools } from "../sessionActivity";
 import ReasoningThinkContent from "./ReasoningThinkContent.vue";
 import {
   isSanitizerMarkerLine,

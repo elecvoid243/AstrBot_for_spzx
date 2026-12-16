@@ -1,20 +1,25 @@
 <template>
-  <div class="tool-call-card" :class="{ expanded: isExpanded }">
+  <div class="tool-call-card" :class="{ expanded: isExpanded, 'session-call': session }">
     <button
       class="tool-call-header"
       type="button"
       :aria-expanded="isExpanded"
       @click="toggleExpanded"
     >
-      <v-icon size="16" class="tool-call-icon">{{ toolCallIcon }}</v-icon>
-      <span class="tool-call-title">
+      <template v-if="session">
+        <component :is="session.icon" :size="15" class="tool-call-icon" aria-hidden="true" />
+        <span class="tool-call-title" :title="session.title">{{ session.title }}</span>
+        <span class="session-call-state">{{ session.label }}</span>
+      </template>
+      <v-icon v-else size="16" class="tool-call-icon">{{ toolCallIcon }}</v-icon>
+      <span v-if="!session" class="tool-call-title">
         {{
           imageAttachmentIds.length
             ? tm("actions.toolCallViewedImage")
             : tm("actions.toolCallUsed", { name: displayToolName })
         }}
       </span>
-      <span class="tool-call-duration">{{ toolCallDuration }}</span>
+      <span v-if="!session || toolCall.finished_ts || isRunning" class="tool-call-duration">{{ toolCallDuration }}</span>
       <v-icon
         size="22"
         class="tool-call-expand-icon"
@@ -25,10 +30,10 @@
     </button>
 
     <SessionActivity
-      v-if="sessionTools.has(toolCall.name)"
-      :tool="resolvedResult ? { ...toolCall, result: resolvedResult } : toolCall"
+      v-if="session && isExpanded"
+      :tools="[sessionTool]"
       :inert="inert"
-      :expanded="isExpanded"
+      expanded
     />
     <div v-else-if="imageAttachmentIds.length" class="tool-call-images">
       <ToolCallImage
@@ -41,7 +46,7 @@
     </div>
 
     <div
-      v-else-if="!isExpanded && collapsedResultPreview"
+      v-else-if="!session && !isExpanded && collapsedResultPreview"
       class="tool-call-result-preview"
     >
       {{ collapsedResultPreview }}
@@ -181,7 +186,8 @@
 </template>
 
 <script setup>
-import { computed, onUnmounted, reactive, ref, watch } from "vue";
+import { computed, inject, onUnmounted, reactive, ref, watch } from "vue";
+import { Send, Clock3, BookOpen, MessageSquarePlus, List, Inbox } from "@lucide/vue";
 import { useModuleI18n } from "@/i18n/composables";
 import { fetchWithAuth } from "@/api/http";
 import { chatApi } from "@/api/v1";
@@ -195,7 +201,7 @@ import {
 import DiffPreview from "./DiffPreview.vue";
 import ToolResultView from "./ToolResultView.vue";
 import SessionActivity from "./SessionActivity.vue";
-import { sessionTools, withoutFollowUps } from "../sessionActivity";
+import { progressLabel, sessionActivity, sessionDestinations, sessionTools, withoutFollowUps } from "../sessionActivity";
 import ToolCallImage from "./ToolCallImage.vue";
 import CopyableText from "./__shared__/CopyableText.vue";
 import { SPCODE_ICONS } from "./spcode_tools/icons";
@@ -238,6 +244,34 @@ const props = defineProps({
 const { tm } = useModuleI18n("features/chat");
 const isExpanded = ref(props.initialExpanded);
 const resolvedResult = ref("");
+const destinations = inject(sessionDestinations, null);
+const sessionTool = computed(() =>
+  resolvedResult.value ? { ...props.toolCall, result: resolvedResult.value } : props.toolCall,
+);
+const session = computed(() => {
+  const name = props.toolCall.name;
+  if (!sessionTools.has(name)) return null;
+  const { rows, reason, wait, count } = sessionActivity(sessionTool.value);
+  const row = rows[0];
+  const destination = !props.inert && row && row.status !== "unavailable"
+    ? destinations?.value.get(row.target)
+    : null;
+  const title = tm(`delivery.actions.${name}`, { count: rows.length });
+  const icons = {
+    send_chat_message: Send,
+    create_chat_session: MessageSquarePlus,
+    read_chat_session: BookOpen,
+    wait_for_chat_sessions: Clock3,
+    list_chat_sessions: List,
+    wait_for_chat_message: Inbox,
+  };
+  const state = wait || !row ? reason : row.blocked ? "waiting_for_user" : progressLabel(row);
+  return {
+    icon: icons[name],
+    title: !wait && destination ? `${title} · ${destination.name}` : title,
+    label: tm(`delivery.${state}`, { count }),
+  };
+});
 const resultLoading = ref(false);
 const resultError = ref("");
 // Ticket 05: large tool results arrive as an out-of-band reference instead of
@@ -550,6 +584,27 @@ onUnmounted(() => {
 
 .tool-call-header:hover {
   color: rgba(var(--v-theme-on-surface), 0.88);
+}
+.session-call {
+  margin: 0;
+}
+.session-call .tool-call-header {
+  width: 100%;
+  min-height: 30px;
+  gap: 6px;
+  font-size: 13px;
+}
+.session-call .tool-call-icon {
+  flex-shrink: 0;
+}
+.session-call .tool-call-title {
+  margin-inline-end: auto;
+}
+.session-call-state {
+  flex-shrink: 0;
+  max-width: 45%;
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 
 .tool-call-expand-icon {

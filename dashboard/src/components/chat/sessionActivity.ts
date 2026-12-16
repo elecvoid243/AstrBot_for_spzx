@@ -1,5 +1,9 @@
 import type { ComputedRef, InjectionKey } from "vue";
-import { parseJsonSafe, type ChatRecord, type ToolCall } from "@/composables/useMessages";
+import {
+  parseJsonSafe,
+  type ChatRecord,
+  type ToolCall,
+} from "@/composables/useMessages";
 
 export const sessionTools = new Set([
   "send_chat_message",
@@ -28,6 +32,7 @@ export interface SessionProgress {
   target: string;
   status: string;
   sessionOnly?: boolean;
+  quiet?: boolean;
   reason?: string;
   blocked: boolean;
   message?: string;
@@ -35,15 +40,51 @@ export interface SessionProgress {
   position?: number;
 }
 
-export const latestDeliveries: InjectionKey<ComputedRef<Map<string, SessionProgress>>> =
-  Symbol("latestDeliveries");
+export const latestDeliveries: InjectionKey<
+  ComputedRef<Map<string, SessionProgress>>
+> = Symbol("latestDeliveries");
 export interface SessionDestination {
   name: string;
   connection?: string;
   open: () => void;
 }
-export const sessionDestinations: InjectionKey<ComputedRef<Map<string, SessionDestination>>> =
-  Symbol("sessionDestinations");
+export const sessionDestinations: InjectionKey<
+  ComputedRef<Map<string, SessionDestination>>
+> = Symbol("sessionDestinations");
+
+const remoteReasons = new Set([
+  "remote_unsupported",
+  "remote_protocol_error",
+  "remote_unavailable",
+  "remote_unauthorized",
+  "remote_disabled",
+  "remote_rejected",
+  "remote_offline",
+  "remote_timeout",
+  "remote_binding_changed",
+]);
+const waitReasons = new Set([
+  "timeout",
+  "attention",
+  "snapshot",
+  "any",
+  "all",
+  "user_input",
+  "stopped",
+  "waiting",
+  "unavailable",
+]);
+
+export function progressLabel(row: SessionProgress) {
+  if (
+    row.status === "unavailable" &&
+    row.reason &&
+    remoteReasons.has(row.reason)
+  )
+    return row.reason;
+  if (row.quiet && ["accepted", "queued"].includes(row.status)) return "silent";
+  return row.status;
+}
 
 // The runner appends follow-ups to the last tool result for the model. The
 // corresponding history records already render them with trusted provenance.
@@ -58,15 +99,22 @@ export function withoutFollowUps(text: string) {
 /** Read only receipt fields. Never turn a history page, credential, path or user text into a preview. */
 export function sessionActivity(tool: ToolCall) {
   const result =
-    typeof tool.result === "string" ? parseJsonSafe(withoutFollowUps(tool.result)) : tool.result;
+    typeof tool.result === "string"
+      ? parseJsonSafe(withoutFollowUps(tool.result))
+      : tool.result;
   const args = parseJsonSafe(tool.args ?? tool.arguments);
   const wait = tool.name === "wait_for_chat_sessions";
   const receipt = result?.receipt ?? result?.send ?? result;
   const rows: SessionProgress[] = [];
-  const waiting = !result && !tool.finished_ts;
-  if (tool.name === "list_chat_sessions" || tool.name === "wait_for_chat_message") {
+  const waiting = !result && !tool.finished_ts && tool.status !== "interrupted";
+  if (
+    tool.name === "list_chat_sessions" ||
+    tool.name === "wait_for_chat_message"
+  ) {
     const count =
-      tool.name === "list_chat_sessions" ? result?.sessions?.length : result?.matched_count;
+      tool.name === "list_chat_sessions"
+        ? result?.sessions?.length
+        : result?.matched_count;
     const reason = waiting
       ? "pending"
       : ["timeout", "user_input", "stopped"].includes(result?.status)
@@ -78,13 +126,17 @@ export function sessionActivity(tool: ToolCall) {
       : "matched";
     return { rows, wait, reason, count };
   }
-  const items = wait ? result?.targets ?? (waiting ? args?.targets : []) : [receipt];
+  const items = wait
+    ? result?.targets ?? (waiting ? args?.targets : [])
+    : [receipt];
   if (!Array.isArray(items)) return { rows, wait, reason: "unknown" };
   for (const [index, item] of items.entries()) {
     const selector = wait ? args?.targets?.[index] : args;
-    const session = result?.session_id ?? item?.session_id ?? selector?.session_id;
+    const session =
+      result?.session_id ?? item?.session_id ?? selector?.session_id;
     const binding = result?.connection_id ?? selector?.connection_id;
-    const revision = result?.connection_revision ?? selector?.connection_revision;
+    const revision =
+      result?.connection_revision ?? selector?.connection_revision;
     const target = wait
       ? item?.target_id
       : binding
@@ -92,25 +144,119 @@ export function sessionActivity(tool: ToolCall) {
       : session
       ? `local:${session}`
       : "";
-    let status = item?.processing_status ?? item?.session_status ?? item?.status;
+    let status =
+      item?.processing_status ?? item?.session_status ?? item?.status;
     if (status === "accepted_follow_up") status = "accepted";
     if (status === "created_send_failed") status = "rejected";
     if (waiting) status = "pending";
-    if (typeof result === "string" && result.startsWith("error:")) status = "unavailable";
+    if (tool.status === "interrupted" && !result) status = "cancelled";
+    if (typeof result === "string" && result.startsWith("error:"))
+      status = "unavailable";
     if (!statuses.has(status)) status = "unknown";
     rows.push({
       target: typeof target === "string" ? target : "",
       status,
-      sessionOnly: item?.scope === "session" ||
+      quiet: (item?.delivery_mode ?? args?.delivery_mode) === "queue",
+      sessionOnly:
+        item?.scope === "session" ||
         (wait && waiting && !selector?.message_id && !selector?.run_id),
       reason: item?.reason,
       blocked: item?.blocked_by === "waiting_for_user",
-      message: item?.message_id ?? item?.run_id ?? selector?.message_id ?? selector?.run_id,
+      message:
+        item?.message_id ??
+        item?.run_id ??
+        selector?.message_id ??
+        selector?.run_id,
       request: item?.request_id ?? selector?.request_id,
-      position: item?.result_message_id ?? item?.input_message_id ?? item?.last_message_id,
+      position:
+        item?.result_message_id ??
+        item?.input_message_id ??
+        item?.last_message_id,
     });
   }
-  return { rows, wait, reason: waiting ? "waiting" : result?.status ?? "unavailable" };
+  const reason = waiting ? "waiting" : result?.status ?? "unavailable";
+  return {
+    rows,
+    wait,
+    reason: wait && !waitReasons.has(reason) ? "unknown" : reason,
+  };
+}
+
+/** Keep one row per destination, with separate receipts for independent assignments.
+ * Reads and completion notices can update a receipt but never create a row here.
+ */
+export function sessionTurn(
+  tools: ToolCall[],
+  updates?: Map<string, SessionProgress>,
+) {
+  const groups = new Map<string, Map<string, SessionProgress>>();
+  const observations = new Map<string, SessionProgress>();
+  let reason = "";
+  let waitingForMessage = false;
+  for (const tool of tools) {
+    if (tool.name === "list_chat_sessions" || tool.name === "read_chat_session")
+      continue;
+    if (tool.name === "wait_for_chat_message") {
+      waitingForMessage ||= sessionActivity(tool).reason === "pending";
+      continue;
+    }
+    const snapshot = sessionActivity(tool);
+    if (snapshot.wait) reason = snapshot.reason;
+    for (const original of snapshot.rows) {
+      const checked = original.request
+        ? updates?.get(
+            JSON.stringify([original.target, null, original.request]),
+          ) ?? original
+        : original;
+      const latest = checked.message
+        ? updates?.get(JSON.stringify([checked.target, checked.message])) ??
+          checked
+        : checked;
+      const row = { ...latest, quiet: original.quiet || latest.quiet };
+      const target = row.target || `unresolved:${tool.id ?? groups.size}`;
+      const items = groups.get(target) ?? new Map<string, SessionProgress>();
+      groups.set(target, items);
+      // Keep session-level observations separate from delivery outcomes.
+      if (row.sessionOnly || row.status === "created") {
+        observations.set(target, row);
+        continue;
+      }
+      observations.delete(target);
+      let key = `call:${tool.id ?? items.size}`;
+      if (row.message) key = `message:${row.message}`;
+      else if (row.request) key = `request:${row.request}`;
+      else if (snapshot.wait) {
+        // Legacy waits without a receipt can only update an unambiguous assignment.
+        if (items.size > 1) continue;
+        key = items.keys().next().value ?? "snapshot";
+      }
+      const previous = items.get(key);
+      if (
+        previous &&
+        terminal.has(previous.status) &&
+        row.status !== "unavailable"
+      )
+        continue;
+      if (previous && row.status === "pending") continue;
+      items.set(key, { ...row, quiet: row.quiet || previous?.quiet });
+    }
+  }
+  return {
+    reason,
+    waitingForMessage,
+    groups: Array.from(groups, ([target, items]) => {
+      const observation = observations.get(target);
+      if (!items.size && observation) return [observation];
+      const entries = Array.from(items.values());
+      if (observation?.status === "unavailable") return [observation];
+      if (observation?.status === "waiting_for_user" || observation?.blocked) {
+        const pending = entries.filter((item) => !terminal.has(item.status));
+        if (pending.length === 1) pending[0].blocked = true;
+        else entries.push(observation);
+      }
+      return entries;
+    }),
+  };
 }
 
 /** Rebuild from the same ordered records for streaming, reconnect and history. */
@@ -136,16 +282,21 @@ export function deliveryUpdates(messages: ChatRecord[]) {
     }
     if (content?.type !== "bot" || !Array.isArray(content.message)) continue;
     for (const part of content.message) {
-      if (part.type !== "tool_call" || !Array.isArray(part.tool_calls)) continue;
+      if (part.type !== "tool_call" || !Array.isArray(part.tool_calls))
+        continue;
       for (const tool of part.tool_calls) {
         if (!sessionTools.has(tool.name || "") || !tool.result) continue;
         for (const row of sessionActivity(tool).rows) {
           if (row.message) {
             const key = JSON.stringify([row.target, row.message]);
-            if (!terminal.has(updates.get(key)?.status || "") || row.status === "unavailable")
+            if (
+              !terminal.has(updates.get(key)?.status || "") ||
+              row.status === "unavailable"
+            )
               updates.set(key, row);
           }
-          if (row.request) updates.set(JSON.stringify([row.target, null, row.request]), row);
+          if (row.request)
+            updates.set(JSON.stringify([row.target, null, row.request]), row);
         }
       }
     }

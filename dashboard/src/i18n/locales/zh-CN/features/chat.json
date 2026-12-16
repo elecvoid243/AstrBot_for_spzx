@@ -328,6 +328,19 @@
     }
   },
   "delivery": {
+    "collaboration": "会话协作",
+    "collaborationDone": "已完成 {count} 项会话协作",
+    "failure": "有任务失败",
+    "waitingMessage": "正在等待来信",
+    "assignments": "{count} 项委派",
+    "actions": {
+      "send_chat_message": "发送消息",
+      "create_chat_session": "创建会话",
+      "read_chat_session": "读取会话",
+      "wait_for_chat_sessions": "等待 {count} 个会话",
+      "list_chat_sessions": "查询会话",
+      "wait_for_chat_message": "等待来信"
+    },
     "remote_unsupported": "远端不支持",
     "remote_protocol_error": "远端回执无效",
     "remote_unavailable": "远端不可用",

@@ -31,6 +31,7 @@
         v-for="(msg, msgIndex) in messages"
         :key="msg.id || `${msgIndex}-${msg.created_at || ''}`"
         :message="msg"
+        :index="msgIndex"
         v-slot="{ comments, rowRefs, activity, outcome, sourceLabel, remoteSource, boundSource }"
       >
       <div
@@ -338,9 +339,10 @@
                   aria-hidden="true"
                 ></div>
                 <SessionActivity
-                  v-for="(tool, index) in activity"
-                  :key="`${tool.id}-${index}`"
-                  :tool="tool"
+                  v-if="activity.length"
+                  :tools="activity"
+                  :open="sessionDisclosure.get(sessionTurnKey(msg, msgIndex))"
+                  @toggle="sessionDisclosure.set(sessionTurnKey(msg, msgIndex), $event)"
                   :inert="remoteHistory"
                 />
                 <template
@@ -890,7 +892,10 @@ import { assistantFileComments, type AssistantFileComment } from "@/utils/assist
 // invalidates the row reading it. Keep the original DOM and template refs.
 const MessageRow = defineComponent({
   name: "MessageRow",
-  props: { message: { type: Object as PropType<ChatRecord>, required: true } },
+  props: {
+    message: { type: Object as PropType<ChatRecord>, required: true },
+    index: { type: Number, required: true },
+  },
   slots: Object as SlotsType<{
     default: {
       comments: AssistantFileComment[];
@@ -915,9 +920,13 @@ const MessageRow = defineComponent({
       const segments = agentWorkLayout.value.segments.get(row.message) ?? [row.message];
       return segments.flatMap((segment) => messageParts(segment).flatMap((part) =>
         part.type === "tool_call" && Array.isArray(part.tool_calls)
-          ? part.tool_calls.filter((tool) =>
-              tool.name !== "list_chat_sessions" && sessionTools.has(tool.name || ""),
-            )
+          ? part.tool_calls.filter((tool) => {
+              if (!sessionTools.has(tool.name || "")) return false;
+              if (tool.name === "list_chat_sessions" || tool.name === "read_chat_session") return false;
+              return tool.name !== "wait_for_chat_message" ||
+                (isMessageStreaming(row.message, row.index) && !tool.result &&
+                  !tool.result_ref && !tool.finished_ts && tool.status !== "interrupted");
+            })
           : [],
       ));
     });
@@ -1796,6 +1805,13 @@ function renderBlocks(message: ChatRecord): MessageDisplayBlock[] {
 // a single "worked for ..." pill; the user can expand it again.
 
 const expandedAgentWork = ref(new Set<string>());
+const sessionDisclosure = reactive(new Map<string, boolean>());
+
+function sessionTurnKey(message: ChatRecord, index: number) {
+  return message.llm_checkpoint_id || agentWorkKey(message, index);
+}
+
+watch(() => props.sessionId, () => sessionDisclosure.clear());
 
 function agentWorkKey(message: ChatRecord, messageIndex: number) {
   return message.id != null ? String(message.id) : `idx-${messageIndex}`;
@@ -1889,6 +1905,11 @@ const agentWorkLayout = computed(() => {
   for (const members of groups.values()) {
     const botIndexes = members.filter((index) => !isUserMessage(rows[index]));
     const finalIndex = botIndexes[botIndexes.length - 1];
+    // The visible owner can move to a new segment while a reply is streaming.
+    if (botIndexes.length > 1) {
+      for (const index of botIndexes) segments.set(rows[index], []);
+      segments.set(rows[finalIndex], botIndexes.map((index) => rows[index]));
+    }
     if (
       finalIndex === undefined ||
       botIndexes.some(
@@ -1906,12 +1927,6 @@ const agentWorkLayout = computed(() => {
     );
     if (!split) continue;
     splits.set(finalIndex, split);
-    // A turn may save its tool calls in earlier segments before the final reply.
-    // Keep one progress summary on the visible row even when the work folds.
-    if (botIndexes.length > 1) {
-      for (const index of botIndexes) segments.set(rows[index], []);
-      segments.set(rows[finalIndex], botIndexes.map((index) => rows[index]));
-    }
     for (const index of members) ownerByRow.set(index, finalIndex);
   }
   return { emptyRows, splits, ownerByRow, segments };

@@ -557,6 +557,29 @@ def _apply_local_env_tools(
     )
 
 
+def _build_workspace_reminder(cwd: str, file_tool_mode: str) -> str:
+    """Build the workspace reminder for the active file tool mode.
+
+    Args:
+        cwd: Current workspace root.
+        file_tool_mode: Resolved file tool mode, either ``patch`` or ``legacy``.
+
+    Returns:
+        A system reminder naming only the file tools exposed in that mode.
+    """
+    write_tools = ", ".join(f"`{name}`" for name in file_tool_names(file_tool_mode))
+    return (
+        "<system_reminder>\n"
+        f"Current workspace: `{cwd}`. "
+        "`astrbot_execute_shell` and `astrbot_execute_python` use it as "
+        f"their working directory. `astrbot_file_read_tool`, {write_tools}, "
+        "`astrbot_grep_tool`, and `astrbot_file_remove` resolve relative paths from it. "
+        "Prefer relative paths within the workspace; do not assume this behavior for other "
+        "tools.\n"
+        "</system_reminder>"
+    )
+
+
 def _build_local_mode_prompt(shell_type: str = "auto") -> str:
     system_name = platform.system() or "Unknown"
     family = resolve_local_shell(shell_type).family
@@ -2485,18 +2508,7 @@ async def build_main_agent(
         # carries the current path.
         selected = event.run_workspace
         workspace_reminder = (
-            (
-                "<system_reminder>\n"
-                f"Current workspace: `{selected.cwd}`. "
-                "`astrbot_execute_shell` and `astrbot_execute_python` use it as "
-                "their working directory. `astrbot_file_read_tool`, "
-                "`astrbot_file_write_tool`, `astrbot_file_edit_tool`, "
-                "`astrbot_grep_tool`, `astrbot_file_remove`, and `astrbot_apply_patch` "
-                "resolve relative paths from it. Prefer relative "
-                "paths within the workspace; do not assume this behavior for other "
-                "tools.\n"
-                "</system_reminder>"
-            )
+            _build_workspace_reminder(str(selected.cwd), resolve_file_tool_mode(cfg))
             if isinstance(selected, RunWorkspace)
             else "<system_reminder>Workspace unavailable. Local workspace operations are paused.</system_reminder>"
         )

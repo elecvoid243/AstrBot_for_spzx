@@ -509,6 +509,22 @@ def test_local_mode_prompt_keeps_posix_shell_guidance():
     assert "PowerShell" not in prompt
 
 
+def test_workspace_reminder_names_only_patch_mode_file_tools():
+    reminder = ama._build_workspace_reminder("G:/workspace", "patch")
+
+    assert "`astrbot_apply_patch`" in reminder
+    assert "astrbot_file_write_tool" not in reminder
+    assert "astrbot_file_edit_tool" not in reminder
+
+
+def test_workspace_reminder_names_only_legacy_mode_file_tools():
+    reminder = ama._build_workspace_reminder("G:/workspace", "legacy")
+
+    assert "`astrbot_file_write_tool`" in reminder
+    assert "`astrbot_file_edit_tool`" in reminder
+    assert "astrbot_apply_patch" not in reminder
+
+
 class TestMainAgentBuildConfig:
     """Tests for MainAgentBuildConfig dataclass."""
 
@@ -1779,10 +1795,11 @@ def test_apply_local_env_tools_wires_file_remove(mock_context):
     # Existing local built-ins must remain wired alongside it.
     assert {
         "astrbot_file_read_tool",
-        "astrbot_file_write_tool",
-        "astrbot_file_edit_tool",
+        "astrbot_apply_patch",
         "astrbot_grep_tool",
     } <= tool_names
+    assert "astrbot_file_write_tool" not in tool_names
+    assert "astrbot_file_edit_tool" not in tool_names
 
 
 class TestDecorateLlmRequest:

@@ -333,7 +333,7 @@
                   />
                 </button>
                 <div
-                  v-if="agentWorkLayout.splits.has(msgIndex)"
+                  v-if="!activity.length && agentWorkLayout.splits.has(msgIndex)"
                   class="agent-work-divider"
                   aria-hidden="true"
                 ></div>

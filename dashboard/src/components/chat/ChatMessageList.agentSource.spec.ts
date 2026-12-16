@@ -46,6 +46,7 @@ describe("Agent message provenance", () => {
       },
     });
     expect(wrapper.text()).toContain("2/2 会话空闲");
+    expect(wrapper.findAll(".activity-meter .filled")).toHaveLength(2);
     expect(wrapper.text()).not.toMatch(/已结束|执行完成/);
     wrapper.unmount();
   });
@@ -324,6 +325,8 @@ describe("Agent message provenance", () => {
     expect(results[0].text()).toContain("执行完成");
     expect(results[1].text()).toContain("排队中");
     expect(results[2].text()).toContain("2/4 已结束或空闲");
+    expect(results[2].findAll(".activity-meter > span")).toHaveLength(4);
+    expect(results[2].findAll(".activity-meter .filled")).toHaveLength(2);
     expect(results[2].text()).toContain("超时快照");
     expect(results[2].text()).toContain("等待真人回答");
     expect(results[2].text()).toContain("会话空闲");

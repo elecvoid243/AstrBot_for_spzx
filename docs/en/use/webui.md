@@ -479,7 +479,7 @@ Use four ordinary, unarchived conversations under one account. Name A **Weekly r
 
 > In one turn, ask Research to check references, Release notes to identify missing changes and Design review to flag interface problems. Ask each to review the materials in its own conversation and send one finding back here using `send_chat_message`. Request a completion notification for each assignment and keep all three receipts. Use `wait_for_chat_sessions` to wait for all three assignments. Tell me if you need my help. Read each result and summarize findings and open questions by conversation.
 
-In the screenshot, only B's run has ended. B sent a finding. A separate system notification points to the saved result. Open C to answer the question, then tell A “Continue waiting with the original receipts. Don't send the assignments again.” Check each report by source, as reports can arrive in batches.
+The progress bar shows that one of three runs has ended. B sent a finding, and a separate system notification points to the saved result. Select **Release notes**, marked **Needs your answer**, to answer C's question. Then tell A “Continue waiting with the original receipts. Don't send the assignments again.” Check each report by source, as reports can arrive in batches.
 
 ![Multi-session progress, an Agent message and a system notification](./images/chat-session-progress.png)
 

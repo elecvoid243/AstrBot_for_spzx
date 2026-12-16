@@ -1,7 +1,7 @@
 import os
 import platform
 from types import SimpleNamespace
-from unittest.mock import ANY, AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock
 
 import pytest
 
@@ -31,6 +31,17 @@ def test_local_python_tool_description_contains_os():
     assert current_os in tool.description
     assert "Python environment" in tool.description
     assert "system-compatible" in tool.description
+    assert "short code" in tool.description
+    assert "write it to a file first" in tool.description
+
+
+def test_python_tool_schema_restricts_inline_code_to_short_snippets():
+    """Large Python programs should be written to a file before execution."""
+    for tool_cls in (LocalPythonTool, PythonTool):
+        description = tool_cls().parameters["properties"]["code"]["description"]
+        assert "only for short code" in description
+        assert "write it to a file" in description
+        assert "execute that file" in description
 
 
 @pytest.mark.asyncio

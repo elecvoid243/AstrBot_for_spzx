@@ -31,7 +31,11 @@ param_schema = {
     "properties": {
         "code": {
             "type": "string",
-            "description": "The Python code to execute.",
+            "description": (
+                "A short Python snippet to execute. Use this tool only for short code. "
+                "For long code, write it to a file with the available file tool first, "
+                "then execute that file instead of passing the code inline."
+            ),
         },
         "silent": {
             "type": "boolean",
@@ -126,8 +130,9 @@ class PythonTool(FunctionTool):
 class LocalPythonTool(FunctionTool):
     name: str = "astrbot_execute_python"
     description: str = (
-        f"Execute codes in a Python environment. Current OS: {_OS_NAME}. "
-        "Use system-compatible commands."
+        f"Execute a short Python snippet in AstrBot's Python environment. Current OS: {_OS_NAME}. "
+        "Use system-compatible commands. Use this tool only for short code; for long code, "
+        "write it to a file first using the available file tool, then execute that file."
     )
 
     parameters: dict = field(default_factory=lambda: param_schema)

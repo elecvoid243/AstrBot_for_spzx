@@ -2,17 +2,22 @@ import "./chatMarkdown.css";
 
 export const MARKDOWN_RENDER_MAX_LIVE_NODES = 320;
 
-// 2026-11-07 (elecvoid243): one type step down from the previous 1.5 / 1.25 /
-// 1.125 / 1 / 1 / 1rem scale. Body text moved 15 -> 14px (desktop) in
-// chatMarkdown.css; keeping h4 at 1rem would have flattened the bottom of the
-// hierarchy, so the whole ladder shifts with it.
+// The chat text size setting owns code block sizing, so the library's per-block
+// size menu would be inert under the global override.
+export const CHAT_CODE_BLOCK_PROPS = {
+  showFontSizeButtons: false,
+};
+
+// Heading sizes are relative to the markdown body so the chat text size
+// setting scales the whole hierarchy together. At the 14px default these
+// resolve to 22 / 18 / 16 / 15 / 15 / 15px.
 export const CHAT_MARKDOWN_HEADING_STYLE = {
-  "--ms-text-h1": "1.375rem",
-  "--ms-text-h2": "1.125rem",
-  "--ms-text-h3": "1rem",
-  "--ms-text-h4": "0.9375rem",
-  "--ms-text-h5": "0.9375rem",
-  "--ms-text-h6": "0.9375rem",
+  "--ms-text-h1": "1.5714em",
+  "--ms-text-h2": "1.2857em",
+  "--ms-text-h3": "1.1429em",
+  "--ms-text-h4": "1.0714em",
+  "--ms-text-h5": "1.0714em",
+  "--ms-text-h6": "1.0714em",
   "--ms-flow-heading-1-mt": "0",
   "--ms-flow-heading-1-mb": "0.5em",
   "--ms-flow-heading-2-mt": "1em",

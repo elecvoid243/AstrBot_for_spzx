@@ -220,7 +220,10 @@
     "streaming": "Streaming output",
     "streamingHint": "Show responses as they are generated. Applies only to ChatUI.",
     "reasoning": "Show reasoning",
-    "reasoningHint": "Display reasoning returned by the model. Applies only to ChatUI."
+    "reasoningHint": "Display reasoning returned by the model. Applies only to ChatUI.",
+    "fontSize": "Chat text size",
+    "fontSizeHint": "Range {min}–{max} px; applies to messages only",
+    "fontSizeInvalid": "Enter a whole number from {min} to {max}"
   },
   "input": {
     "placeholder": "Ask anything...",

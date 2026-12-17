@@ -12,6 +12,7 @@
       :fade="false"
       :typewriter="false"
       :max-live-nodes="MARKDOWN_RENDER_MAX_LIVE_NODES"
+      :code-block-props="CHAT_CODE_BLOCK_PROPS"
       :style="CHAT_MARKDOWN_HEADING_STYLE"
     />
   </div>
@@ -25,6 +26,7 @@ import {
   parseMarkdownToStructure,
 } from "markstream-vue";
 import {
+  CHAT_CODE_BLOCK_PROPS,
   CHAT_MARKDOWN_HEADING_STYLE,
   MARKDOWN_RENDER_MAX_LIVE_NODES,
 } from "@/components/chat/markdownRenderConfig";

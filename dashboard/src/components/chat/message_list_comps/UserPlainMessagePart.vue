@@ -32,14 +32,16 @@
         clamped ? { maxHeight: `${USER_MESSAGE_COLLAPSE_MAX_HEIGHT}px` } : undefined
       "
     >
-      <MarkdownMessagePart
-        v-if="markdownEnabled"
-        :content="userText"
-        :refs="refs"
-        :is-dark="isDark"
-        :custom-html-tags="customHtmlTags"
-      />
-      <template v-else>{{ userText }}</template>
+      <div ref="contentInnerRef" class="plain-content-inner">
+        <MarkdownMessagePart
+          v-if="markdownEnabled"
+          :content="userText"
+          :refs="refs"
+          :is-dark="isDark"
+          :custom-html-tags="customHtmlTags"
+        />
+        <template v-else>{{ userText }}</template>
+      </div>
     </div>
     <FileReviewCommentsCard v-if="review" :review="review" />
     <FileReferencesCard v-if="references" :block="references" />
@@ -162,6 +164,7 @@ const markdownEnabled = computed(() => !props.remote && !rawMode.value);
 // inner element keeps its natural height and stays readable to the observer
 // even while the visible box is clamped.
 const contentRef = ref<HTMLElement | null>(null);
+const contentInnerRef = ref<HTMLElement | null>(null);
 const contentHeight = ref(0);
 let contentObserver: ResizeObserver | null = null;
 
@@ -178,6 +181,9 @@ function observeContent(): void {
   // growing) must re-decide whether the clamp applies at all.
   contentObserver = new ResizeObserver(() => measureContent());
   contentObserver.observe(contentRef.value);
+  // The clamped outer box keeps its max-height when the chat text size
+  // changes, so watch the natural inner height as well.
+  if (contentInnerRef.value) contentObserver.observe(contentInnerRef.value);
 }
 
 onMounted(() => {

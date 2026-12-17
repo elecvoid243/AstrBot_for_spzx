@@ -220,7 +220,10 @@
     "streaming": "流式输出",
     "streamingHint": "回复生成时逐步显示内容，仅影响 ChatUI。",
     "reasoning": "显示思考内容",
-    "reasoningHint": "显示模型返回的思考过程，仅影响 ChatUI。"
+    "reasoningHint": "显示模型返回的思考过程，仅影响 ChatUI。",
+    "fontSize": "聊天字号",
+    "fontSizeHint": "范围 {min}–{max} px，仅调整消息文本",
+    "fontSizeInvalid": "请输入 {min}–{max} 的整数"
   },
   "input": {
     "placeholder": "想问什么都可以",

@@ -373,3 +373,22 @@ describe("diff overlay mode slot i18n completeness (2026-10-08)", () => {
     });
   }
 });
+
+describe("ChatUI font size setting i18n completeness", () => {
+  for (const [locale, translations] of [
+    ["zh-CN", chatZh],
+    ["en-US", chatEn],
+    ["ja-JP", chatJa],
+    ["ru-RU", chatRu],
+  ] as const) {
+    it(`${locale} includes the font size labels, range hint, and error`, () => {
+      for (const key of [
+        "fontSize",
+        "fontSizeHint",
+        "fontSizeInvalid",
+      ] as const) {
+        expect(translations.settings[key]).toBeTruthy();
+      }
+    });
+  }
+});

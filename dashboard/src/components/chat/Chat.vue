@@ -3,7 +3,10 @@
     v-if="props.active"
     class="chat-ui"
     :class="{ 'is-dark': isDark, 'sidebar-collapsed': isSidebarCollapsed }"
-    :style="{ '--chat-sidebar-width': `${chatSidebarLayoutWidth}px` }"
+    :style="{
+      '--chat-sidebar-width': `${chatSidebarLayoutWidth}px`,
+      '--chat-body-font-size': `${chatFontSize.fontSize}px`,
+    }"
   >
     <!-- 2026-07-21 chatui sidebar resize (elecvoid243): replaced the
          Vuetify v-navigation-drawer with a custom <aside> so the user
@@ -942,6 +945,8 @@
               }}</v-list-item-title>
             </v-list-item>
 
+            <ChatFontSizeMenuItem />
+
             <!-- Developer mode is opt-in: until this switch is on, the header
                  renders no DEV chip at all. Only admins can flip it (the POST
                  needs the config scope), so other accounts never see the row. -->
@@ -1659,7 +1664,9 @@ import {
   type ContextCompressionEntry,
 } from "@/composables/contextCompressionNotice";
 import StyledMenu from "@/components/shared/StyledMenu.vue";
+import ChatFontSizeMenuItem from "@/components/chat/ChatFontSizeMenuItem.vue";
 import { useNextStepSuggestionStore } from "@/stores/nextStepSuggestion";
+import { useChatFontSizeStore } from "@/stores/chatFontSize";
 import SessionDeletionDialog from "./SessionDeletionDialog.vue";
 import BranchWorkspaceDialog from "./BranchWorkspaceDialog.vue";
 import ProjectDialog, {
@@ -1914,6 +1921,7 @@ const compressionNoticeEntry = ref<ContextCompressionEntry | null>(null);
 // highlight and the browser attention signals.
 const choiceAttention = useInteractiveChoiceAttentionStore();
 const nextStepSuggestion = useNextStepSuggestionStore();
+const chatFontSize = useChatFontSizeStore();
 
 /**
  * 2026-12-09: whether the composer may offer a next-step suggestion.

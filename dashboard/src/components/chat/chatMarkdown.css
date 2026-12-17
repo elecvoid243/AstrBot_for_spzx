@@ -1,7 +1,6 @@
 :root {
-  /* 2026-11-07 (elecvoid243): agent output dropped one type step across the
-     whole block — body, headings (markdownRenderConfig.ts) and tables — so
-     denser multi-part replies fit the same viewport without losing hierarchy. */
+  /* Standalone markdown fallback. Chat.vue sets --chat-body-font-size from the
+     user's chat text size, so headings and tables scale from the same value. */
   --chat-body-font-size: 0.9375rem;
   --chat-body-line-height: 1.7;
 }
@@ -34,11 +33,18 @@
 }
 
 .chat-markdown table.table-node {
-  /* Tables stay one notch under body text after the drop. */
-  --ms-text-body: 0.8125rem;
+  /* Tables stay one notch under body text while following its scale. */
+  --ms-text-body: calc(var(--chat-body-font-size) * 0.928571);
   --ms-leading-body: 1.5;
-  font-size: 0.8125rem;
+  font-size: calc(var(--chat-body-font-size) * 0.928571);
   line-height: 1.5;
+}
+
+/* Markstream writes a fixed inline px size onto each code block. Let the chat
+   text size win so code stays readable alongside 24px prose; the library's
+   per-block size menu is hidden by CHAT_CODE_BLOCK_PROPS. */
+.chat-markdown .code-block-content {
+  font-size: var(--chat-body-font-size) !important;
 }
 
 .chat-markdown li.list-item {

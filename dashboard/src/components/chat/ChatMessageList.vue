@@ -2704,6 +2704,7 @@ function formatDuration(seconds: number) {
   position: relative;
   border-radius: 8px;
   padding: 10px 14px;
+  font-size: var(--chat-body-font-size, 0.9375rem);
   line-height: 1.65;
   overflow-wrap: anywhere;
 }
@@ -2711,7 +2712,6 @@ function formatDuration(seconds: number) {
 .message-bubble.user {
   color: var(--v-theme-primaryText);
   padding: 12px 18px;
-  font-size: 15px;
   max-width: 100%;
   border-radius: 16px;
   background: rgba(var(--v-theme-primary), 0.16);
@@ -3232,7 +3232,6 @@ function formatDuration(seconds: number) {
 .variant-thread .message-bubble {
   padding: 9px 12px;
   border-radius: 18px;
-  font-size: 14px;
 }
 
 .variant-thread .message-bubble.user {

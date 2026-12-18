@@ -88,6 +88,7 @@ PROJECT_THREAD_OPERATIONS = {
         {"session_id", "request_id", "revision", "guidance"},
         set(),
     ),
+    "chat_btw": ({"umo", "prompt", "provider_id"}, set()),
     "get_chat_file_browser": (set(), {"umo", "path", "worktree", "scope"}),
     "get_chat_file_binary": (
         set(),
@@ -350,6 +351,7 @@ USER_OPERATIONS = (
         "import_chat_sessions",
         "confirm_import_chat_sessions",
         "next_step_suggestion",
+        "chat_btw",
     }
 )
 

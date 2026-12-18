@@ -4795,6 +4795,28 @@ paths:
         "200":
           $ref: "#/components/responses/Ok"
 
+  /api/v1/chat/btw:
+    post:
+      tags: [Chat]
+      summary: Ask one side question inside an owned ChatUI session
+      description: >-
+        One-shot model request that reuses the owned session's conversation
+        history and persona, mounts no tools, returns plain text, and never
+        writes back conversation or platform message history. An optional
+        provider_id must pass the session's model-selection validation.
+      operationId: chatBtw
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatBtwRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
   /api/v1/chat/ui-settings:
     get:
       tags: [Chat]
@@ -13174,6 +13196,16 @@ components:
         config_id: { type: string }
         selected_provider: { type: string }
         selected_model: { type: string }
+      additionalProperties: false
+
+    ChatBtwRequest:
+      type: object
+      description: One-shot side question bound to an owned ChatUI session origin. An optional provider_id must be selectable by the session's model selection.
+      required: [umo, prompt]
+      properties:
+        umo: { type: string }
+        prompt: { type: string }
+        provider_id: { type: string, nullable: true }
       additionalProperties: false
 
     ChatUiThinkingEffortPresetsRequest:

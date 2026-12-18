@@ -6237,6 +6237,7 @@ watch(
           v-model="squashDialogOpen"
           :commits="pendingSquash ?? []"
           :loading="gitSquash.isSquashing.value"
+          :umo="session.umo.value"
           @submit="onSquashSubmit"
         />
 

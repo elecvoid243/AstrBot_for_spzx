@@ -2,8 +2,8 @@
 // Date: 2026-08-09
 // Spec: docs/superpowers/specs/2026-08-09-changelog-generate-design.md §5.3
 //
-// Pure builder for the three-part changelog-generation prompt sent to
-// POST /spcode/btw, plus version/filename helpers, the latest-changelog
+// Pure builder for the three-part changelog-generation prompt sent to the
+// core btw endpoint, plus version/filename helpers, the latest-changelog
 // picker and the reply cleaner. No Vue / no axios — importable by
 // node --test (see tests/changelogPrompt.test.mjs).
 

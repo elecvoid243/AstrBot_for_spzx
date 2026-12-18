@@ -151,6 +151,11 @@ const ERROR_KEYS: Record<string, true> = {
 };
 
 async function onGenerate(): Promise<void> {
+  const umo = props.umo;
+  if (!umo) {
+    generateErrorKey.value = "unknown";
+    return;
+  }
   generateErrorKey.value = null;
   diffFailedCount.value = 0;
 
@@ -174,13 +179,13 @@ async function onGenerate(): Promise<void> {
     };
   });
 
-  // 2. Assemble the three-part prompt and ask btw (no umo: pure prompt).
+  // 2. Assemble the three-part prompt and ask btw on the owned session.
   const prompt = buildChangelogPrompt({
     instruction: instruction.value,
     commits: promptCommits,
     reference: reference.value,
   });
-  const result = await btw.ask({ prompt, providerId: providerId.value });
+  const result = await btw.ask({ prompt, umo, providerId: providerId.value });
   if (!result.ok) {
     if (result.reason !== "aborted") {
       generateErrorKey.value =

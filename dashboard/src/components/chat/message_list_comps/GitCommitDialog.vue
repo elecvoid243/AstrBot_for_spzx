@@ -169,7 +169,8 @@ const canGenerate = computed(
 );
 
 async function onGenerate(): Promise<void> {
-  if (!canGenerate.value || !props.umo) return;
+  const umo = props.umo;
+  if (!canGenerate.value || !umo) return;
   generateAborted = false;
   generateErrorKey.value = null;
   // 1. Fetch the fresh staged diff — the btw endpoint mounts no LLM
@@ -205,11 +206,14 @@ async function onGenerate(): Promise<void> {
     files: snapshot.files,
     rawDiff,
   });
-  // Deliberately context-free (no umo): the prompt is fully
-  // self-contained (stats + diff embedded), and session context made
-  // the model answer conversationally about the chat instead of
-  // following the strict JSON contract (observed 2026-07-17).
-  const result = await btw.ask({ prompt, providerId: providerId.value });
+  // The prompt embeds the stats and diff so the strict JSON contract is
+  // self-contained; the core btw route still binds the call to this owned
+  // session origin for authorization and identity.
+  const result = await btw.ask({
+    prompt,
+    umo,
+    providerId: providerId.value,
+  });
   if (result.ok) {
     // Spec revision 2026-07-17: the model is asked for a JSON object;
     // parse it tolerantly. When the model ignores the contract, fall

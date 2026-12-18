@@ -90,7 +90,11 @@ from astrbot.core.utils.webchat_access import (
     webchat_account_role,
     webchat_resource_owner,
 )
-from astrbot.core.workspace import ACTIVE_WORKTREE_KEY, resolve_run_workspace
+from astrbot.core.workspace import (
+    ACTIVE_WORKTREE_KEY,
+    parse_webchat_umo,
+    resolve_run_workspace,
+)
 from astrbot.dashboard.schemas import SESSION_STAR_COLORS, ChatBranchWorkspace
 from astrbot.dashboard.services.branch_workspace import branch_worktree
 from astrbot.dashboard.services.chatui_settings import (
@@ -7613,6 +7617,171 @@ class ChatService:
             ),
             "prompt_version": NEXT_STEP_SUGGESTION_VERSION,
         }
+
+    async def btw(self, owner: str, payload: dict | None = None) -> dict[str, Any]:
+        """Answer one side question from an owned session without storing it.
+
+        The request reuses the session's persisted conversation history and
+        persona prompt, mounts no tools, and returns plain completion text. It
+        never writes to the conversation or platform message history.
+
+        Args:
+            owner: Trusted account resource identity.
+            payload: Request fields `umo`, `prompt` and optional `provider_id`.
+
+        Returns:
+            The existing btw envelope fields (`success`, `reply`,
+            `has_context`, `reason`, `stderr`, `elapsed_ms`).
+
+        Raises:
+            ChatServiceError: The origin is malformed or not owned by the
+                authenticated account.
+        """
+        started = time.monotonic()
+
+        def finish(success: bool, reason: str | None = None, **fields) -> dict:
+            return {
+                "success": success,
+                **fields,
+                "reason": None if success else reason,
+                "stderr": "",
+                "elapsed_ms": int((time.monotonic() - started) * 1000),
+            }
+
+        body = payload if isinstance(payload, dict) else {}
+        umo = body.get("umo")
+        if not isinstance(umo, str) or not umo:
+            raise ChatServiceError("Permission denied")
+        parsed = parse_webchat_umo(umo)
+        if parsed is None or parsed[0] != owner:
+            raise ChatServiceError("Permission denied")
+        _, resource_id = parsed
+        session = await self.require_owned_chat_session(
+            owner, resource_id, allow_thread=True
+        )
+        expected_umo = (
+            build_thread_unified_msg_origin(owner, resource_id)
+            if isinstance(session, WebChatThread)
+            else build_webchat_unified_msg_origin(session)
+        )
+        if expected_umo != umo:
+            raise ChatServiceError("Permission denied")
+        is_thread = isinstance(session, WebChatThread)
+
+        prompt = body.get("prompt")
+        if not isinstance(prompt, str) or not prompt.strip():
+            return finish(False, "invalid_body")
+        prompt = prompt.strip()
+
+        raw_provider_id = body.get("provider_id")
+        provider_id = (
+            raw_provider_id.strip()
+            if isinstance(raw_provider_id, str) and raw_provider_id.strip()
+            else None
+        )
+        manager = self.core_lifecycle.provider_manager
+        if provider_id:
+            config = next(
+                (
+                    item
+                    for item in manager.providers_config
+                    if item.get("id") == provider_id
+                ),
+                None,
+            )
+            instance = await manager.get_provider_by_id(provider_id)
+            if config is None or instance is None:
+                return finish(False, "provider_not_found")
+            selection_payload = {"selected_provider": provider_id}
+        else:
+            selection_payload = {}
+
+        try:
+            selection = await self.validate_chat_selection(
+                owner,
+                resource_id,
+                selection_payload,
+                allow_thread=is_thread,
+            )
+        except ChatServiceError as exc:
+            if str(exc) == "Permission denied":
+                raise
+            if provider_id:
+                return finish(False, "provider_type_invalid")
+            return finish(False, "no_provider")
+
+        if selection.get("selected_provider"):
+            provider = await manager.get_provider_by_id(selection["selected_provider"])
+        else:
+            provider = await manager.get_using_provider_async(
+                ProviderType.CHAT_COMPLETION, umo=umo
+            )
+        if provider is None:
+            return finish(False, "no_provider")
+
+        contexts = None
+        has_context = False
+        system_prompt = None
+        conversation_id = await self.conv_mgr.get_curr_conversation_id(umo)
+        conversation = None
+        if conversation_id:
+            conversation = await self.conv_mgr.get_conversation(umo, conversation_id)
+        if conversation is not None:
+            history_raw = getattr(conversation, "history", None)
+            if history_raw:
+                try:
+                    parsed_history = json.loads(history_raw)
+                except (json.JSONDecodeError, TypeError):
+                    parsed_history = None
+                if isinstance(parsed_history, list):
+                    contexts = parsed_history
+                    has_context = True
+            try:
+                provider_settings = None
+                try:
+                    provider_settings = self.core_lifecycle.astrbot_config_mgr.get_conf(
+                        umo
+                    )
+                except Exception:
+                    provider_settings = None
+                (
+                    _persona_id,
+                    persona,
+                    _,
+                    _,
+                ) = await self.core_lifecycle.persona_mgr.resolve_selected_persona(
+                    umo=umo,
+                    conversation_persona_id=getattr(conversation, "persona_id", None),
+                    platform_name="webchat",
+                    provider_settings=provider_settings,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "[btw] resolve_selected_persona failed for %r: %s",
+                    umo,
+                    exc,
+                )
+                persona = None
+            if isinstance(persona, dict):
+                persona_prompt = persona.get("prompt")
+                if isinstance(persona_prompt, str) and persona_prompt.strip():
+                    system_prompt = persona_prompt
+
+        try:
+            response = await provider.text_chat(
+                prompt=prompt,
+                contexts=contexts,
+                func_tool=None,
+                system_prompt=system_prompt,
+                model=selection.get("selected_model") or None,
+            )
+        except Exception as exc:
+            logger.exception("[btw] LLM call failed (umo=%r): %s", umo, exc)
+            return finish(False, "llm_error")
+        reply = (getattr(response, "completion_text", None) or "").strip()
+        if not reply:
+            return finish(False, "empty_response")
+        return finish(True, reply=reply, has_context=has_context)
 
     async def _resolve_next_step_provider(self, selection: dict):
         """Resolve the chat model that produces the next-step suggestion.

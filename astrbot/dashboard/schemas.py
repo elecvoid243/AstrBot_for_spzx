@@ -527,6 +527,16 @@ class ChatNextStepSuggestionRequest(OpenModel):
     selected_model: str | None = None
 
 
+class ChatBtwRequest(BaseModel):
+    """One-shot side question bound to an owned ChatUI session."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    umo: str = ""
+    prompt: str = ""
+    provider_id: str | None = None
+
+
 class ChatUiThinkingEffortValueRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

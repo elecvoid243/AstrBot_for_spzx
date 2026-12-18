@@ -1172,6 +1172,7 @@ onBeforeUnmount(() => {
             ref="previewRef"
             class="file-browser-pane-right"
             :state="previewState"
+            :umo="props.umo"
             :host-reference="hostReference"
             :project-actions-available="projectActionsAvailable"
             :scroll-to-end-line="hostReference?.endLine ?? null"

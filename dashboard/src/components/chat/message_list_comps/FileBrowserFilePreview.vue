@@ -50,6 +50,8 @@ type HistoryViewMode = "raw" | "diff";
 const props = defineProps<{
   state: FileBrowserFetchState;
   isDark: boolean;
+  /** Exact owned ChatUI origin for session-bound one-shot requests. */
+  umo?: string | null;
   /**
    * 2026-07-15 workspace-history-inline: when non-null, the parent
    * (<FileBrowserView>) has picked a commit SHA from the history
@@ -1284,7 +1286,8 @@ async function onSubmitInlineAsk(payload: {
 }): Promise<void> {
   const path = currentFilePath();
   const content = currentFileContent();
-  if (!path || content === null) return;
+  const umo = props.umo;
+  if (!path || content === null || !umo) return;
 
   // Create annotation in loading state
   const ann = inlineAnnotations.addAnnotation({
@@ -1308,7 +1311,7 @@ async function onSubmitInlineAsk(payload: {
     fileContent: content,
   });
 
-  const result = await btw.ask({ prompt });
+  const result = await btw.ask({ prompt, umo });
   if (result.ok) {
     inlineAnnotations.setReply(ann.id, result.reply);
   } else {

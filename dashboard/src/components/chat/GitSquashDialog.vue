@@ -199,6 +199,8 @@ const props = defineProps<{
    *  message pre-fill, and the AI-generate prompt context). */
   commits: SquashPayloadCommit[];
   loading: boolean;
+  /** Exact owned ChatUI origin for the core btw request. */
+  umo?: string | null;
 }>();
 
 const emit = defineEmits<{
@@ -329,21 +331,23 @@ const canGenerate = computed(
   () =>
     props.commits.length >= 2 &&
     !props.loading &&
+    !!props.umo &&
     !btw.isGenerating.value,
 );
 
 async function onGenerate(): Promise<void> {
-  if (!canGenerate.value) return;
+  const umo = props.umo;
+  if (!canGenerate.value || !umo) return;
   generateErrorKey.value = null;
   const prompt = buildSquashMessagePrompt({
     language: msgLanguage.value,
     commits: props.commits,
   });
-  // Deliberately context-free (no umo) — same rationale as
-  // GitCommitDialog: self-contained prompts follow the strict JSON
-  // contract more reliably.
+  // The prompt embeds only commit messages; the core btw route still binds
+  // the call to the owned session origin for authorization.
   const result = await btw.ask({
     prompt,
+    umo,
     providerId: providerId.value,
   });
   if (result.ok) {

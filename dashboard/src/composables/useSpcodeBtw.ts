@@ -1,25 +1,25 @@
 // Author: elecvoid243
 // Date: 2026-07-17
 // Spec: docs/superpowers/specs/2026-07-17-commit-message-ai-generate-design.md §4.1
-// API doc: astrbot_plugin_spcode_toolkit docs/api/v2.20-btw-frontend.md
+// API: POST /api/v1/chat/btw
 //
-// Vue composable wrapping POST /spcode/btw — a one-shot, side-effect-free
-// LLM endpoint ("by the way"). Lifecycle mirrors useSpcodeGitCommit.ts:
-// single in-flight call, AbortController, isMounted guard.
+// Vue composable wrapping the core POST /chat/btw endpoint — a one-shot,
+// side-effect-free LLM request bound to the owned ChatUI session origin.
+// Lifecycle mirrors useSpcodeGitCommit.ts: single in-flight call,
+// AbortController, isMounted guard.
 //
-// Response shape note: the HTTP body is ApiEnvelope whose `data` is the
-// plugin envelope (see _make_envelope in the plugin): {reply?,
-// has_context?, reason, stderr, elapsed_ms}. Success is indicated by
-// `reason === null` plus a non-empty `reply` — NOT by a `success` flag
-// (the v2.20 doc's success/data framing is approximate; the plugin code
-// is canonical).
+// Response shape note: the HTTP body is ApiEnvelope whose `data` keeps the
+// previous btw envelope fields: {reply?, has_context?, reason, stderr,
+// elapsed_ms}. Success is indicated by `reason === null` plus a non-empty
+// `reply`.
 
 import { ref } from "vue";
-import { pluginExtensionApi } from "@/api/v1";
+import { chatBtwApi } from "@/api/v1";
 
 export interface BtwParams {
+  /** Exact owned ChatUI origin (webchat:FriendMessage:webchat!owner!session). */
+  umo: string;
   prompt: string;
-  umo?: string | null;
   /** Provider instance id; "__auto__" / empty → backend default provider. */
   providerId?: string | null;
 }
@@ -37,8 +37,8 @@ export interface UseSpcodeBtw {
   dispose: () => void;
 }
 
-// Raw shape of the plugin envelope's data field (see _make_envelope).
-interface SpcodeBtwRawData {
+// Raw shape of the core btw envelope's data field.
+interface ChatBtwRawData {
   reply?: string;
   has_context?: boolean;
   reason: string | null;
@@ -62,11 +62,11 @@ export function useSpcodeBtw(): UseSpcodeBtw {
     abortController = new AbortController();
     isGenerating.value = true;
     try {
-      const resp = await pluginExtensionApi.post<SpcodeBtwRawData>(
-        "spcode/btw",
+      const resp = await chatBtwApi.post<ChatBtwRawData>(
+        "chat/btw",
         {
+          umo: params.umo,
           prompt: params.prompt,
-          ...(params.umo ? { umo: params.umo } : {}),
           ...(params.providerId && params.providerId !== "__auto__"
             ? { provider_id: params.providerId }
             : {}),

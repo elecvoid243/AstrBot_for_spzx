@@ -3,8 +3,8 @@
 // Spec: docs/superpowers/specs/2026-07-17-commit-message-ai-generate-design.md §4.2
 // + Revision 2026-07-17 (structured JSON reply with few-shot examples)
 //
-// Pure builder for the commit-message-generation prompt sent to
-// POST /spcode/btw, plus the parser for the model's structured reply.
+// Pure builder for the commit-message-generation prompt sent to the core
+// btw endpoint, plus the parser for the model's structured reply.
 // No Vue / no axios — importable by node --test (see
 // tests/commitMessagePrompt.test.mjs). The btw endpoint mounts no LLM
 // tools, so everything the model knows about the change must be
@@ -269,7 +269,7 @@ function extractBalancedObjects(text: string): string[] {
  * `subject`.
  *
  * Args:
- *   text: raw `reply` string returned by POST /spcode/btw.
+ *   text: raw `reply` string returned by the core btw endpoint.
  *
  * Returns:
  *   `subject` alone when body is empty, otherwise

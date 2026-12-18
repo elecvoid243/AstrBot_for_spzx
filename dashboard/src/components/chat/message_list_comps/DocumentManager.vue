@@ -1577,7 +1577,8 @@ async function onSubmitInlineAsk(payload: {
 }): Promise<void> {
   const path = rawFilePath.value;
   const content = rawContent.value;
-  if (!path || !content) return;
+  const umo = props.umo;
+  if (!path || !content || !umo) return;
   const ann = inlineAnnotations.addAnnotation({
     filePath: path,
     startLine: payload.startLine,
@@ -1594,7 +1595,7 @@ async function onSubmitInlineAsk(payload: {
     question: payload.question,
     fileContent: content,
   });
-  const result = await btw.ask({ prompt });
+  const result = await btw.ask({ prompt, umo });
   if (result.ok) {
     inlineAnnotations.setReply(ann.id, result.reply);
   } else {

@@ -39,6 +39,7 @@ from astrbot.dashboard.async_utils import run_maybe_async
 from astrbot.dashboard.responses import ApiError, error, ok
 from astrbot.dashboard.schemas import (
     ChatBranchWorkspace,
+    ChatBtwRequest,
     ChatFileChangeDiffRequest,
     ChatFileChangeRestoreRemovedRequest,
     ChatFileChangeRestoreRequest,
@@ -1033,6 +1034,21 @@ async def update_chat_session(
             payload.display_name,
         )
     )
+
+
+@router.post("/chat/btw")
+async def chat_btw(
+    payload: ChatBtwRequest,
+    auth: AuthContext = Depends(require_chat_scope),
+    service: ChatService = Depends(get_service),
+):
+    """Answer one side question in an owned session without storing it."""
+    try:
+        return ok(await service.btw(auth.username, payload.model_dump()))
+    except ChatServiceError as exc:
+        if str(exc) == "Permission denied":
+            raise ApiError("Permission denied", status_code=403) from exc
+        return error(str(exc))
 
 
 @router.post("/chat/sessions/{session_id}/next-step-suggestion")

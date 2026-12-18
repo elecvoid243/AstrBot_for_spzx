@@ -361,6 +361,15 @@ export type ChatBranchWorkspace = {
 
 export type mode2 = 'inherit' | 'new';
 
+/**
+ * One-shot side question bound to an owned ChatUI session origin. An optional provider_id must be selectable by the session's model selection.
+ */
+export type ChatBtwRequest = {
+    umo: string;
+    prompt: string;
+    provider_id?: (string) | null;
+};
+
 export type ChatChunkUploadRequest = {
     upload_id: string;
     chunk_index: number;
@@ -4777,6 +4786,14 @@ export type NextStepSuggestionData = {
 export type NextStepSuggestionResponse = (SuccessEnvelope);
 
 export type NextStepSuggestionError = unknown;
+
+export type ChatBtwData = {
+    body: ChatBtwRequest;
+};
+
+export type ChatBtwResponse = (SuccessEnvelope);
+
+export type ChatBtwError = unknown;
 
 export type GetChatUiSettingsResponse = (SuccessEnvelope);
 

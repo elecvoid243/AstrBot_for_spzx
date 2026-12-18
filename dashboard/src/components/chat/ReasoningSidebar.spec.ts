@@ -209,6 +209,42 @@ describe("reasoning sidebar scrolling", () => {
     expect(timeline.text).toHaveBeenCalledTimes(2);
   });
 
+  it("collapses streamed updates into one scroll per window", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      const { wrapper, geometry } = await mountSidebar({ isStreaming: true });
+      flushFrames();
+      expect(geometry.writes).toBe(1);
+      geometry.height = 1100;
+
+      await wrapper.setProps({ reasoning: "thinking more" });
+      await wrapper.setProps({ reasoning: "thinking more and more" });
+
+      // The scroll waits for the window instead of running per delta.
+      expect(frames.size).toBe(0);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(frames.size).toBe(1);
+      flushFrames();
+      expect(geometry.top).toBe(1000);
+      expect(geometry.writes).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not follow a change that leaves the trail as it was", async () => {
+    const { wrapper, geometry } = await mountSidebar({
+      parts: [{ type: "think", think: "step" }],
+    });
+    flushFrames();
+    const writes = geometry.writes;
+
+    await wrapper.setProps({ parts: [{ type: "think", think: "step" }] });
+    flushFrames();
+
+    expect(geometry.writes).toBe(writes);
+  });
+
   it("cancels scheduled scrolling on close and unmount", async () => {
     const { wrapper, geometry } = await mountSidebar();
     expect(frames.size).toBe(1);

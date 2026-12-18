@@ -105,9 +105,44 @@ function close() {
   emit("update:modelValue", false);
 }
 
-function scrollToLatestActivity() {
+/**
+ * Stick-to-bottom throttle.
+ *
+ * Every streamed delta grew the trail and asked the panel to scroll again.
+ * Each scroll reads the scroll height, so the panel paid one forced layout
+ * per delta. The scroll now runs at most every 100 ms; a change that lands
+ * inside the window keeps a pending scroll, so the view still ends at the
+ * bottom.
+ */
+const SCROLL_THROTTLE_MS = 100;
+
+let lastScrollAt = 0;
+let pendingScrollTimer: ReturnType<typeof setTimeout> | null = null;
+
+function cancelPendingScroll() {
+  if (pendingScrollTimer !== null) {
+    clearTimeout(pendingScrollTimer);
+    pendingScrollTimer = null;
+  }
+}
+
+function scrollToLatestActivity(force = false) {
   if (!props.modelValue || !shouldStickToBottom.value || sidebarScrollFrame)
     return;
+  // Only a live stream changes the trail on every delta; a settled trail
+  // changes rarely and scrolls right away.
+  const elapsed = Date.now() - lastScrollAt;
+  if (!force && props.isStreaming && elapsed < SCROLL_THROTTLE_MS) {
+    if (pendingScrollTimer === null) {
+      pendingScrollTimer = setTimeout(() => {
+        pendingScrollTimer = null;
+        scrollToLatestActivity(true);
+      }, SCROLL_THROTTLE_MS - elapsed);
+    }
+    return;
+  }
+  cancelPendingScroll();
+  lastScrollAt = Date.now();
   // Streaming updates share one frame so they cannot compete for the viewport.
   sidebarScrollFrame = window.requestAnimationFrame(() => {
     sidebarScrollFrame = 0;
@@ -181,20 +216,50 @@ watch(
   (open) => {
     window.cancelAnimationFrame(sidebarScrollFrame);
     sidebarScrollFrame = 0;
+    cancelPendingScroll();
     if (!open) return;
     // A search/file target owns the viewport until the user returns to bottom.
     shouldStickToBottom.value = !props.focusCallId && !props.focusQuery;
     scrollIntent = shouldStickToBottom.value ? 0 : -1;
     lastSidebarScrollTop = 0;
-    scrollToLatestActivity();
+    scrollToLatestActivity(true);
   },
   { flush: "post", immediate: true },
 );
 
-watch(() => [props.reasoning, props.parts], scrollToLatestActivity, {
-  deep: true,
-  flush: "post",
+/**
+ * Cheap change signal for the trail.
+ *
+ * The deep watch this replaces walked every nested field of every part on
+ * each delta. The panel only needs to know whether the visible trail grew or
+ * a tool call changed state, and a short signature says that without reading
+ * the text itself.
+ */
+const activitySignature = computed(() => {
+  const parts = props.parts;
+  let signature = `${props.reasoning?.length ?? 0}|${parts.length}`;
+  for (const part of parts) {
+    if (part.type === "think" || part.type === "text") {
+      signature += `|t${String(part.think || "").length}`;
+      continue;
+    }
+    if (part.type === "user_message") {
+      signature += `|u${String(part.userText || "").length}`;
+      continue;
+    }
+    if (part.type !== "tool_call" || !Array.isArray(part.tool_calls)) continue;
+    signature += `|c${part.tool_calls.length}`;
+    for (const tool of part.tool_calls) {
+      const result = tool.result;
+      signature += `:${String(tool.status ?? "")}:${String(
+        tool.finished_ts ?? "",
+      )}:${typeof result === "string" ? result.length : 0}`;
+    }
+  }
+  return signature;
 });
+
+watch(activitySignature, () => scrollToLatestActivity(), { flush: "post" });
 
 // 2026-08-11 file-change visibility: after the sidebar opens with a
 // focus target, scroll the matching pinned card into view.
@@ -211,6 +276,7 @@ watch(
     scrollIntent = -1;
     window.cancelAnimationFrame(sidebarScrollFrame);
     sidebarScrollFrame = 0;
+    cancelPendingScroll();
     await nextTick();
     if (!props.modelValue || props.focusCallId !== callId) return;
     await timelineRef.value?.scrollToFile(callId);
@@ -228,6 +294,7 @@ watch(
     scrollIntent = -1;
     window.cancelAnimationFrame(sidebarScrollFrame);
     sidebarScrollFrame = 0;
+    cancelPendingScroll();
     await nextTick();
     if (!props.modelValue || props.focusQuery !== query) return;
     await timelineRef.value?.scrollToText(query);
@@ -277,6 +344,7 @@ function onMouseUp() {
 
 onBeforeUnmount(() => {
   window.cancelAnimationFrame(sidebarScrollFrame);
+  cancelPendingScroll();
   onMouseUp();
 });
 </script>

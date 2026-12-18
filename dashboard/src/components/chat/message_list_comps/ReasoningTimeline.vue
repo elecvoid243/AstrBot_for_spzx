@@ -43,6 +43,7 @@
           :inert="inert"
           :is-dark="isDark"
           :is-streaming="isStreaming"
+          :is-live="isStreaming && entryIndex === timelineEntries.length - 1"
           @toggle-original="toggleOriginalThink(entry.key)"
         />
 

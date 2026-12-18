@@ -150,6 +150,9 @@ Use chat capabilities and manage ChatUI sessions and projects.
 | `GET` | `/api/v1/chat/active-runs` | — |
 | `GET` | `/api/v1/chat/configs` | — |
 | `GET` | `/api/v1/chat/developer-mode` | — |
+| `POST` | `/api/v1/chat/docs` | — |
+| `PATCH` | `/api/v1/chat/docs` | — |
+| `DELETE` | `/api/v1/chat/docs` | — |
 | `GET` | `/api/v1/chat/file-access-mode` | — |
 | `POST` | `/api/v1/chat/file-access-mode` | — |
 | `POST` | `/api/v1/chat/file-access-mode/roots` | — |
@@ -157,6 +160,13 @@ Use chat capabilities and manage ChatUI sessions and projects.
 | `POST` | `/api/v1/chat/file-changes/restore` | — |
 | `POST` | `/api/v1/chat/file-changes/restore-removed` | — |
 | `POST` | `/api/v1/chat/file-changes/status` | — |
+| `POST` | `/api/v1/chat/file-name-search` | — |
+| `POST` | `/api/v1/chat/file-remove` | — |
+| `POST` | `/api/v1/chat/file-rename` | — |
+| `POST` | `/api/v1/chat/file-search` | — |
+| `POST` | `/api/v1/chat/file-write` | — |
+| `POST` | `/api/v1/chat/host-file-manage` | — |
+| `POST` | `/api/v1/chat/host-file-write` | — |
 | `GET` | `/api/v1/chat/llm-snapshots/{snapshot_id}` | — |
 | `GET` | `/api/v1/chat/models` | — |
 | `POST` | `/api/v1/chat/open-file` | — |
@@ -386,3 +396,12 @@ Manage Skills, archives, files, and Shipyard Neo Skill workflows.
 | `GET` | `/api/v1/skills/{skill_name}/files` | — |
 | `GET` | `/api/v1/skills/{skill_name}/files/{file_path}` | — |
 | `PUT` | `/api/v1/skills/{skill_name}/files/{file_path}` | — |
+
+## `workflow`
+
+Start and read published workflow runs explicitly granted to this API key.
+
+| Method | Endpoint | Conditional sensitive sub-scope |
+| --- | --- | --- |
+| `GET` | `/api/v1/workflows/runs/{run_id}` | — |
+| `POST` | `/api/v1/workflows/{asset_id}/runs` | — |

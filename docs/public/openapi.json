@@ -1976,6 +1976,262 @@
         "description": "**Required scope:** `chat`"
       }
     },
+    "/api/v1/chat/file-search": {
+      "post": {
+        "tags": [
+          "Chat"
+        ],
+        "summary": "Search file contents inside an owned session workspace",
+        "operationId": "searchChatFiles",
+        "x-astrbot-scope": "chat",
+        "description": "Requires current account ownership of the persisted WebChat session or thread.\n\n**Required scope:** `chat`",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatWorkspaceSearchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Ok"
+          }
+        }
+      }
+    },
+    "/api/v1/chat/file-name-search": {
+      "post": {
+        "tags": [
+          "Chat"
+        ],
+        "summary": "Match file names inside an owned session workspace",
+        "operationId": "searchChatFileNames",
+        "x-astrbot-scope": "chat",
+        "description": "Requires current account ownership of the persisted WebChat session or thread.\n\n**Required scope:** `chat`",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatWorkspaceSearchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Ok"
+          }
+        }
+      }
+    },
+    "/api/v1/chat/file-write": {
+      "post": {
+        "tags": [
+          "Chat"
+        ],
+        "summary": "Save editor text into an owned session workspace file",
+        "operationId": "writeChatFile",
+        "x-astrbot-scope": "chat",
+        "description": "Requires current account ownership of the persisted WebChat session or thread. Preserves encoding, BOM and dominant newlines and returns the latest revision on conflict.\n\n**Required scope:** `chat`",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatFileWriteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Ok"
+          }
+        }
+      }
+    },
+    "/api/v1/chat/file-rename": {
+      "post": {
+        "tags": [
+          "Chat"
+        ],
+        "summary": "Rename a file in an owned session workspace directory",
+        "operationId": "renameChatFile",
+        "x-astrbot-scope": "chat",
+        "description": "Requires current account ownership of the persisted WebChat session or thread.\n\n**Required scope:** `chat`",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatFileRenameRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Ok"
+          }
+        }
+      }
+    },
+    "/api/v1/chat/file-remove": {
+      "post": {
+        "tags": [
+          "Chat"
+        ],
+        "summary": "Move a workspace file to the system recycle bin",
+        "operationId": "removeChatFile",
+        "x-astrbot-scope": "chat",
+        "description": "Requires current account ownership of the persisted WebChat session or thread. Failures never fall back to permanent deletion.\n\n**Required scope:** `chat`",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatFileRemoveRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Ok"
+          }
+        }
+      }
+    },
+    "/api/v1/chat/docs": {
+      "post": {
+        "tags": [
+          "Chat"
+        ],
+        "summary": "Create or overwrite a Markdown document in an owned workspace",
+        "operationId": "createChatDoc",
+        "x-astrbot-scope": "chat",
+        "description": "Requires current account ownership of the persisted WebChat session or thread.\n\n**Required scope:** `chat`",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatDocWriteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Ok"
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "Chat"
+        ],
+        "summary": "Rename or move a Markdown document in an owned workspace",
+        "operationId": "renameChatDoc",
+        "x-astrbot-scope": "chat",
+        "description": "Requires current account ownership of the persisted WebChat session or thread.\n\n**Required scope:** `chat`",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatDocRenameRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Ok"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Chat"
+        ],
+        "summary": "Move a Markdown document to the system recycle bin",
+        "operationId": "deleteChatDoc",
+        "x-astrbot-scope": "chat",
+        "description": "Requires current account ownership of the persisted WebChat session or thread. Failures never fall back to permanent deletion.\n\n**Required scope:** `chat`",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatDocDeleteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Ok"
+          }
+        }
+      }
+    },
+    "/api/v1/chat/host-file-write": {
+      "post": {
+        "tags": [
+          "Chat"
+        ],
+        "summary": "Save an administrator-managed host text file by disk revision",
+        "operationId": "writeHostFile",
+        "x-astrbot-scope": "chat",
+        "description": "Administrator only. Preserves encoding, BOM and dominant newlines and returns the latest revision on conflict.\n\n**Required scope:** `chat`",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatHostFileWriteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Ok"
+          }
+        }
+      }
+    },
+    "/api/v1/chat/host-file-manage": {
+      "post": {
+        "tags": [
+          "Chat"
+        ],
+        "summary": "Rename or recycle an administrator-managed host file",
+        "operationId": "manageHostFile",
+        "x-astrbot-scope": "chat",
+        "description": "Administrator only. Trash failures never fall back to permanent deletion.\n\n**Required scope:** `chat`",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatHostFileManageRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Ok"
+          }
+        }
+      }
+    },
     "/api/v1/chat/file-access-mode": {
       "get": {
         "tags": [
@@ -8811,6 +9067,109 @@
         },
         "description": "**Required scope:** `config`"
       }
+    },
+    "/api/v1/workflows/{asset_id}/runs": {
+      "post": {
+        "tags": [
+          "Agent Teams workflows"
+        ],
+        "summary": "Start an authorized fixed workflow version",
+        "operationId": "start_public_workflow_api_v1_workflows__asset_id__runs_post",
+        "description": "The API key needs an explicit grant for this asset and exact published version. The request ID is scoped to the key. Retrying it with the same effective inputs returns the original root run.\n\n**Required scope:** `workflow`",
+        "x-astrbot-scope": "workflow",
+        "parameters": [
+          {
+            "name": "asset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkflowApiStartRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Committed root run and restricted result projection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowApiRunResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/WorkflowValidationFailure"
+          },
+          "401": {
+            "description": "Invalid or missing API key"
+          },
+          "403": {
+            "description": "Insufficient scope or Dashboard-only inputs or resources"
+          },
+          "404": {
+            "description": "Workflow version not granted to this key"
+          },
+          "409": {
+            "description": "Changed payload under the same request ID or deleted asset"
+          },
+          "422": {
+            "description": "Invalid request envelope"
+          }
+        }
+      }
+    },
+    "/api/v1/workflows/runs/{run_id}": {
+      "get": {
+        "tags": [
+          "Agent Teams workflows"
+        ],
+        "summary": "Read the root run started by this API key",
+        "operationId": "get_public_workflow_run_api_v1_workflows_runs__run_id__get",
+        "description": "Returns status and the published result when complete. Requires the original API key and a current grant for the same fixed version.\n\n**Required scope:** `workflow`",
+        "x-astrbot-scope": "workflow",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Restricted root status and result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowApiRunResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid or missing API key"
+          },
+          "403": {
+            "description": "Insufficient scope"
+          },
+          "404": {
+            "description": "Run or fixed version not available to this key"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -8839,6 +9198,16 @@
       }
     },
     "responses": {
+      "WorkflowValidationFailure": {
+        "description": "Workflow validation failed",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/WorkflowValidationError"
+            }
+          }
+        }
+      },
       "ChatSessionCreationRelations": {
         "description": "Authorized conversation creation relationships.",
         "content": {
@@ -10265,6 +10634,252 @@
           }
         }
       },
+      "ChatWorkspaceSearchRequest": {
+        "type": "object",
+        "required": [
+          "umo",
+          "pattern"
+        ],
+        "properties": {
+          "umo": {
+            "type": "string"
+          },
+          "worktree": {
+            "type": "string",
+            "nullable": true
+          },
+          "pattern": {
+            "type": "string"
+          },
+          "path_filter": {
+            "type": "string",
+            "nullable": true
+          },
+          "glob_filter": {
+            "type": "string",
+            "nullable": true
+          },
+          "case_sensitive": {
+            "type": "boolean",
+            "default": false
+          },
+          "regex": {
+            "type": "boolean",
+            "default": false
+          },
+          "max_results": {
+            "type": "integer",
+            "default": 200
+          },
+          "context_chars": {
+            "type": "integer",
+            "default": 60
+          }
+        }
+      },
+      "ChatFileWriteRequest": {
+        "type": "object",
+        "required": [
+          "umo",
+          "path",
+          "content"
+        ],
+        "properties": {
+          "umo": {
+            "type": "string"
+          },
+          "worktree": {
+            "type": "string",
+            "nullable": true
+          },
+          "path": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          },
+          "base_revision": {
+            "type": "string"
+          },
+          "encoding": {
+            "type": "string"
+          },
+          "newline": {
+            "type": "string"
+          }
+        }
+      },
+      "ChatFileRenameRequest": {
+        "type": "object",
+        "required": [
+          "umo",
+          "path",
+          "new_name"
+        ],
+        "properties": {
+          "umo": {
+            "type": "string"
+          },
+          "worktree": {
+            "type": "string",
+            "nullable": true
+          },
+          "path": {
+            "type": "string"
+          },
+          "new_name": {
+            "type": "string"
+          }
+        }
+      },
+      "ChatFileRemoveRequest": {
+        "type": "object",
+        "required": [
+          "umo",
+          "path"
+        ],
+        "properties": {
+          "umo": {
+            "type": "string"
+          },
+          "worktree": {
+            "type": "string",
+            "nullable": true
+          },
+          "path": {
+            "type": "string"
+          }
+        }
+      },
+      "ChatDocWriteRequest": {
+        "type": "object",
+        "required": [
+          "umo",
+          "path",
+          "content"
+        ],
+        "properties": {
+          "umo": {
+            "type": "string"
+          },
+          "worktree": {
+            "type": "string",
+            "nullable": true
+          },
+          "path": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          },
+          "base_revision": {
+            "type": "string"
+          },
+          "encoding": {
+            "type": "string"
+          },
+          "newline": {
+            "type": "string"
+          }
+        }
+      },
+      "ChatDocRenameRequest": {
+        "type": "object",
+        "required": [
+          "umo",
+          "path",
+          "new_path"
+        ],
+        "properties": {
+          "umo": {
+            "type": "string"
+          },
+          "worktree": {
+            "type": "string",
+            "nullable": true
+          },
+          "path": {
+            "type": "string"
+          },
+          "new_path": {
+            "type": "string"
+          }
+        }
+      },
+      "ChatDocDeleteRequest": {
+        "type": "object",
+        "required": [
+          "umo",
+          "path"
+        ],
+        "properties": {
+          "umo": {
+            "type": "string"
+          },
+          "worktree": {
+            "type": "string",
+            "nullable": true
+          },
+          "path": {
+            "type": "string"
+          }
+        }
+      },
+      "ChatHostFileWriteRequest": {
+        "type": "object",
+        "required": [
+          "umo",
+          "path",
+          "content",
+          "base_revision"
+        ],
+        "properties": {
+          "umo": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          },
+          "base_revision": {
+            "type": "string"
+          },
+          "encoding": {
+            "type": "string"
+          },
+          "newline": {
+            "type": "string"
+          }
+        }
+      },
+      "ChatHostFileManageRequest": {
+        "type": "object",
+        "required": [
+          "umo",
+          "path",
+          "operation"
+        ],
+        "properties": {
+          "umo": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "rename",
+              "trash"
+            ]
+          },
+          "new_name": {
+            "type": "string"
+          }
+        }
+      },
       "ChatProjectRequest": {
         "type": "object",
         "properties": {
@@ -11087,6 +11702,141 @@
           }
         },
         "additionalProperties": true
+      },
+      "WorkflowValidationError": {
+        "type": "object",
+        "required": [
+          "status",
+          "message",
+          "data"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "error"
+          },
+          "message": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "required": [
+              "fields"
+            ],
+            "properties": {
+              "fields": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/WorkflowFieldDiagnostic"
+                }
+              }
+            }
+          }
+        }
+      },
+      "WorkflowFieldDiagnostic": {
+        "type": "object",
+        "required": [
+          "path",
+          "code",
+          "message"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Definition path, including task index and input alias for input port errors."
+          },
+          "code": {
+            "type": "string",
+            "description": "Port diagnostics include REQUIRED, REFERENCE, INCOMPATIBLE, UNREACHABLE_DATA, and CYCLE."
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "WorkflowApiStartRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "version",
+          "request_id"
+        ],
+        "properties": {
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "request_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^\\S+$",
+            "description": "Unique identity for one explicit launch by this API key."
+          },
+          "inputs": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      },
+      "WorkflowApiRunResponse": {
+        "type": "object",
+        "required": [
+          "status",
+          "data"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "ok"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "data": {
+            "type": "object",
+            "required": [
+              "run_id",
+              "asset_id",
+              "asset_version",
+              "status",
+              "result"
+            ],
+            "properties": {
+              "run_id": {
+                "type": "string"
+              },
+              "asset_id": {
+                "type": "string"
+              },
+              "asset_version": {
+                "type": "integer"
+              },
+              "status": {
+                "type": "string"
+              },
+              "result": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        }
       },
       "ChatSessionCompletion": {
         "type": "object",

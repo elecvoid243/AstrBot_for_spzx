@@ -138,6 +138,28 @@ These paths use the current default sidebar. If you customized it, open `Setting
 
 Old log, trace, conversation, and statistics URLs still redirect to the corresponding tabs. Agent runners are now saved in each profile; they are no longer created as model providers. See [Agent Runners](./agent-runner.md) for the setup steps.
 
+### Workbench API entry migration
+
+The ChatUI workbench file, document, Git, terminal and file-reference features are
+served by AstrBot core directly instead of the SPCODE plugin. The plugin no
+longer registers those routes, and the core validates every read and write
+against the owned conversation.
+
+| Previous plugin entry | Current core entry |
+| --- | --- |
+| `/spcode/file-browser`, `/spcode/file-binary`, `/spcode/file-search`, `/spcode/file-name-search` | `/api/v1/chat/file-browser`, `/api/v1/chat/file-binary`, `/api/v1/chat/file-search`, `/api/v1/chat/file-name-search` |
+| `/spcode/file-write`, `/spcode/file-rename`, `/spcode/file-remove` | `/api/v1/chat/file-write`, `/api/v1/chat/file-rename`, `/api/v1/chat/file-remove` |
+| `/spcode/file-remove/restore` (previous deleted-file restore alias, removed) | `/api/v1/chat/file-changes/restore-removed` |
+| `/spcode/docs` | `/api/v1/chat/docs` |
+| `/spcode/git-*` (status, history, branches, writes and remotes) | `/api/v1/chat/git-*`; remote writes are administrator only |
+| `/spcode/btw` | `/api/v1/chat/btw` |
+| `/spcode/terminal/*` | `/api/v1/chat/terminal/*`, administrator only |
+
+The plugin keeps the capabilities that were not migrated: code check, code
+format, codegraph, vivado and operation progress. They need an enabled SPCode
+plugin; while it is disabled the ChatUI hides the code check and format buttons
+and every other workbench feature keeps working.
+
 ## Accessing the Admin Panel
 
 See [Agent Teams role templates](./agent-team-roles.md) for direct resource selection, inheritance previews and versioned saving.
@@ -290,11 +312,11 @@ The same ownership rules apply to an administrator's everyday Chat use.
 Update the spcode and Browser Use plugins together with the host when using
 these extensions. The host accepts only the actual handlers that advertise the
 ownership guard; an older installed handler cannot gain access through the same
-URL. The old `/api/plug/…` entry points use the same checks. The deleted-file
-restore alias delegates to the core's exact-record check. spcode filesystem
-consumption stays inside the owned conversation's resolved workspace; its
+URL. The old `/api/plug/…` entry points use the same checks. Core workbench file
+operations stay inside the owned conversation's resolved workspace; its
 home/drive shortcuts point to that workspace. Git revision exports download as
-owned attachments. Ordinary accounts do not gain plugin management, global
+owned attachments. spcode's code check and format stay inside the same
+workspace. Ordinary accounts do not gain plugin management, global
 service status, arbitrary server-file browsing or permission-root editing.
 
 | Previous entry or behavior | Current account-aware behavior |
@@ -328,9 +350,9 @@ links do not read files.
 
 ![A file reference opens current source lines in the existing pane](./images/file-reference-preview.png)
 
-File references use authenticated spcode
-services with the trusted conversation identity and resolved workspace. Install or enable spcode if
-the pane asks for it. Missing, unreadable, unsupported, oversized files and invalid
+File references read the owned conversation's workspace through core
+workbench endpoints, so they no longer depend on the SPCODE plugin. Missing,
+unreadable, unsupported, oversized files and invalid
 line ranges display an explicit state; an invalid range is not highlighted.
 Markdown references with a line target show source text so line numbers remain
 meaningful. The existing project Files, Git, Documents, Terminal and Browser
@@ -354,7 +376,7 @@ Binary previews retain the existing extension/MIME whitelist and 50 MiB limit;
 source text retains its 5 MiB limit. Encoded spaces, Chinese names, `#` and `%`
 refer to the actual filename. Reopening a citation reads current disk bytes.
 Changing targets cancels or ignores old byte/parse requests and releases image
-URLs and PDF tasks. spcode must remain enabled for both metadata and bytes.
+URLs and PDF tasks. Core workbench endpoints serve both metadata and bytes.
 
 ![A real PDF citation in the existing file pane](./images/file-reference-rich-preview.png)
 
@@ -492,7 +514,7 @@ Write project rules in `AGENTS.md` at the project root. AstrBot uses the corresp
 
 Built-in file tools load `AGENTS.md` along each target path starting at the selected project root. Parent rules still apply, with the closest rule winning each conflict. Reads return newly discovered instructions alongside the file. A write, edit or deletion pauses when new instructions appear so the agent can review and resubmit. A multi-file patch pauses as a unit. After context compression, missing instructions reload on demand. Changes refresh the instructions and confirmed deletion retires them. A temporary read failure triggers a warning and uses a cached copy if available. Otherwise AstrBot skips that file and retries on next access. Shell and Python skip these subdirectory checks.
 
-If you use SPCode, upgrade AstrBot and SPCode together. The workbench backend now runs in AstrBot core, so file, document, terminal and Git operations no longer need the plugin. SPCode keeps the code check and format actions and its LLM tools. Remote Git operations (pull, push and remote addresses) are administrator only. Mixing the old plugin with the new core may cause compatibility problems.
+If you use SPCode, upgrade AstrBot and SPCode together. The workbench backend now runs in AstrBot core, so file, document, terminal and Git operations no longer need the plugin. SPCode keeps the code check and format actions and its LLM tools; while SPCode is disabled the ChatUI hides the code check and format buttons, and every other workbench feature keeps working. Remote Git operations (pull, push and remote addresses) are administrator only. Mixing the old plugin with the new core may cause compatibility problems.
 
 | Previous entry or setting | Current action |
 | --- | --- |
@@ -756,7 +778,7 @@ Closing the panel, opening a file, switching conversations, or leaving the chat 
 
 Agent file citations in side chats use the same host-absolute Markdown links and existing file pane as the main chat. Click a citation to hide the side chat, read the current file and highlight any valid source-line range. The file stays at its original absolute location after project or worktree changes. Viewing it does not change the Agent's project, execution directory or permissions. Reopen the side chat from the menu to continue.
 
-Before a switch would leave unsaved edits, choose **Save and open**, **Discard and open**, or **Cancel**. Cancellation, failed saves and conflicts keep the editor and draft in place. Missing files, unreadable targets and invalid line ranges show feedback in the file pane. If spcode is unavailable, enable the plugin and retry the citation.
+Before a switch would leave unsaved edits, choose **Save and open**, **Discard and open**, or **Cancel**. Cancellation, failed saves and conflicts keep the editor and draft in place. Missing files, unreadable targets and invalid line ranges show feedback in the file pane. Retry the citation after fixing the reported problem.
 
 ![Side-chat citation opens the existing file pane and source lines](./images/side-chat-file-pane.png)
 

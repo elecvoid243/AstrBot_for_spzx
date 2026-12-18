@@ -19,3 +19,5 @@
 SPCode 移除整个 `/agentsmd` 指令组，包括 `init`、`update`、`load` 和 `unload`。第一阶段不在本体中重新提供这些指令。加载项目时不自动生成或修改 `AGENTS.md`。
 
 已有规范的发现、加载、刷新和失效由本体按[目录规范的加载规则](0006-load-directory-instructions-on-demand.md)自动管理，无需安装 SPCode。
+
+第二阶段迁移范围由 [ADR 0008](0008-migrate-chatui-workbench-backend-into-core.md) 扩展，包含文件工作区后端、评审注释、终端页、`btw` 与 Git；工作区迁移时的同步升级原则继续适用。

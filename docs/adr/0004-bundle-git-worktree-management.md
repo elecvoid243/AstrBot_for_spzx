@@ -47,3 +47,5 @@
 AstrBot 可使用发布包随附的 Git 或系统已安装的 Git。ChatUI 首次加载或恢复项目时检测后端能否运行 Git，单纯打开聊天界面不触发检测。
 
 后端找不到 Git 时，ChatUI 弹出错误提示，说明 AstrBot 所在环境缺少 Git、受影响的功能和安装或检查环境变量的建议。同一次使用 ChatUI 期间不重复弹窗。其他工作区功能仍可使用，但无法验证的已激活工作树仍按[工作树失效规则](0003-activate-git-worktrees-per-session.md#工作树失效)处理。Git 可用但当前目录不属于 Git 仓库时，不显示缺少 Git 的错误。
+
+本记录中「提交、合并、远程同步等其他 Git 功能暂由 SPCode 提供」的边界已由 [ADR 0008](0008-migrate-chatui-workbench-backend-into-core.md) 取代。

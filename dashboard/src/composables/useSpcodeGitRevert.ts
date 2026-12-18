@@ -1,8 +1,8 @@
 // Author: elecvoid243
 // Date: 2026-07-17
-// API: docs/api/webapi-git-revert-api.md (plugin v2.17.0)
+// API: POST /api/v1/chat/git-revert (core, migrated from plugin v2.17.0)
 //
-// Vue composable wrapping POST /spcode/git-revert. Lifecycle mirrors
+// Vue composable wrapping POST /api/v1/chat/git-revert. Lifecycle mirrors
 // useSpcodeGitCommit.ts: a single in-flight call (the user confirms
 // one revert at a time from the History view), one boolean state
 // surface, abort-on-reentry, dispose on unmount.
@@ -13,7 +13,7 @@
 // `no_edit: true` and the caller only supplies the ref.
 
 import { ref } from "vue";
-import { pluginExtensionApi } from "@/api/v1";
+import { chatGitApi } from "@/api/v1";
 
 export interface UseSpcodeGitRevert {
   isReverting: import("vue").Ref<boolean>;
@@ -52,8 +52,8 @@ export function useSpcodeGitRevert(): UseSpcodeGitRevert {
     abortController = new AbortController();
     isReverting.value = true;
     try {
-      const resp = await pluginExtensionApi.post<unknown>(
-        "spcode/git-revert",
+      const resp = await chatGitApi.post<unknown>(
+        "chat/git-revert",
         {
           ref: params.ref,
           // Headless endpoint: the editor must never open; the backend

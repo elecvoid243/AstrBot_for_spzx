@@ -168,6 +168,63 @@ PROJECT_THREAD_OPERATIONS = {
         {"file", "patch_text", "scope", "umo", "worktree"},
         {"umo", "worktree"},
     ),
+    "post_chat_git_merge": (
+        {"source", "message", "no_ff", "ff_only", "squash", "umo", "worktree"},
+        {"umo", "worktree"},
+    ),
+    "post_chat_git_cherry_pick": (
+        {"ref", "mainline", "umo", "worktree"},
+        {"umo", "worktree"},
+    ),
+    "post_chat_git_revert": (
+        {"ref", "no_edit", "umo", "worktree"},
+        {"umo", "worktree"},
+    ),
+    "post_chat_git_reset": (
+        {"ref", "mode", "umo", "worktree"},
+        {"umo", "worktree"},
+    ),
+    "post_chat_git_squash": (
+        {"commits", "message", "umo", "worktree"},
+        {"umo", "worktree"},
+    ),
+    "get_chat_git_conflict_status": (set(), {"umo", "worktree"}),
+    "post_chat_git_conflict_resolve": (
+        {
+            "all",
+            "choice",
+            "content",
+            "file",
+            "hunks",
+            "index",
+            "resolution",
+            "umo",
+            "worktree",
+        },
+        {"umo", "worktree"},
+    ),
+    "post_chat_git_conflict_continue": (
+        {"message", "umo", "worktree"},
+        {"umo", "worktree"},
+    ),
+    "post_chat_git_conflict_abort": ({"umo", "worktree"}, {"umo", "worktree"}),
+    "get_chat_git_stash": (set(), {"umo", "worktree"}),
+    "post_chat_git_stash": (
+        {"index", "message", "umo", "worktree"},
+        {"umo", "worktree"},
+    ),
+    "post_chat_git_stash_pop": (
+        {"index", "message", "umo", "worktree"},
+        {"umo", "worktree"},
+    ),
+    "post_chat_git_stash_drop": (
+        {"index", "message", "umo", "worktree"},
+        {"umo", "worktree"},
+    ),
+    "post_chat_git_tag_create": (
+        {"tag", "rev", "umo", "worktree"},
+        {"umo", "worktree"},
+    ),
     "search_chat_files": (
         {
             "pattern",

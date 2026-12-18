@@ -1,13 +1,13 @@
 // Author: elecvoid243 @ 2026-08-01
 // Spec: docs/superpowers/specs/2026-08-01-git-merge-cherrypick-conflict-frontend-design.md §3.3
 //
-// Vue composable wrapping POST /spcode/git-merge and
-// POST /spcode/git-cherry-pick. Stateless-mutation pattern mirroring
+// Vue composable wrapping POST /api/v1/chat/git-merge and
+// POST /api/v1/chat/git-cherry-pick. Stateless-mutation pattern mirroring
 // useSpcodeGitCommit: one in-flight call per operation, a busy ref per
 // operation, reason codes surfaced verbatim for the caller to classify.
 
 import { ref, type Ref } from "vue";
-import { pluginExtensionApi } from "@/api/v1";
+import { chatGitApi } from "@/api/v1";
 import { useSpcodeSession } from "@/composables/useSpcodeSession";
 import {
   parseSpcodeGitMerge,
@@ -60,8 +60,8 @@ export function useSpcodeGitMerge(): UseSpcodeGitMerge {
     mergeAbort = new AbortController();
     isMerging.value = true;
     try {
-      const resp = await pluginExtensionApi.post<unknown>(
-        "spcode/git-merge",
+      const resp = await chatGitApi.post<unknown>(
+        "chat/git-merge",
         {
           umo,
           ...(params.worktree ? { worktree: params.worktree } : {}),
@@ -99,8 +99,8 @@ export function useSpcodeGitMerge(): UseSpcodeGitMerge {
     pickAbort = new AbortController();
     isCherryPicking.value = true;
     try {
-      const resp = await pluginExtensionApi.post<unknown>(
-        "spcode/git-cherry-pick",
+      const resp = await chatGitApi.post<unknown>(
+        "chat/git-cherry-pick",
         {
           umo,
           ...(params.worktree ? { worktree: params.worktree } : {}),

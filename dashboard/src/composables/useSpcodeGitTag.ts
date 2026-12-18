@@ -1,14 +1,14 @@
 // Author: elecvoid243
 // Date: 2026-09-12
 //
-// Vue composable wrapping POST /spcode/git-tag-create. Used by the
+// Vue composable wrapping POST /api/v1/chat/git-tag-create. Used by the
 // commit flow (2026-09-12): after a successful commit the sidebar pins
 // the requested tag to the exact new SHA (`rev`), so the tag cannot
 // land on a different commit if HEAD moves between the two calls.
 // Lifecycle mirrors useSpcodeGitCommit.ts (single in-flight call).
 
 import { ref } from "vue";
-import { pluginExtensionApi } from "@/api/v1";
+import { chatGitApi } from "@/api/v1";
 import {
   parseSpcodeGitTagCreate,
   type SpcodeTagCreateSnapshot,
@@ -43,8 +43,8 @@ export function useSpcodeGitTag(): UseSpcodeGitTag {
     abortController = new AbortController();
     isCreating.value = true;
     try {
-      const resp = await pluginExtensionApi.post<unknown>(
-        "spcode/git-tag-create",
+      const resp = await chatGitApi.post<unknown>(
+        "chat/git-tag-create",
         {
           tag: params.tag,
           ...(params.rev ? { rev: params.rev } : {}),

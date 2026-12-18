@@ -1,8 +1,8 @@
 // Author: elecvoid243
 // Date: 2026-09-09
-// API: docs/api/webapi-git-reset-api.md (plugin v2.27.0)
+// API: POST /api/v1/chat/git-reset (core, migrated from plugin v2.27.0)
 //
-// Vue composable wrapping POST /spcode/git-reset. Lifecycle mirrors
+// Vue composable wrapping POST /api/v1/chat/git-reset. Lifecycle mirrors
 // useSpcodeGitRevert.ts: a single in-flight call (the user confirms
 // one reset at a time from the History view), one boolean state
 // surface, abort-on-reentry, dispose on unmount.
@@ -14,7 +14,7 @@
 // SHA from the log row plus the confirmed mode (soft/mixed/hard).
 
 import { ref } from "vue";
-import { pluginExtensionApi } from "@/api/v1";
+import { chatGitApi } from "@/api/v1";
 
 export type GitResetMode = "soft" | "mixed" | "hard";
 
@@ -57,8 +57,8 @@ export function useSpcodeGitReset(): UseSpcodeGitReset {
     abortController = new AbortController();
     isResetting.value = true;
     try {
-      const resp = await pluginExtensionApi.post<unknown>(
-        "spcode/git-reset",
+      const resp = await chatGitApi.post<unknown>(
+        "chat/git-reset",
         {
           ref: params.ref,
           mode: params.mode,

@@ -6,7 +6,7 @@ import { mount } from "@vue/test-utils";
 
 const mockPost = vi.fn();
 vi.mock("@/api/v1", () => ({
-  pluginExtensionApi: {
+  chatGitApi: {
     post: (...args: unknown[]) => mockPost(...args),
   },
 }));
@@ -66,7 +66,7 @@ describe("useSpcodeGitSquash", () => {
       expect(r.snapshot.filesTouched).toEqual(["a.ts"]);
     }
     const [endpoint, body] = mockPost.mock.calls[0];
-    expect(endpoint).toBe("spcode/git-squash");
+    expect(endpoint).toBe("chat/git-squash");
     expect(body).toEqual({
       commits: ["c".repeat(40), "d".repeat(40)],
       message: "combined",

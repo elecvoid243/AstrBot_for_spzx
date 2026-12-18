@@ -13,7 +13,7 @@ vi.mock("../useSpcodeProjectStatus", () => ({
 
 const mockPost = vi.fn();
 vi.mock("@/api/v1", () => ({
-  pluginExtensionApi: {
+  chatGitApi: {
     post: (...args: unknown[]) => mockPost(...args),
   },
 }));
@@ -62,7 +62,7 @@ describe("useSpcodeGitMerge", () => {
     expect(isMerging.value).toBe(false);
     expect(r.ok).toBe(true);
     const [endpoint, body] = mockPost.mock.calls[0];
-    expect(endpoint).toBe("spcode/git-merge");
+    expect(endpoint).toBe("chat/git-merge");
     expect(body).toMatchObject({
       umo: "umo-test",
       worktree: "D:/repo",
@@ -119,7 +119,7 @@ describe("useSpcodeGitMerge", () => {
     const r = await cherryPick({ ref: "abc", mainline: 1 });
     expect(r.ok).toBe(true);
     const [endpoint, body] = mockPost.mock.calls[0];
-    expect(endpoint).toBe("spcode/git-cherry-pick");
+    expect(endpoint).toBe("chat/git-cherry-pick");
     expect(body).toMatchObject({ umo: "umo-test", ref: "abc", mainline: 1 });
     expect(body).not.toHaveProperty("worktree");
   });

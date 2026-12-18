@@ -7,7 +7,7 @@
 // immediate refresh on success so the banner stays truthful.
 
 import { ref, watch, toValue, type MaybeRef, type Ref } from "vue";
-import { pluginExtensionApi } from "@/api/v1";
+import { chatGitApi } from "@/api/v1";
 import { useSpcodeSession } from "@/composables/useSpcodeSession";
 import {
   parseSpcodeConflictStatus,
@@ -82,8 +82,8 @@ export function useSpcodeGitConflict(
     const etag = etagMap.get(key);
     const worktree = toValue(worktreeRef);
     try {
-      const resp = await pluginExtensionApi.get<unknown>(
-        "spcode/git-conflict-status",
+      const resp = await chatGitApi.get<unknown>(
+        "chat/git-conflict-status",
         {
           params: { umo, ...(worktree ? { worktree } : {}) },
           headers: etag ? { "If-None-Match": etag } : {},
@@ -155,7 +155,7 @@ export function useSpcodeGitConflict(
     mutationAbort = new AbortController();
     const worktree = toValue(worktreeRef);
     try {
-      const resp = await pluginExtensionApi.post<unknown>(
+      const resp = await chatGitApi.post<unknown>(
         endpoint,
         { umo, ...(worktree ? { worktree } : {}), ...extraBody },
         { signal: mutationAbort.signal },
@@ -174,7 +174,7 @@ export function useSpcodeGitConflict(
 
   async function resolve(params: SpcodeResolveParams): Promise<SpcodeResolveResult> {
     return (await runMutation(
-      "spcode/git-conflict-resolve",
+      "chat/git-conflict-resolve",
       buildResolveBody(params),
       parseSpcodeConflictResolve,
     )) as SpcodeResolveResult;
@@ -182,7 +182,7 @@ export function useSpcodeGitConflict(
 
   async function continueOp(message?: string): Promise<SpcodeConflictActionResult> {
     return (await runMutation(
-      "spcode/git-conflict-continue",
+      "chat/git-conflict-continue",
       message ? { message } : {},
       parseSpcodeConflictContinue,
     )) as SpcodeConflictActionResult;
@@ -190,7 +190,7 @@ export function useSpcodeGitConflict(
 
   async function abort(): Promise<SpcodeConflictActionResult> {
     return (await runMutation(
-      "spcode/git-conflict-abort",
+      "chat/git-conflict-abort",
       {},
       parseSpcodeConflictAbort,
     )) as SpcodeConflictActionResult;

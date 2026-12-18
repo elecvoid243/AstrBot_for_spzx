@@ -17,7 +17,7 @@ vi.mock("../useSpcodeProjectStatus", () => ({
 const mockGet = vi.fn();
 const mockPost = vi.fn();
 vi.mock("@/api/v1", () => ({
-  pluginExtensionApi: {
+  chatGitApi: {
     get: (...args: unknown[]) => mockGet(...args),
     post: (...args: unknown[]) => mockPost(...args),
   },
@@ -99,7 +99,7 @@ describe("useSpcodeGitStash", () => {
       expect(stash.files[1].untracked).toBe(true);
     }
     const [endpoint, config] = mockGet.mock.calls[0];
-    expect(endpoint).toBe("spcode/git-stash");
+    expect(endpoint).toBe("chat/git-stash");
     expect(config.params).toEqual({ umo: "umo-test", worktree: "D:/repo" });
   });
 
@@ -134,7 +134,7 @@ describe("useSpcodeGitStash", () => {
       expect(r.snapshot.stashCount).toBe(2);
     }
     const [endpoint, body] = mockPost.mock.calls[0];
-    expect(endpoint).toBe("spcode/git-stash");
+    expect(endpoint).toBe("chat/git-stash");
     expect(body).toEqual({ message: "wip", worktree: "D:/repo", umo: "umo-test" });
   });
 
@@ -188,7 +188,7 @@ describe("useSpcodeGitStash", () => {
     expect(mockPost).not.toHaveBeenCalled();
   });
 
-  // ── pop (POST /spcode/git-stash-pop) ──────────────────────────
+  // ── pop (POST /chat/git-stash-pop) ──────────────────────────
 
   it("pop() posts the index and parses success", async () => {
     mockPost.mockResolvedValueOnce({
@@ -222,7 +222,7 @@ describe("useSpcodeGitStash", () => {
       expect(r.snapshot.stashCount).toBe(1);
     }
     const [endpoint, body] = mockPost.mock.calls[0];
-    expect(endpoint).toBe("spcode/git-stash-pop");
+    expect(endpoint).toBe("chat/git-stash-pop");
     expect(body).toEqual({ index: 1, worktree: "D:/repo" });
   });
 
@@ -268,7 +268,7 @@ describe("useSpcodeGitStash", () => {
     expect(popping.value).toBeNull();
   });
 
-  // ── drop (POST /spcode/git-stash-drop) ─────────────────────────
+  // ── drop (POST /chat/git-stash-drop) ─────────────────────────
 
   it("drop() posts the index and parses success", async () => {
     mockPost.mockResolvedValueOnce({
@@ -296,7 +296,7 @@ describe("useSpcodeGitStash", () => {
       expect(r.snapshot.stashCount).toBe(2);
     }
     const [endpoint, body] = mockPost.mock.calls[0];
-    expect(endpoint).toBe("spcode/git-stash-drop");
+    expect(endpoint).toBe("chat/git-stash-drop");
     expect(body).toEqual({ index: 0, umo: "u" });
   });
 

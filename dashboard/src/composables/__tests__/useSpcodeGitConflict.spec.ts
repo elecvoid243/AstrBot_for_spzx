@@ -14,7 +14,7 @@ vi.mock("../useSpcodeProjectStatus", () => ({
 const mockGet = vi.fn();
 const mockPost = vi.fn();
 vi.mock("@/api/v1", () => ({
-  pluginExtensionApi: {
+  chatGitApi: {
     get: (...args: unknown[]) => mockGet(...args),
     post: (...args: unknown[]) => mockPost(...args),
   },
@@ -97,7 +97,7 @@ describe("useSpcodeGitConflict", () => {
       expect(result.state.value.snapshot.conflictedFiles[0].threeWay.ours).toBe("x");
     }
     const [endpoint, cfg] = mockGet.mock.calls[0];
-    expect(endpoint).toBe("spcode/git-conflict-status");
+    expect(endpoint).toBe("chat/git-conflict-status");
     expect(cfg.params).toMatchObject({ umo: "umo-test", worktree: "D:/repo" });
   });
 
@@ -168,7 +168,7 @@ describe("useSpcodeGitConflict", () => {
     const r = await result.resolve({ mode: "whole", file: "a.ts", resolution: "ours" });
     expect(r.ok).toBe(true);
     const [endpoint, body] = mockPost.mock.calls[0];
-    expect(endpoint).toBe("spcode/git-conflict-resolve");
+    expect(endpoint).toBe("chat/git-conflict-resolve");
     expect(body).toMatchObject({
       umo: "umo-test",
       worktree: "D:/repo",
@@ -213,14 +213,14 @@ describe("useSpcodeGitConflict", () => {
     const { result } = withSetup(() => useSpcodeGitConflict(ref(null)));
     const rc = await result.continueOp("my message");
     expect(rc).toMatchObject({ ok: true, operation: "merge", commitSha: "c1" });
-    expect(mockPost.mock.calls[0][0]).toBe("spcode/git-conflict-continue");
+    expect(mockPost.mock.calls[0][0]).toBe("chat/git-conflict-continue");
     expect(mockPost.mock.calls[0][1]).toMatchObject({
       umo: "umo-test",
       message: "my message",
     });
     const ra = await result.abort();
     expect(ra.ok).toBe(true);
-    expect(mockPost.mock.calls[1][0]).toBe("spcode/git-conflict-abort");
+    expect(mockPost.mock.calls[1][0]).toBe("chat/git-conflict-abort");
     expect(mockPost.mock.calls[1][1]).not.toHaveProperty("message");
   });
 

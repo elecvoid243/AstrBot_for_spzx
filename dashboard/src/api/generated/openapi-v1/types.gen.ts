@@ -566,11 +566,46 @@ export type ChatGitBranchSwitchRequest = {
     detach?: boolean;
 };
 
+export type ChatGitCherryPickRequest = {
+    umo: string;
+    worktree?: (string) | null;
+    ref: string;
+    mainline?: (number) | null;
+};
+
 export type ChatGitCommitRequest = {
     umo: string;
     worktree?: (string) | null;
     message: string;
 };
+
+export type ChatGitConflictAbortRequest = {
+    umo: string;
+    worktree?: (string) | null;
+};
+
+export type ChatGitConflictContinueRequest = {
+    umo: string;
+    worktree?: (string) | null;
+    message?: string;
+};
+
+export type ChatGitConflictResolveRequest = {
+    umo: string;
+    worktree?: (string) | null;
+    file?: string;
+    all?: boolean;
+    hunks?: Array<{
+        index?: number;
+        choice?: 'ours' | 'theirs' | 'base';
+    }>;
+    choice?: string;
+    index?: number;
+    resolution?: 'ours' | 'theirs' | 'custom';
+    content?: string;
+};
+
+export type resolution = 'ours' | 'theirs' | 'custom';
 
 export type ChatGitFileExportRequest = {
     path: string;
@@ -593,6 +628,60 @@ export type ChatGitInitRequest = {
     initial_branch?: string;
     bare?: boolean;
     force?: boolean;
+};
+
+export type ChatGitMergeRequest = {
+    umo: string;
+    worktree?: (string) | null;
+    source: string;
+    message?: string;
+    no_ff?: boolean;
+    ff_only?: boolean;
+    squash?: boolean;
+};
+
+export type ChatGitResetRequest = {
+    umo: string;
+    worktree?: (string) | null;
+    ref: string;
+    mode?: 'soft' | 'mixed' | 'hard';
+};
+
+export type mode3 = 'soft' | 'mixed' | 'hard';
+
+export type ChatGitRevertRequest = {
+    umo: string;
+    worktree?: (string) | null;
+    ref?: string;
+    no_edit?: boolean;
+};
+
+export type ChatGitSquashRequest = {
+    umo: string;
+    worktree?: (string) | null;
+    commits: Array<(string)>;
+    message: string;
+};
+
+export type ChatGitStashIndexRequest = {
+    umo: string;
+    worktree?: (string) | null;
+    index?: number;
+    message?: string;
+};
+
+export type ChatGitStashRequest = {
+    umo: string;
+    worktree?: (string) | null;
+    message?: string;
+    index?: number;
+};
+
+export type ChatGitTagCreateRequest = {
+    umo: string;
+    worktree?: (string) | null;
+    tag: string;
+    rev?: string;
 };
 
 export type ChatHistoryContent = {
@@ -945,7 +1034,7 @@ export type ChatUiThinkingEffortPreset = {
     slider?: ChatUiThinkingEffortSlider;
 };
 
-export type mode3 = 'levels' | 'slider';
+export type mode4 = 'levels' | 'slider';
 
 /**
  * Full thinking-effort definition submitted by the ChatUI preset editor. `active_preset` is normalized to the first preset when it names nothing; omitting `value` keeps the stored selection.
@@ -1835,7 +1924,7 @@ export type RemoteExposureRequest = {
     session_ids?: Array<(string)>;
 };
 
-export type mode4 = 'all' | 'selected';
+export type mode5 = 'all' | 'selected';
 
 export type RemoteTextRequest = {
     text?: string;
@@ -2146,7 +2235,7 @@ export type TrialRunRequest = {
 
 export type kind5 = 'workflow' | 'autonomous';
 
-export type mode5 = 'full' | 'single' | 'partial';
+export type mode6 = 'full' | 'single' | 'partial';
 
 export type TrialSource = {
     content?: ({
@@ -4352,6 +4441,124 @@ export type PostChatGitBranchDeleteData = {
 export type PostChatGitBranchDeleteResponse = (SuccessEnvelope);
 
 export type PostChatGitBranchDeleteError = unknown;
+
+export type PostChatGitMergeData = {
+    body: ChatGitMergeRequest;
+};
+
+export type PostChatGitMergeResponse = (SuccessEnvelope);
+
+export type PostChatGitMergeError = unknown;
+
+export type PostChatGitCherryPickData = {
+    body: ChatGitCherryPickRequest;
+};
+
+export type PostChatGitCherryPickResponse = (SuccessEnvelope);
+
+export type PostChatGitCherryPickError = unknown;
+
+export type PostChatGitRevertData = {
+    body: ChatGitRevertRequest;
+};
+
+export type PostChatGitRevertResponse = (SuccessEnvelope);
+
+export type PostChatGitRevertError = unknown;
+
+export type PostChatGitResetData = {
+    body: ChatGitResetRequest;
+};
+
+export type PostChatGitResetResponse = (SuccessEnvelope);
+
+export type PostChatGitResetError = unknown;
+
+export type PostChatGitSquashData = {
+    body: ChatGitSquashRequest;
+};
+
+export type PostChatGitSquashResponse = (SuccessEnvelope);
+
+export type PostChatGitSquashError = unknown;
+
+export type GetChatGitConflictStatusData = {
+    query: {
+        umo: string;
+        worktree?: string;
+    };
+};
+
+export type GetChatGitConflictStatusResponse = (unknown);
+
+export type GetChatGitConflictStatusError = unknown;
+
+export type PostChatGitConflictResolveData = {
+    body: ChatGitConflictResolveRequest;
+};
+
+export type PostChatGitConflictResolveResponse = (SuccessEnvelope);
+
+export type PostChatGitConflictResolveError = unknown;
+
+export type PostChatGitConflictContinueData = {
+    body: ChatGitConflictContinueRequest;
+};
+
+export type PostChatGitConflictContinueResponse = (SuccessEnvelope);
+
+export type PostChatGitConflictContinueError = unknown;
+
+export type PostChatGitConflictAbortData = {
+    body: ChatGitConflictAbortRequest;
+};
+
+export type PostChatGitConflictAbortResponse = (SuccessEnvelope);
+
+export type PostChatGitConflictAbortError = unknown;
+
+export type GetChatGitStashData = {
+    query: {
+        umo: string;
+        worktree?: string;
+    };
+};
+
+export type GetChatGitStashResponse = (unknown);
+
+export type GetChatGitStashError = unknown;
+
+export type PostChatGitStashData = {
+    body: ChatGitStashRequest;
+};
+
+export type PostChatGitStashResponse = (SuccessEnvelope);
+
+export type PostChatGitStashError = unknown;
+
+export type PostChatGitStashPopData = {
+    body: ChatGitStashIndexRequest;
+};
+
+export type PostChatGitStashPopResponse = (SuccessEnvelope);
+
+export type PostChatGitStashPopError = unknown;
+
+export type PostChatGitStashDropData = {
+    body: ChatGitStashIndexRequest;
+};
+
+export type PostChatGitStashDropResponse = (SuccessEnvelope);
+
+export type PostChatGitStashDropError = unknown;
+
+export type PostChatGitTagCreateData = {
+    body: ChatGitTagCreateRequest;
+};
+
+export type PostChatGitTagCreateResponse = (SuccessEnvelope);
+
+export type PostChatGitTagCreateError = unknown;
 
 export type PostChatFileRestoreData = {
     body: ChatFileRestoreRequest;

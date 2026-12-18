@@ -16,6 +16,7 @@ from typing import Any
 from astrbot.core.git_exec import (
     GIT_DEFAULT_TIMEOUT_SECONDS,
     GIT_PROBE_TIMEOUT_SECONDS,
+    GIT_STASH_TIMEOUT_SECONDS,
     run_git_async,
 )
 from astrbot.core.git_workspace import GitWorkspace
@@ -27,6 +28,12 @@ from astrbot.core.workspace import (
     WorkspaceUnavailable,
     parse_webchat_umo,
     resolve_run_workspace,
+)
+from astrbot.core.workspace_file_preview import (
+    DEFAULT_TEXT_FILE_FORMAT,
+    decode_text_bytes,
+    detect_text_format,
+    encode_content,
 )
 
 logger = logging.getLogger(__name__)
@@ -89,6 +96,42 @@ STAGE_STDERR_TRUNCATE_BYTES = 1024
 COMMIT_STDERR_TRUNCATE_BYTES = 4096
 GIT_INIT_STDERR_TRUNCATE_BYTES = 4096
 DISCARD_HUNK_MAX_PATCH_BYTES = 256 * 1024
+
+# History, conflict, stash and tag endpoints.
+MAX_SQUASH_COMMITS = 100
+MAX_STASHES = 50
+MAX_TAG_LENGTH = 256
+MAX_CONFLICT_CONTENT_BYTES = 1 * 1024 * 1024
+MAX_HUNK_FILES = 20
+MAX_CONFLICT_FILE_BYTES = 1 * 1024 * 1024
+MAX_THREE_WAY_BYTES = 1 * 1024 * 1024
+STASH_LIST_FORMAT = "%gd%x00%H%x00%ct%x00%s"
+VALID_RESET_MODES = ("soft", "mixed", "hard")
+_CONTINUE_COMMANDS: dict[str, list[str]] = {
+    "cherry_pick": ["cherry-pick", "--continue", "--no-edit"],
+    "revert": ["revert", "--continue", "--no-edit"],
+    "rebase": [
+        "-c",
+        "core.editor=true",
+        "-c",
+        "sequence.editor=true",
+        "rebase",
+        "--continue",
+    ],
+}
+_ABORT_COMMANDS: dict[str, list[str]] = {
+    "merge": ["merge", "--abort"],
+    "cherry_pick": ["cherry-pick", "--abort"],
+    "revert": ["revert", "--abort"],
+    "rebase": ["rebase", "--abort"],
+}
+_SENTINEL_BY_OPERATION = {
+    "merge": "MERGE_HEAD",
+    "cherry_pick": "CHERRY_PICK_HEAD",
+    "revert": "REVERT_HEAD",
+    "rebase": "REBASE_HEAD",
+}
+_UNMERGED_XY = frozenset({"UU", "AA", "DD", "AU", "UA", "DU", "UD"})
 
 _STAGED_X = frozenset({"M", "A", "D", "R", "C", "T"})
 _WORKTREE_Y = frozenset({"M", "A", "D", "R", "C", "T"})
@@ -463,6 +506,31 @@ def _empty_diff_envelope(
 
 
 @dataclass
+class ConflictHunk:
+    """One conflict-marker region parsed from a conflicted file.
+
+    Attributes:
+        index: Zero-based hunk ordinal within the file.
+        start_line: One-based line number of the opening marker.
+        end_line: One-based line number of the closing marker.
+        ours: Text between the opening marker and the base or separator.
+        theirs: Text between the separator and the closing marker.
+        base: Base text for diff3 conflicts, otherwise None.
+        ours_label: Label after the opening marker.
+        theirs_label: Label after the closing marker.
+    """
+
+    index: int
+    start_line: int
+    end_line: int
+    ours: str
+    theirs: str
+    base: str | None
+    ours_label: str
+    theirs_label: str
+
+
+@dataclass
 class _PatchMeta:
     """Parsed metadata for one single-file unified patch.
 
@@ -580,6 +648,252 @@ def _classify_apply_failure(stderr: str) -> str:
     ):
         return "patch_check_failed"
     return "git_error"
+
+
+def _classify_merge_stderr(stderr: str, stdout: str = "") -> str:
+    """Map git merge failure output to the existing reason codes."""
+    combined = f"{stderr} {stdout}".lower()
+    if "already up to date" in combined or "already up-to-date" in combined:
+        return "merge_already_up_to_date"
+    if "conflict" in combined:
+        return "merge_conflict"
+    if "unrelated histories" in combined:
+        return "unrelated_histories"
+    if "not something we can merge" in combined or "unknown revision" in combined:
+        return "ref_not_found"
+    if "your local changes" in combined or "would be overwritten" in combined:
+        return "worktree_dirty"
+    classified = _classify_commit_error(stderr)
+    return classified if classified != "git_error" else "git_error"
+
+
+def _classify_cherry_pick_stderr(stderr: str) -> str:
+    """Map git cherry-pick failure output to the existing reason codes."""
+    text = (stderr or "").lower()
+    if "conflict" in text:
+        return "cherry_pick_conflict"
+    if "empty commit" in text or "now empty" in text:
+        return "cherry_pick_empty"
+    if "bad object" in text or "unknown revision" in text:
+        return "commit_not_found"
+    if "your local changes" in text or "would be overwritten" in text:
+        return "worktree_dirty"
+    classified = _classify_commit_error(stderr)
+    return classified if classified != "git_error" else "git_error"
+
+
+def _classify_revert_stderr(stderr: str) -> str:
+    """Map git revert failure output to the existing reason codes."""
+    classified = _classify_commit_error(stderr)
+    if classified != "git_error":
+        return classified
+    text = (stderr or "").lower()
+    if "merge conflict" in text or "conflict" in text:
+        return "revert_conflict"
+    if "nothing to revert" in text or "no changes" in text:
+        return "nothing_to_revert"
+    if "your local changes" in text or "would be overwritten" in text:
+        return "worktree_dirty"
+    return "git_error"
+
+
+def _classify_reset_stderr(stderr: str) -> str:
+    """Map git reset failure output to the existing reason codes."""
+    text = (stderr or "").lower()
+    if (
+        "middle of a merge" in text
+        or "middle of a cherry-pick" in text
+        or "middle of a revert" in text
+        or "you need to resolve your current index first" in text
+    ):
+        return "operation_in_progress"
+    return "git_error"
+
+
+def _classify_tag_error(stderr: str) -> str:
+    """Map git tag failure output to the existing reason codes."""
+    text = (stderr or "").lower()
+    if "already exists" in text:
+        return "tag_already_exists"
+    if "not a valid tag name" in text:
+        return "invalid_param"
+    if (
+        "is not a valid" in text
+        or "failed to resolve" in text
+        or "unknown revision" in text
+    ):
+        return "ref_not_found"
+    return "git_error"
+
+
+def _parse_conflict_hunks(content: str) -> list[ConflictHunk]:
+    """Parse standard and diff3 conflict markers from file content.
+
+    Args:
+        content: Decoded conflict-affected text.
+
+    Returns:
+        Conflict hunks in file order, or an empty list for binary content
+        without markers.
+    """
+    if not content or "\x00" in content:
+        return []
+    lines = content.split("\n")
+    hunks: list[ConflictHunk] = []
+    index = 0
+    total = len(lines)
+    while index < total:
+        line = lines[index]
+        if not line.startswith("<<<<<<< "):
+            index += 1
+            continue
+        ours_label = line[8:].strip()
+        start_line = index + 1
+        ours_parts: list[str] = []
+        base_parts: list[str] = []
+        theirs_parts: list[str] = []
+        base: str | None = None
+        theirs_label = ""
+        state = "ours"
+        cursor = index + 1
+        while cursor < total:
+            current = lines[cursor]
+            if current.startswith("||||||| ") and state == "ours":
+                state = "base"
+                cursor += 1
+                continue
+            if current.startswith("=======") and state in ("ours", "base"):
+                if state == "base":
+                    base = "".join(base_parts)
+                state = "theirs"
+                cursor += 1
+                continue
+            if current.startswith(">>>>>>> "):
+                theirs_label = current[8:].strip()
+                hunks.append(
+                    ConflictHunk(
+                        index=len(hunks),
+                        start_line=start_line,
+                        end_line=cursor + 1,
+                        ours="".join(ours_parts),
+                        theirs="".join(theirs_parts),
+                        base=base,
+                        ours_label=ours_label,
+                        theirs_label=theirs_label,
+                    )
+                )
+                index = cursor + 1
+                break
+            if state == "ours":
+                ours_parts.append(current + "\n")
+            elif state == "base":
+                base_parts.append(current + "\n")
+            elif state == "theirs":
+                theirs_parts.append(current + "\n")
+            cursor += 1
+        else:
+            index += 1
+    return hunks
+
+
+def _rebuild_file_from_hunks(
+    original_lines: list[str],
+    hunks: list[ConflictHunk],
+    choices: dict[int, str],
+) -> str | None:
+    """Rebuild conflict-marker text by replacing resolved hunks.
+
+    Args:
+        original_lines: File lines from splitting decoded content on newlines.
+        hunks: Parsed conflict hunks.
+        choices: Mapping of hunk index to ours, theirs or base.
+
+    Returns:
+        Rebuilt text, or None when any hunk has no choice.
+    """
+    for hunk in hunks:
+        if hunk.index not in choices:
+            return None
+    output_parts: list[str] = []
+    line_idx = 0
+    for hunk in sorted(hunks, key=lambda item: item.start_line):
+        hunk_start = hunk.start_line - 1
+        hunk_end = hunk.end_line
+        while line_idx < hunk_start and line_idx < len(original_lines):
+            output_parts.append(original_lines[line_idx] + "\n")
+            line_idx += 1
+        choice = choices[hunk.index]
+        if choice == "ours":
+            output_parts.append(hunk.ours)
+        elif choice == "theirs":
+            output_parts.append(hunk.theirs)
+        elif choice == "base" and hunk.base is not None:
+            output_parts.append(hunk.base)
+        line_idx = hunk_end
+    while line_idx < len(original_lines):
+        output_parts.append(original_lines[line_idx] + "\n")
+        line_idx += 1
+    result = "".join(output_parts)
+    if result.endswith("\n") and original_lines and original_lines[-1] == "":
+        result = result[:-1]
+    return result
+
+
+def _parse_stash_numstat_lines(
+    stdout: str, *, untracked: bool
+) -> list[dict[str, object]]:
+    """Parse stash numstat lines into file change entries.
+
+    Args:
+        stdout: Git numstat output.
+        untracked: Whether entries come from the untracked stash commit.
+
+    Returns:
+        File entries with path and optional addition/deletion counts.
+    """
+    files: list[dict[str, object]] = []
+    for line in stdout.splitlines():
+        parts = line.split("\t", 2)
+        if len(parts) < 3 or not parts[2]:
+            continue
+        add_raw, delete_raw, path = parts
+        files.append(
+            {
+                "path": path,
+                "additions": int(add_raw) if add_raw.isdigit() else None,
+                "deletions": int(delete_raw) if delete_raw.isdigit() else None,
+                "untracked": untracked,
+            }
+        )
+    return files
+
+
+def _parse_stash_list(stdout: str) -> list[dict[str, object]]:
+    """Parse git stash list rows into indexed entries."""
+    entries: list[dict[str, object]] = []
+    for line in stdout.splitlines():
+        if not line.strip():
+            continue
+        fields = line.split("\x00", 3)
+        if len(fields) < 4:
+            continue
+        ref, sha, timestamp_raw, message = fields
+        try:
+            timestamp = int(timestamp_raw)
+        except ValueError:
+            timestamp = 0
+        entries.append(
+            {
+                "index": 0,
+                "ref": ref,
+                "sha": sha,
+                "timestamp": timestamp,
+                "message": message,
+            }
+        )
+    for index, entry in enumerate(entries):
+        entry["index"] = index
+    return entries
 
 
 def _parse_patch_header(patch_text: str, expected_file: str) -> _PatchMeta:
@@ -897,6 +1211,197 @@ class WorkspaceGitService:
         if (git_dir / "REVERT_HEAD").exists():
             return "revert"
         return None
+
+    async def _show_prefix(self, root: Path) -> str:
+        """Return the workspace's repository-relative path prefix.
+
+        Args:
+            root: Owned workspace directory.
+
+        Returns:
+            POSIX prefix such as "module/", or an empty string at the root.
+        """
+        result = await run_git_async(
+            root,
+            "rev-parse",
+            "--show-prefix",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        if result.get("ok"):
+            return str(result.get("stdout", "")).strip().replace("\\", "/")
+        return ""
+
+    async def _is_commit_ref(self, root: Path, ref: str) -> bool:
+        """Return whether a reference resolves to a commit."""
+        result = await run_git_async(
+            root,
+            "rev-parse",
+            "--verify",
+            f"{ref}^{{commit}}",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        return bool(result.get("ok"))
+
+    async def _list_conflicted_files(self, root: Path) -> list[dict[str, str]]:
+        """List unmerged files inside the owned workspace directory."""
+        result = await run_git_async(
+            root,
+            "-c",
+            "color.ui=never",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "-u",
+            "--",
+            ".",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        if not result.get("ok"):
+            return []
+        files = _parse_porcelain_v1_z(str(result.get("stdout", "")))
+        prefix = await self._show_prefix(root) if files else ""
+        conflicted: list[dict[str, str]] = []
+        for item in files:
+            xy_status = item["x_status"] + item["y_status"]
+            if xy_status not in _UNMERGED_XY:
+                continue
+            path = item["path"]
+            if prefix:
+                if not path.startswith(prefix):
+                    continue
+                path = path[len(prefix) :]
+            conflicted.append({"path": path, "status": xy_status})
+        return conflicted
+
+    async def _read_operation_ref(self, root: Path, operation: str) -> tuple[str, str]:
+        """Read the pending operation head SHA and commit subject."""
+        sentinel_name = _SENTINEL_BY_OPERATION.get(operation)
+        if not sentinel_name:
+            return "", ""
+        git_dir_result = await run_git_async(
+            root,
+            "rev-parse",
+            "--git-dir",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        if not git_dir_result.get("ok"):
+            return "", ""
+        git_dir = Path(str(git_dir_result["stdout"]).strip())
+        if not git_dir.is_absolute():
+            git_dir = root / git_dir
+        sentinel = git_dir / sentinel_name
+        if not sentinel.exists():
+            return "", ""
+        try:
+            sha = sentinel.read_text(encoding="utf-8").strip()
+        except OSError:
+            return "", ""
+        subject_result = await run_git_async(
+            root,
+            "log",
+            "-1",
+            "--pretty=%s",
+            sha,
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        subject = (
+            str(subject_result.get("stdout", "")).strip()
+            if subject_result.get("ok")
+            else ""
+        )
+        return sha, subject
+
+    async def _read_three_way(self, root: Path, file_path: str) -> dict[str, Any]:
+        """Read base, ours and theirs blobs for one conflicted file."""
+        result: dict[str, Any] = {
+            "base": None,
+            "ours": None,
+            "theirs": None,
+            "truncated": False,
+        }
+        prefix = await self._show_prefix(root)
+        normalized = file_path.replace("\\", "/")
+        index_path = f"{prefix}{normalized}"
+        for stage, key in (("1", "base"), ("2", "ours"), ("3", "theirs")):
+            blob = await run_git_async(
+                root,
+                "show",
+                f":{stage}:{index_path}",
+                timeout=GIT_PROBE_TIMEOUT_SECONDS,
+                config=self.config,
+            )
+            if not blob.get("ok"):
+                continue
+            content = str(blob.get("stdout", ""))
+            if len(content.encode("utf-8", errors="replace")) > MAX_THREE_WAY_BYTES:
+                result["truncated"] = True
+            else:
+                result[key] = content
+        return result
+
+    async def _list_stash_files(self, root: Path, sha: str) -> list[dict[str, object]]:
+        """List tracked and untracked files recorded in one stash."""
+        files: list[dict[str, object]] = []
+        tracked = await run_git_async(
+            root,
+            "diff",
+            "--numstat",
+            "--relative",
+            f"{sha}^",
+            sha,
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        if tracked.get("ok"):
+            files.extend(
+                _parse_stash_numstat_lines(
+                    str(tracked.get("stdout", "")), untracked=False
+                )
+            )
+        untracked = await run_git_async(
+            root,
+            "diff-tree",
+            "--root",
+            "-r",
+            "--numstat",
+            "--format=",
+            "--relative",
+            f"{sha}^3",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        if untracked.get("ok"):
+            files.extend(
+                _parse_stash_numstat_lines(
+                    str(untracked.get("stdout", "")), untracked=True
+                )
+            )
+        return files
+
+    async def _stash_count(self, root: Path) -> int:
+        """Return the number of stash entries in the repository."""
+        result = await run_git_async(
+            root,
+            "stash",
+            "list",
+            "--format=%H",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        if not result.get("ok"):
+            return 0
+        return len(
+            [
+                line
+                for line in str(result.get("stdout", "")).splitlines()
+                if line.strip()
+            ]
+        )
 
     async def repo_check(
         self,
@@ -4708,6 +5213,2310 @@ class WorkspaceGitService:
                 hunks=patch_meta.hunk_count,
                 patch_sha=patch_sha,
                 elapsed_ms=elapsed(),
+            )
+        )
+
+    async def merge(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        worktree: str | None = None,
+        body: Any = None,
+    ) -> GitHttpResult:
+        """Merge a reference into the owned workspace HEAD."""
+        started = time.monotonic()
+
+        def elapsed() -> int:
+            return int((time.monotonic() - started) * 1000)
+
+        def failure(reason: str, source: str = "", **fields: Any) -> GitHttpResult:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason=reason,
+                    elapsed_ms=elapsed(),
+                    merged=False,
+                    source=source,
+                    **fields,
+                )
+            )
+
+        if not isinstance(body, dict):
+            return failure("invalid_body")
+        source = body.get("source")
+        message = body.get("message", "")
+        no_ff = bool(body.get("no_ff", False))
+        ff_only = bool(body.get("ff_only", False))
+        squash = bool(body.get("squash", False))
+        if not isinstance(source, str) or not source.strip():
+            return failure("invalid_body")
+        source = source.strip()
+        if not isinstance(message, str) or len(message) > MAX_COMMIT_MESSAGE_LENGTH:
+            return failure("invalid_body", source=source)
+        if (no_ff and ff_only) or (squash and no_ff) or (squash and ff_only):
+            return failure(
+                "invalid_body",
+                source=source,
+                stderr="no_ff/ff_only/squash mutual exclusion violated",
+            )
+        if not _is_valid_ref_name(source):
+            return failure("invalid_branch", source=source)
+
+        root = await self._workspace_root(owner, role, umo, worktree)
+        directory = str(root)
+        reason, stderr = await self._probe_repo(root)
+        if reason is not None:
+            return failure(
+                reason,
+                source=source,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr=stderr,
+            )
+        operation = await self._detect_conflict_operation(root)
+        if operation is not None:
+            return failure(
+                "operation_in_progress",
+                source=source,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr=f"operation already in progress: {operation}",
+            )
+        if not squash:
+            status_result = await run_git_async(
+                root,
+                "-c",
+                "color.ui=never",
+                "status",
+                "--porcelain",
+                timeout=GIT_PROBE_TIMEOUT_SECONDS,
+                config=self.config,
+            )
+            if status_result.get("ok") and str(status_result.get("stdout", "")).strip():
+                return failure(
+                    "worktree_dirty",
+                    source=source,
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                    stderr="working tree has uncommitted changes",
+                )
+
+        args = ["-c", "color.ui=never", "merge", "--no-edit"]
+        if no_ff:
+            args.append("--no-ff")
+        if ff_only:
+            args.append("--ff-only")
+        if squash:
+            args.append("--squash")
+        if message:
+            args.extend(["-m", message])
+        args.append(source)
+        result = await run_git_async(root, *args, timeout=30.0, config=self.config)
+        stdout = str(result.get("stdout", ""))
+        stderr_text = str(result.get("stderr", "") or result.get("error", ""))
+        if result.get("ok"):
+            lowered = stdout.lower()
+            if "already up to date" in lowered or "already up-to-date" in lowered:
+                return failure(
+                    "merge_already_up_to_date",
+                    source=source,
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                )
+            if squash:
+                files_result = await run_git_async(
+                    root,
+                    "-c",
+                    "color.ui=never",
+                    "diff",
+                    "--cached",
+                    "--name-only",
+                    "--relative",
+                    timeout=GIT_PROBE_TIMEOUT_SECONDS,
+                    config=self.config,
+                )
+                files_touched = (
+                    [
+                        path
+                        for path in str(files_result.get("stdout", "")).splitlines()
+                        if path.strip()
+                    ]
+                    if files_result.get("ok")
+                    else []
+                )
+                return GitHttpResult(
+                    body=_make_envelope(
+                        success=True,
+                        elapsed_ms=elapsed(),
+                        merged=False,
+                        source=source,
+                        squash=True,
+                        files_touched=files_touched,
+                        directory=directory,
+                        umo=umo,
+                        worktree=directory,
+                    )
+                )
+            fast_forward = "fast-forward" in lowered
+            sha_result = await run_git_async(
+                root,
+                "rev-parse",
+                "--verify",
+                "HEAD",
+                timeout=GIT_PROBE_TIMEOUT_SECONDS,
+                config=self.config,
+            )
+            merge_sha = (
+                str(sha_result.get("stdout", "")).strip()
+                if sha_result.get("ok")
+                else ""
+            )
+            message_result = await run_git_async(
+                root,
+                "log",
+                "-1",
+                "--pretty=%s",
+                "HEAD",
+                timeout=GIT_PROBE_TIMEOUT_SECONDS,
+                config=self.config,
+            )
+            merge_message = (
+                str(message_result.get("stdout", "")).strip()
+                if message_result.get("ok")
+                else ""
+            )
+            files_result = await run_git_async(
+                root,
+                "-c",
+                "color.ui=never",
+                "diff",
+                "--name-only",
+                "--relative",
+                "HEAD^",
+                "HEAD",
+                timeout=GIT_PROBE_TIMEOUT_SECONDS,
+                config=self.config,
+            )
+            files_touched = (
+                [
+                    path
+                    for path in str(files_result.get("stdout", "")).splitlines()
+                    if path.strip()
+                ]
+                if files_result.get("ok")
+                else []
+            )
+            post_state = await self._post_mutation_branch_state(root)
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=True,
+                    elapsed_ms=elapsed(),
+                    merged=True,
+                    source=source,
+                    merge_sha=merge_sha,
+                    merge_message=merge_message,
+                    fast_forward=fast_forward,
+                    squash=False,
+                    files_touched=files_touched,
+                    current=post_state["current"],
+                    detached=post_state["detached"],
+                    branches=post_state["branches"],
+                    total=post_state["total"],
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                )
+            )
+
+        failure_reason = _classify_merge_stderr(stderr_text, stdout)
+        conflicted_files = (
+            await self._list_conflicted_files(root)
+            if failure_reason == "merge_conflict"
+            else []
+        )
+        return failure(
+            failure_reason,
+            source=source,
+            conflict=(failure_reason == "merge_conflict"),
+            operation="merge",
+            conflicted_files=conflicted_files,
+            directory=directory,
+            umo=umo,
+            worktree=directory,
+            stderr=stderr_text[:COMMIT_STDERR_TRUNCATE_BYTES],
+        )
+
+    async def cherry_pick(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        worktree: str | None = None,
+        body: Any = None,
+    ) -> GitHttpResult:
+        """Cherry-pick one commit onto the owned workspace HEAD."""
+        started = time.monotonic()
+
+        def elapsed() -> int:
+            return int((time.monotonic() - started) * 1000)
+
+        def failure(reason: str, ref: str = "", **fields: Any) -> GitHttpResult:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason=reason,
+                    elapsed_ms=elapsed(),
+                    picked=False,
+                    ref=ref,
+                    **fields,
+                )
+            )
+
+        if not isinstance(body, dict):
+            return failure("invalid_body")
+        ref = body.get("ref")
+        mainline = body.get("mainline")
+        if not isinstance(ref, str) or not ref.strip():
+            return failure("invalid_body")
+        ref = ref.strip()
+        if mainline is not None:
+            if (
+                not isinstance(mainline, int)
+                or isinstance(mainline, bool)
+                or mainline < 1
+            ):
+                return failure(
+                    "invalid_param",
+                    ref=ref,
+                    stderr="mainline must be a positive integer or null",
+                )
+
+        root = await self._workspace_root(owner, role, umo, worktree)
+        directory = str(root)
+        reason, stderr = await self._probe_repo(root)
+        if reason is not None:
+            return failure(
+                reason,
+                ref=ref,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr=stderr,
+            )
+        operation = await self._detect_conflict_operation(root)
+        if operation is not None:
+            return failure(
+                "operation_in_progress",
+                ref=ref,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr=f"operation already in progress: {operation}",
+            )
+        if not _is_valid_ref_name(ref) or not await self._is_commit_ref(root, ref):
+            return failure(
+                "commit_not_found",
+                ref=ref,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr=f"ref does not resolve to a commit: {ref}",
+            )
+        status_result = await run_git_async(
+            root,
+            "-c",
+            "color.ui=never",
+            "status",
+            "--porcelain",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        if status_result.get("ok") and str(status_result.get("stdout", "")).strip():
+            return failure(
+                "worktree_dirty",
+                ref=ref,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr="working tree has uncommitted changes",
+            )
+
+        args = ["-c", "color.ui=never", "cherry-pick", "--no-edit"]
+        if mainline is not None:
+            args.extend(["-m", str(mainline)])
+        args.append(ref)
+        result = await run_git_async(root, *args, timeout=30.0, config=self.config)
+        if result.get("ok"):
+            sha_result = await run_git_async(
+                root,
+                "rev-parse",
+                "--verify",
+                "HEAD",
+                timeout=GIT_PROBE_TIMEOUT_SECONDS,
+                config=self.config,
+            )
+            new_sha = (
+                str(sha_result.get("stdout", "")).strip()
+                if sha_result.get("ok")
+                else ""
+            )
+            message_result = await run_git_async(
+                root,
+                "log",
+                "-1",
+                "--pretty=%s",
+                "HEAD",
+                timeout=GIT_PROBE_TIMEOUT_SECONDS,
+                config=self.config,
+            )
+            original_message = (
+                str(message_result.get("stdout", "")).strip()
+                if message_result.get("ok")
+                else ""
+            )
+            files_result = await run_git_async(
+                root,
+                "-c",
+                "color.ui=never",
+                "diff",
+                "--name-only",
+                "--relative",
+                "HEAD^",
+                "HEAD",
+                timeout=GIT_PROBE_TIMEOUT_SECONDS,
+                config=self.config,
+            )
+            files_touched = (
+                [
+                    path
+                    for path in str(files_result.get("stdout", "")).splitlines()
+                    if path.strip()
+                ]
+                if files_result.get("ok")
+                else []
+            )
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=True,
+                    elapsed_ms=elapsed(),
+                    picked=True,
+                    ref=ref,
+                    new_sha=new_sha,
+                    original_message=original_message,
+                    files_touched=files_touched,
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                )
+            )
+
+        stderr_text = str(result.get("stderr", "") or result.get("error", ""))
+        failure_reason = _classify_cherry_pick_stderr(stderr_text)
+        conflicted_files = (
+            await self._list_conflicted_files(root)
+            if failure_reason == "cherry_pick_conflict"
+            else []
+        )
+        return failure(
+            failure_reason,
+            ref=ref,
+            conflict=(failure_reason == "cherry_pick_conflict"),
+            operation="cherry_pick",
+            conflicted_files=conflicted_files,
+            directory=directory,
+            umo=umo,
+            worktree=directory,
+            stderr=stderr_text[:COMMIT_STDERR_TRUNCATE_BYTES],
+        )
+
+    async def revert(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        worktree: str | None = None,
+        body: Any = None,
+    ) -> GitHttpResult:
+        """Create a revert commit for a reference in the owned workspace."""
+        started = time.monotonic()
+
+        def elapsed() -> int:
+            return int((time.monotonic() - started) * 1000)
+
+        def failure(reason: str, ref: str = "", **fields: Any) -> GitHttpResult:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason=reason,
+                    elapsed_ms=elapsed(),
+                    reverted=False,
+                    ref=ref,
+                    **fields,
+                )
+            )
+
+        if not isinstance(body, dict):
+            return failure("invalid_body")
+        ref = body.get("ref", "HEAD")
+        no_edit = body.get("no_edit", True)
+        if not isinstance(ref, str) or not ref:
+            return failure("invalid_param", ref=str(ref or ""))
+        if no_edit is not True:
+            return failure(
+                "invalid_param",
+                ref=ref,
+                stderr="no_edit must be true (headless service, no editor)",
+            )
+
+        root = await self._workspace_root(owner, role, umo, worktree)
+        directory = str(root)
+        reason, stderr = await self._probe_repo(root)
+        if reason is not None:
+            return failure(
+                reason,
+                ref=ref,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr=stderr,
+            )
+        if not _is_valid_ref_name(ref) or not await self._is_commit_ref(root, ref):
+            return failure(
+                "commit_not_found",
+                ref=ref,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr=f"ref does not resolve to a commit: {ref}",
+            )
+        status_result = await run_git_async(
+            root,
+            "-c",
+            "color.ui=never",
+            "status",
+            "--porcelain",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        if not status_result.get("ok"):
+            stderr_text = str(
+                status_result.get("stderr", "") or status_result.get("error", "")
+            )
+            lower = stderr_text.lower()
+            status_reason = (
+                "empty_repository"
+                if "does not have any commits" in lower or "no commits" in lower
+                else "git_error"
+            )
+            return failure(
+                status_reason,
+                ref=ref,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr=stderr_text,
+            )
+        if str(status_result.get("stdout", "")).strip():
+            return failure(
+                "worktree_dirty",
+                ref=ref,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr="working tree has uncommitted changes",
+            )
+        result = await run_git_async(
+            root,
+            "-c",
+            "color.ui=never",
+            "revert",
+            "--no-edit",
+            ref,
+            timeout=30.0,
+            config=self.config,
+        )
+        if not result.get("ok"):
+            stderr_text = str(result.get("stderr", "") or result.get("error", ""))
+            return failure(
+                _classify_revert_stderr(stderr_text),
+                ref=ref,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr=stderr_text[:COMMIT_STDERR_TRUNCATE_BYTES],
+            )
+        sha_result = await run_git_async(
+            root,
+            "rev-parse",
+            "--verify",
+            "HEAD",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        revert_sha = (
+            str(sha_result.get("stdout", "")).strip() if sha_result.get("ok") else ""
+        )
+        message_result = await run_git_async(
+            root,
+            "log",
+            "-1",
+            "--pretty=%s",
+            "HEAD",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        revert_message = (
+            str(message_result.get("stdout", "")).strip()
+            if message_result.get("ok")
+            else ""
+        )
+        files_result = await run_git_async(
+            root,
+            "-c",
+            "color.ui=never",
+            "diff",
+            "--name-only",
+            "--relative",
+            "HEAD^",
+            "HEAD",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        files_touched = (
+            [
+                line.strip()
+                for line in str(files_result.get("stdout", "")).splitlines()
+                if line.strip()
+            ]
+            if files_result.get("ok")
+            else []
+        )
+        return GitHttpResult(
+            body=_make_envelope(
+                success=True,
+                elapsed_ms=elapsed(),
+                reverted=True,
+                ref=ref,
+                revert_sha=revert_sha,
+                revert_message=revert_message,
+                files_touched=files_touched,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+            )
+        )
+
+    async def reset(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        worktree: str | None = None,
+        body: Any = None,
+    ) -> GitHttpResult:
+        """Reset the current branch to an explicit commit."""
+        started = time.monotonic()
+
+        def elapsed() -> int:
+            return int((time.monotonic() - started) * 1000)
+
+        def failure(reason: str, **fields: Any) -> GitHttpResult:
+            body_ref = str(body.get("ref", "")) if isinstance(body, dict) else ""
+            body_mode = str(body.get("mode", "")) if isinstance(body, dict) else ""
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason=reason,
+                    elapsed_ms=elapsed(),
+                    reset=False,
+                    ref=fields.pop("ref", body_ref),
+                    mode=fields.pop("mode", body_mode),
+                    **fields,
+                )
+            )
+
+        if not isinstance(body, dict):
+            return failure("invalid_body")
+        ref = body.get("ref")
+        mode = body.get("mode", "mixed")
+        if not isinstance(ref, str) or not ref:
+            return failure(
+                "invalid_param",
+                stderr="ref is required (no HEAD default for a destructive op)",
+            )
+        if ref.startswith("-"):
+            return failure("invalid_param", stderr="ref must not start with '-'")
+        if mode not in VALID_RESET_MODES:
+            return failure(
+                "invalid_param", stderr=f"mode must be one of {VALID_RESET_MODES}"
+            )
+
+        root = await self._workspace_root(owner, role, umo, worktree)
+        directory = str(root)
+        reason, stderr = await self._probe_repo(root)
+        if reason is not None:
+            return failure(
+                reason,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr=stderr,
+            )
+        if not await self._is_commit_ref(root, ref):
+            return failure(
+                "commit_not_found",
+                stderr=f"ref does not resolve to a commit: {ref}",
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+            )
+        sha_result = await run_git_async(
+            root,
+            "rev-parse",
+            "--verify",
+            f"{ref}^{{commit}}",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        target_sha = (
+            str(sha_result.get("stdout", "")).strip() if sha_result.get("ok") else ""
+        )
+        conflict_operation = await self._detect_conflict_operation(root)
+        if conflict_operation is not None:
+            return failure(
+                "operation_in_progress",
+                stderr=f"a {conflict_operation} operation is in progress",
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+            )
+        before_result = await run_git_async(
+            root,
+            "rev-parse",
+            "--verify",
+            "HEAD",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        before_sha = (
+            str(before_result.get("stdout", "")).strip()
+            if before_result.get("ok")
+            else ""
+        )
+        result = await run_git_async(
+            root,
+            "-c",
+            "color.ui=never",
+            "reset",
+            f"--{mode}",
+            target_sha,
+            timeout=30.0,
+            config=self.config,
+        )
+        if not result.get("ok"):
+            stderr_text = str(result.get("stderr", "") or result.get("error", ""))
+            return failure(
+                _classify_reset_stderr(stderr_text),
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr=stderr_text[:COMMIT_STDERR_TRUNCATE_BYTES],
+            )
+        return GitHttpResult(
+            body=_make_envelope(
+                success=True,
+                elapsed_ms=elapsed(),
+                reset=True,
+                ref=ref,
+                mode=mode,
+                before_sha=before_sha,
+                after_sha=target_sha,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+            )
+        )
+
+    async def squash(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        worktree: str | None = None,
+        body: Any = None,
+    ) -> GitHttpResult:
+        """Squash contiguous commits from HEAD into one replacement commit."""
+        started = time.monotonic()
+
+        def elapsed() -> int:
+            return int((time.monotonic() - started) * 1000)
+
+        if not isinstance(body, dict):
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason="invalid_body",
+                    elapsed_ms=elapsed(),
+                    squashed=False,
+                )
+            )
+        commits_raw = body.get("commits")
+        message = body.get("message")
+        if (
+            not isinstance(commits_raw, list)
+            or len(commits_raw) < 2
+            or len(commits_raw) > MAX_SQUASH_COMMITS
+            or any(
+                not isinstance(item, str) or not item.strip() for item in commits_raw
+            )
+        ):
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason="invalid_param",
+                    elapsed_ms=elapsed(),
+                    squashed=False,
+                    stderr="commits must be a list of 2..100 non-empty sha strings",
+                )
+            )
+        if (
+            not isinstance(message, str)
+            or not message.strip()
+            or len(message) > MAX_COMMIT_MESSAGE_LENGTH
+        ):
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason="invalid_message",
+                    elapsed_ms=elapsed(),
+                    squashed=False,
+                    stderr="message must be a non-empty string (<= 8192 chars)",
+                )
+            )
+        commits = [item.strip() for item in commits_raw]
+
+        root = await self._workspace_root(owner, role, umo, worktree)
+        directory = str(root)
+        reason, stderr = await self._probe_repo(root)
+        if reason is not None:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason=reason,
+                    elapsed_ms=elapsed(),
+                    squashed=False,
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                    stderr=stderr,
+                )
+            )
+
+        def failure(reason_code: str, stderr_text: str = "") -> GitHttpResult:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason=reason_code,
+                    elapsed_ms=elapsed(),
+                    squashed=False,
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                    stderr=stderr_text[:COMMIT_STDERR_TRUNCATE_BYTES],
+                )
+            )
+
+        in_progress = await self._detect_conflict_operation(root)
+        if in_progress is not None:
+            return failure(
+                "operation_in_progress", f"{in_progress} already in progress"
+            )
+        status_result = await run_git_async(
+            root,
+            "-c",
+            "color.ui=never",
+            "status",
+            "--porcelain",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        if not status_result.get("ok"):
+            stderr_text = str(
+                status_result.get("stderr", "") or status_result.get("error", "")
+            )
+            lower = stderr_text.lower()
+            if "does not have any commits" in lower or "no commits" in lower:
+                return failure("empty_repository", stderr_text)
+            return failure("git_error", stderr_text)
+        if str(status_result.get("stdout", "")).strip():
+            return failure("worktree_dirty", "working tree has uncommitted changes")
+
+        resolved: list[str] = []
+        for item in commits:
+            result = await run_git_async(
+                root,
+                "rev-parse",
+                "--verify",
+                f"{item}^{{commit}}",
+                timeout=GIT_PROBE_TIMEOUT_SECONDS,
+                config=self.config,
+            )
+            if not result.get("ok"):
+                return failure(
+                    "commit_not_found",
+                    f"cannot resolve commit: {item}\n{result.get('stderr', '')}",
+                )
+            resolved.append(str(result.get("stdout", "")).strip())
+        resolved = list(dict.fromkeys(resolved))
+        if len(resolved) < 2:
+            return failure("invalid_param", "commits contain duplicate entries")
+        head_result = await run_git_async(
+            root,
+            "rev-parse",
+            "--verify",
+            "HEAD",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        if not head_result.get("ok"):
+            return failure("git_error", str(head_result.get("stderr", "")))
+        old_head_sha = str(head_result.get("stdout", "")).strip()
+        rev_list = await run_git_async(
+            root,
+            "rev-list",
+            "HEAD",
+            "-n",
+            str(len(resolved)),
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        if not rev_list.get("ok"):
+            return failure("not_contiguous", str(rev_list.get("stderr", "")))
+        top_shas = [
+            line.strip()
+            for line in str(rev_list.get("stdout", "")).splitlines()
+            if line.strip()
+        ]
+        if len(top_shas) < len(resolved):
+            return failure(
+                "not_contiguous", "repository has fewer commits than the selection"
+            )
+        selected_set = set(resolved)
+        if old_head_sha not in selected_set:
+            return failure(
+                "head_not_selected", "HEAD must be included in the selection"
+            )
+        if set(top_shas) != selected_set:
+            return failure(
+                "not_contiguous",
+                "selected commits are not a contiguous range from HEAD",
+            )
+        oldest = top_shas[-1]
+        parent = await run_git_async(
+            root,
+            "rev-parse",
+            "--verify",
+            f"{oldest}^",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        if not parent.get("ok"):
+            return failure("root_commit", "squashing the root commit is not supported")
+        base = str(parent.get("stdout", "")).strip()
+        reset_result = await run_git_async(
+            root,
+            "-c",
+            "color.ui=never",
+            "reset",
+            "--soft",
+            base,
+            timeout=30.0,
+            config=self.config,
+        )
+        if not reset_result.get("ok"):
+            return failure("git_error", str(reset_result.get("stderr", "")))
+        commit_result = await run_git_async(
+            root,
+            "-c",
+            "color.ui=never",
+            "commit",
+            "-F",
+            "-",
+            input_text=message,
+            encoding="utf-8",
+            timeout=30.0,
+            config=self.config,
+        )
+        if not commit_result.get("ok"):
+            stderr_text = str(
+                commit_result.get("stderr", "") or commit_result.get("error", "")
+            )
+            return failure(_classify_commit_error(stderr_text), stderr_text)
+        sha_result = await run_git_async(
+            root,
+            "rev-parse",
+            "--verify",
+            "HEAD",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        new_sha = (
+            str(sha_result.get("stdout", "")).strip() if sha_result.get("ok") else ""
+        )
+        message_result = await run_git_async(
+            root,
+            "log",
+            "-1",
+            "--pretty=%s",
+            "HEAD",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        new_message = (
+            str(message_result.get("stdout", "")).strip()
+            if message_result.get("ok")
+            else ""
+        )
+        files_result = await run_git_async(
+            root,
+            "-c",
+            "color.ui=never",
+            "diff",
+            "--name-only",
+            "--relative",
+            "HEAD^",
+            "HEAD",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        files_touched = (
+            [
+                line.strip()
+                for line in str(files_result.get("stdout", "")).splitlines()
+                if line.strip()
+            ]
+            if files_result.get("ok")
+            else []
+        )
+        return GitHttpResult(
+            body=_make_envelope(
+                success=True,
+                elapsed_ms=elapsed(),
+                squashed=True,
+                new_sha=new_sha,
+                message=new_message,
+                squashed_count=len(resolved),
+                old_head_sha=old_head_sha,
+                files_touched=files_touched,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+            )
+        )
+
+    async def conflict_status(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        worktree: str | None = None,
+    ) -> GitHttpResult:
+        """Return the current conflict operation and hunk details."""
+        started = time.monotonic()
+
+        def elapsed() -> int:
+            return int((time.monotonic() - started) * 1000)
+
+        root = await self._workspace_root(owner, role, umo, worktree)
+        directory = str(root)
+        reason, stderr = await self._probe_repo(root)
+        if reason is not None:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason=reason,
+                    elapsed_ms=elapsed(),
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                    stderr=stderr,
+                )
+            )
+        operation = await self._detect_conflict_operation(root)
+        if operation is None:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=True,
+                    elapsed_ms=elapsed(),
+                    in_conflict=False,
+                    operation=None,
+                    operation_ref=None,
+                    operation_subject=None,
+                    conflicted_files=[],
+                    resolved_files=[],
+                    total_conflicted=0,
+                    total_resolved=0,
+                    all_resolved=True,
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                )
+            )
+        operation_sha, operation_subject = await self._read_operation_ref(
+            root, operation
+        )
+        conflicted = await self._list_conflicted_files(root)
+        staged_paths = set(await self._staged_files(root))
+        conflicted_paths = {item["path"] for item in conflicted}
+        resolved_files = sorted(staged_paths - conflicted_paths)
+        enriched: list[dict[str, Any]] = []
+        for index, item in enumerate(conflicted):
+            entry: dict[str, Any] = {
+                "path": item["path"],
+                "status": item["status"],
+                "hunks": [],
+                "three_way": {"base": None, "ours": None, "theirs": None},
+                "binary": False,
+                "truncated": False,
+            }
+            file_path = root / item["path"]
+            if index < MAX_HUNK_FILES and file_path.exists():
+                try:
+                    raw = file_path.read_bytes()
+                except OSError:
+                    raw = b""
+                if b"\x00" in raw:
+                    entry["binary"] = True
+                elif len(raw) > MAX_CONFLICT_FILE_BYTES:
+                    entry["truncated"] = True
+                elif raw:
+                    content, _encoding = decode_text_bytes(raw)
+                    entry["hunks"] = [
+                        {
+                            "index": hunk.index,
+                            "start_line": hunk.start_line,
+                            "end_line": hunk.end_line,
+                            "ours": hunk.ours,
+                            "theirs": hunk.theirs,
+                            "base": hunk.base,
+                            "ours_label": hunk.ours_label,
+                            "theirs_label": hunk.theirs_label,
+                        }
+                        for hunk in _parse_conflict_hunks(content)
+                    ]
+            three_way = await self._read_three_way(root, item["path"])
+            entry["three_way"] = {
+                "base": three_way["base"],
+                "ours": three_way["ours"],
+                "theirs": three_way["theirs"],
+            }
+            if three_way.get("truncated"):
+                entry["truncated"] = True
+            enriched.append(entry)
+        return GitHttpResult(
+            body=_make_envelope(
+                success=True,
+                elapsed_ms=elapsed(),
+                in_conflict=True,
+                operation=operation,
+                operation_ref=operation_sha,
+                operation_subject=operation_subject,
+                conflicted_files=enriched,
+                resolved_files=resolved_files,
+                total_conflicted=len(conflicted),
+                total_resolved=len(resolved_files),
+                all_resolved=(len(conflicted) == 0),
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+            )
+        )
+
+    async def conflict_resolve(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        worktree: str | None = None,
+        body: Any = None,
+    ) -> GitHttpResult:
+        """Resolve conflicted files by hunk, side, custom content or all."""
+        started = time.monotonic()
+
+        def elapsed() -> int:
+            return int((time.monotonic() - started) * 1000)
+
+        def failure(reason: str, **fields: Any) -> GitHttpResult:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason=reason,
+                    elapsed_ms=elapsed(),
+                    resolved=False,
+                    **fields,
+                )
+            )
+
+        if not isinstance(body, dict):
+            return failure("invalid_body")
+        file_field = body.get("file")
+        all_flag = bool(body.get("all", False))
+        hunks_field = body.get("hunks")
+        resolution = body.get("resolution")
+        content = body.get("content")
+        has_file = isinstance(file_field, str) and bool(file_field.strip())
+        if has_file and all_flag:
+            return failure("invalid_body", stderr="file and all are mutually exclusive")
+        if not has_file and not all_flag:
+            return failure("invalid_body", stderr="either file or all must be provided")
+        if hunks_field is not None and resolution is not None:
+            return failure(
+                "invalid_body", stderr="hunks and resolution are mutually exclusive"
+            )
+        if all_flag and resolution == "custom":
+            return failure(
+                "invalid_body", stderr="all=true does not support custom resolution"
+            )
+        if all_flag and hunks_field is not None:
+            return failure(
+                "invalid_body", stderr="all=true does not support per-hunk resolution"
+            )
+        if resolution == "custom" and (not isinstance(content, str) or not content):
+            return failure(
+                "invalid_body",
+                stderr="resolution=custom requires non-empty content",
+            )
+        if (
+            isinstance(content, str)
+            and len(content.encode("utf-8")) > MAX_CONFLICT_CONTENT_BYTES
+        ):
+            return failure("invalid_param", stderr="content exceeds 1 MB limit")
+        if resolution is not None and resolution not in ("ours", "theirs", "custom"):
+            return failure(
+                "invalid_body", stderr="resolution must be ours/theirs/custom"
+            )
+
+        root = await self._workspace_root(owner, role, umo, worktree)
+        directory = str(root)
+        reason, stderr = await self._probe_repo(root)
+        if reason is not None:
+            return failure(
+                reason,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr=stderr,
+            )
+        operation = await self._detect_conflict_operation(root)
+        if operation is None:
+            return failure(
+                "no_conflict_in_progress",
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+            )
+
+        if all_flag:
+            conflicted = await self._list_conflicted_files(root)
+            checkout_side = "--ours" if resolution == "ours" else "--theirs"
+            for item in conflicted:
+                await run_git_async(
+                    root,
+                    "checkout",
+                    checkout_side,
+                    "--",
+                    item["path"],
+                    timeout=10.0,
+                    config=self.config,
+                )
+            await run_git_async(
+                root,
+                "add",
+                "-A",
+                "--",
+                ".",
+                timeout=10.0,
+                config=self.config,
+            )
+            remaining = await self._list_conflicted_files(root)
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=True,
+                    elapsed_ms=elapsed(),
+                    resolved=True,
+                    file=None,
+                    mode="all",
+                    resolution=resolution,
+                    files_resolved=len(conflicted),
+                    remaining_conflicts=remaining,
+                    all_resolved=(len(remaining) == 0),
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                )
+            )
+
+        file_path = file_field.strip()
+        if _validate_repo_relative_file(file_path, root) is not None:
+            return failure(
+                "path_unsafe",
+                file=file_path,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+            )
+        normalized_file = file_path.replace("\\", "/")
+        target = (root.resolve() / normalized_file).resolve()
+        conflicted = await self._list_conflicted_files(root)
+        conflicted_paths = {item["path"] for item in conflicted}
+        if file_path not in conflicted_paths:
+            return failure(
+                "file_not_conflicted",
+                file=file_path,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+            )
+
+        choices: dict[int, str] = {}
+        parsed_hunks: list[ConflictHunk] = []
+        if hunks_field is not None:
+            if not isinstance(hunks_field, list):
+                return failure("invalid_body", file=file_path)
+            raw = target.read_bytes() if target.exists() else b""
+            if b"\x00" in raw:
+                return failure(
+                    "invalid_param",
+                    file=file_path,
+                    stderr="binary file does not support hunk resolution",
+                )
+            file_content, file_encoding = decode_text_bytes(raw)
+            parsed_hunks = _parse_conflict_hunks(file_content)
+            for item in hunks_field:
+                if not isinstance(item, dict):
+                    continue
+                index = item.get("index")
+                choice = item.get("choice")
+                if isinstance(index, int) and choice in ("ours", "theirs", "base"):
+                    if choice == "base":
+                        matching = [h for h in parsed_hunks if h.index == index]
+                        if matching and matching[0].base is None:
+                            return failure(
+                                "invalid_param",
+                                file=file_path,
+                                stderr=f"hunk {index} has no base (not diff3 format)",
+                            )
+                    choices[index] = choice
+            valid_indices = {hunk.index for hunk in parsed_hunks}
+            for index in choices:
+                if index not in valid_indices:
+                    return failure(
+                        "invalid_param",
+                        file=file_path,
+                        stderr=f"hunk index {index} out of range",
+                    )
+            lines = file_content.split("\n")
+            rebuilt = _rebuild_file_from_hunks(lines, parsed_hunks, choices)
+            if rebuilt is None:
+                unresolved = [
+                    hunk for hunk in parsed_hunks if hunk.index not in choices
+                ]
+                remaining = await self._list_conflicted_files(root)
+                return GitHttpResult(
+                    body=_make_envelope(
+                        success=True,
+                        elapsed_ms=elapsed(),
+                        resolved=False,
+                        file=file_path,
+                        mode="hunks",
+                        hunks_resolved=len(choices),
+                        hunks_total=len(parsed_hunks),
+                        partial=True,
+                        unresolved_hunks=[
+                            {
+                                "index": hunk.index,
+                                "start_line": hunk.start_line,
+                                "end_line": hunk.end_line,
+                            }
+                            for hunk in unresolved
+                        ],
+                        remaining_conflicts=remaining,
+                        all_resolved=False,
+                        directory=directory,
+                        umo=umo,
+                        worktree=directory,
+                    )
+                )
+            target.write_bytes(rebuilt.encode(file_encoding))
+            await run_git_async(
+                root,
+                "add",
+                "--",
+                normalized_file,
+                timeout=10.0,
+                config=self.config,
+            )
+        elif resolution in ("ours", "theirs"):
+            checkout_side = "--ours" if resolution == "ours" else "--theirs"
+            await run_git_async(
+                root,
+                "checkout",
+                checkout_side,
+                "--",
+                normalized_file,
+                timeout=10.0,
+                config=self.config,
+            )
+            await run_git_async(
+                root,
+                "add",
+                "--",
+                normalized_file,
+                timeout=10.0,
+                config=self.config,
+            )
+        elif resolution == "custom":
+            raw = target.read_bytes() if target.exists() else b""
+            file_format = detect_text_format(raw) if raw else DEFAULT_TEXT_FILE_FORMAT
+            try:
+                output_bytes = encode_content(content, file_format)
+            except (UnicodeEncodeError, LookupError) as exc:
+                return failure(
+                    "invalid_param",
+                    file=file_path,
+                    stderr=(
+                        f"content cannot be encoded as {file_format.encoding}: {exc}"
+                    ),
+                )
+            target.write_bytes(output_bytes)
+            await run_git_async(
+                root,
+                "add",
+                "--",
+                normalized_file,
+                timeout=10.0,
+                config=self.config,
+            )
+
+        remaining = await self._list_conflicted_files(root)
+        mode = (
+            "hunks"
+            if hunks_field is not None
+            else ("custom" if resolution == "custom" else "whole_file")
+        )
+        return GitHttpResult(
+            body=_make_envelope(
+                success=True,
+                elapsed_ms=elapsed(),
+                resolved=True,
+                file=file_path,
+                mode=mode,
+                hunks_resolved=len(choices) if hunks_field else None,
+                hunks_total=len(parsed_hunks) if hunks_field else None,
+                partial=False,
+                remaining_conflicts=remaining,
+                all_resolved=(len(remaining) == 0),
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+            )
+        )
+
+    async def conflict_continue(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        worktree: str | None = None,
+        body: Any = None,
+    ) -> GitHttpResult:
+        """Complete a merge, cherry-pick, revert or rebase after resolution."""
+        started = time.monotonic()
+
+        def elapsed() -> int:
+            return int((time.monotonic() - started) * 1000)
+
+        def failure(reason: str, **fields: Any) -> GitHttpResult:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason=reason,
+                    elapsed_ms=elapsed(),
+                    continued=False,
+                    **fields,
+                )
+            )
+
+        if not isinstance(body, dict):
+            body = {}
+        message = body.get("message", "")
+        if not isinstance(message, str) or len(message) > MAX_COMMIT_MESSAGE_LENGTH:
+            return failure("invalid_body")
+
+        root = await self._workspace_root(owner, role, umo, worktree)
+        directory = str(root)
+        reason, stderr = await self._probe_repo(root)
+        if reason is not None:
+            return failure(
+                reason,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr=stderr,
+            )
+        operation = await self._detect_conflict_operation(root)
+        if operation is None:
+            return failure(
+                "no_conflict_in_progress",
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+            )
+        remaining = await self._list_conflicted_files(root)
+        if remaining:
+            return failure(
+                "unresolved_conflicts_remain",
+                operation=operation,
+                remaining_conflicts=remaining,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+            )
+
+        input_text: str | None = None
+        if operation == "merge":
+            if message:
+                args = [
+                    "-c",
+                    "color.ui=never",
+                    "commit",
+                    "-F",
+                    "-",
+                ]
+                input_text = message
+            else:
+                args = [
+                    "-c",
+                    "color.ui=never",
+                    "commit",
+                    "--no-edit",
+                ]
+        else:
+            args = [
+                "-c",
+                "color.ui=never",
+                *_CONTINUE_COMMANDS[operation],
+            ]
+        result = await run_git_async(
+            root,
+            *args,
+            input_text=input_text,
+            encoding="utf-8",
+            timeout=30.0,
+            config=self.config,
+        )
+        if not result.get("ok"):
+            stderr_text = str(result.get("stderr", "") or result.get("error", ""))
+            return failure(
+                _classify_commit_error(stderr_text),
+                operation=operation,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr=stderr_text[:COMMIT_STDERR_TRUNCATE_BYTES],
+            )
+        sha_result = await run_git_async(
+            root,
+            "rev-parse",
+            "--verify",
+            "HEAD",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        commit_sha = (
+            str(sha_result.get("stdout", "")).strip() if sha_result.get("ok") else ""
+        )
+        message_result = await run_git_async(
+            root,
+            "log",
+            "-1",
+            "--pretty=%s",
+            "HEAD",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        commit_message = (
+            str(message_result.get("stdout", "")).strip()
+            if message_result.get("ok")
+            else ""
+        )
+        files_result = await run_git_async(
+            root,
+            "-c",
+            "color.ui=never",
+            "diff",
+            "--name-only",
+            "--relative",
+            "HEAD^",
+            "HEAD",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        files_touched = (
+            [
+                path
+                for path in str(files_result.get("stdout", "")).splitlines()
+                if path.strip()
+            ]
+            if files_result.get("ok")
+            else []
+        )
+        post_state = await self._post_mutation_branch_state(root)
+        return GitHttpResult(
+            body=_make_envelope(
+                success=True,
+                elapsed_ms=elapsed(),
+                continued=True,
+                operation=operation,
+                commit_sha=commit_sha,
+                commit_message=commit_message,
+                files_touched=files_touched,
+                current=post_state["current"],
+                detached=post_state["detached"],
+                branches=post_state["branches"],
+                total=post_state["total"],
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+            )
+        )
+
+    async def conflict_abort(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        worktree: str | None = None,
+        body: Any = None,
+    ) -> GitHttpResult:
+        """Abort an in-progress merge, cherry-pick, revert or rebase."""
+        started = time.monotonic()
+
+        def elapsed() -> int:
+            return int((time.monotonic() - started) * 1000)
+
+        def failure(reason: str, **fields: Any) -> GitHttpResult:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason=reason,
+                    elapsed_ms=elapsed(),
+                    aborted=False,
+                    **fields,
+                )
+            )
+
+        root = await self._workspace_root(owner, role, umo, worktree)
+        directory = str(root)
+        reason, stderr = await self._probe_repo(root)
+        if reason is not None:
+            return failure(
+                reason,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr=stderr,
+            )
+        operation = await self._detect_conflict_operation(root)
+        if operation is None:
+            return failure(
+                "no_conflict_in_progress",
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+            )
+        operation_sha, _ = await self._read_operation_ref(root, operation)
+        result = await run_git_async(
+            root,
+            *_ABORT_COMMANDS[operation],
+            timeout=GIT_DEFAULT_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        if not result.get("ok"):
+            return failure(
+                "git_error",
+                operation=operation,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr=str(result.get("stderr", ""))[:COMMIT_STDERR_TRUNCATE_BYTES],
+            )
+        still = await self._detect_conflict_operation(root)
+        if still is not None:
+            return failure(
+                "git_error",
+                operation=operation,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr="abort did not clear sentinel file",
+            )
+        post_state = await self._post_mutation_branch_state(root)
+        return GitHttpResult(
+            body=_make_envelope(
+                success=True,
+                elapsed_ms=elapsed(),
+                aborted=True,
+                operation=operation,
+                operation_ref=operation_sha,
+                current=post_state["current"],
+                detached=post_state["detached"],
+                branches=post_state["branches"],
+                total=post_state["total"],
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+            )
+        )
+
+    async def stash_list(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        worktree: str | None = None,
+    ) -> GitHttpResult:
+        """List stash entries with per-file numstat details."""
+        started = time.monotonic()
+
+        def elapsed() -> int:
+            return int((time.monotonic() - started) * 1000)
+
+        root = await self._workspace_root(owner, role, umo, worktree)
+        directory = str(root)
+        reason, stderr = await self._probe_repo(root)
+        if reason is not None:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason=reason,
+                    elapsed_ms=elapsed(),
+                    stashes=[],
+                    count=0,
+                    truncated=False,
+                    max_stashes=MAX_STASHES,
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                    stderr=stderr,
+                )
+            )
+        result = await run_git_async(
+            root,
+            "stash",
+            "list",
+            f"--format={STASH_LIST_FORMAT}",
+            "-n",
+            str(MAX_STASHES + 1),
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        if not result.get("ok"):
+            stderr_text = str(result.get("stderr", "") or result.get("error", ""))
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason="git_error",
+                    elapsed_ms=elapsed(),
+                    stashes=[],
+                    count=0,
+                    truncated=False,
+                    max_stashes=MAX_STASHES,
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                    stderr=stderr_text[:COMMIT_STDERR_TRUNCATE_BYTES],
+                )
+            )
+        entries = _parse_stash_list(str(result.get("stdout", "")))
+        truncated = len(entries) > MAX_STASHES
+        if truncated:
+            entries = entries[:MAX_STASHES]
+        stashes: list[dict[str, object]] = []
+        for entry in entries:
+            files = await self._list_stash_files(root, str(entry["sha"]))
+            stashes.append({**entry, "files": files, "file_count": len(files)})
+        return GitHttpResult(
+            body=_make_envelope(
+                success=True,
+                elapsed_ms=elapsed(),
+                stashes=stashes,
+                count=len(stashes),
+                truncated=truncated,
+                max_stashes=MAX_STASHES,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+            )
+        )
+
+    async def stash_push(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        worktree: str | None = None,
+        body: Any = None,
+    ) -> GitHttpResult:
+        """Save tracked and untracked changes to a new stash entry."""
+        started = time.monotonic()
+
+        def elapsed() -> int:
+            return int((time.monotonic() - started) * 1000)
+
+        def failure(reason: str, **fields: Any) -> GitHttpResult:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason=reason,
+                    elapsed_ms=elapsed(),
+                    stashed=False,
+                    **fields,
+                )
+            )
+
+        if not isinstance(body, dict):
+            return failure("invalid_body")
+        message = body.get("message")
+        if message is not None:
+            if not isinstance(message, str):
+                return failure("invalid_message")
+            message = message.strip()
+            if not message or len(message) > MAX_COMMIT_MESSAGE_LENGTH:
+                return failure("invalid_message")
+
+        root = await self._workspace_root(owner, role, umo, worktree)
+        directory = str(root)
+        reason, stderr = await self._probe_repo(root)
+        if reason is not None:
+            return failure(
+                reason,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr=stderr,
+            )
+        operation = await self._detect_conflict_operation(root)
+        if operation is not None:
+            return failure(
+                "operation_in_progress",
+                operation=operation,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+            )
+        status_result = await run_git_async(
+            root,
+            "-c",
+            "color.ui=never",
+            "status",
+            "--porcelain",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        if not status_result.get("ok"):
+            stderr_text = str(
+                status_result.get("stderr", "") or status_result.get("error", "")
+            )
+            return failure(
+                "git_error",
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr=stderr_text[:COMMIT_STDERR_TRUNCATE_BYTES],
+            )
+        if not str(status_result.get("stdout", "")).strip():
+            return failure(
+                "nothing_to_stash",
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+            )
+        args = ["-c", "color.ui=never", "stash", "push", "-u"]
+        if message is not None:
+            args.extend(["-m", message])
+        result = await run_git_async(
+            root,
+            *args,
+            timeout=GIT_STASH_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        if not result.get("ok"):
+            stderr_text = str(result.get("stderr", "") or result.get("error", ""))
+            failure_reason = (
+                "nothing_to_stash"
+                if "no local changes to save" in stderr_text.lower()
+                else "stash_failed"
+            )
+            return failure(
+                failure_reason,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr=stderr_text[:COMMIT_STDERR_TRUNCATE_BYTES],
+            )
+        list_result = await run_git_async(
+            root,
+            "stash",
+            "list",
+            f"--format={STASH_LIST_FORMAT}",
+            "-n",
+            "1",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        entries = (
+            _parse_stash_list(str(list_result.get("stdout", "")))
+            if list_result.get("ok")
+            else []
+        )
+        if entries:
+            new_stash = entries[0]
+            files = await self._list_stash_files(root, str(new_stash["sha"]))
+        else:
+            new_stash = {
+                "index": 0,
+                "ref": "stash@{0}",
+                "sha": "",
+                "timestamp": 0,
+                "message": message or "",
+            }
+            files = []
+        stash_count = await self._stash_count(root)
+        return GitHttpResult(
+            body=_make_envelope(
+                success=True,
+                elapsed_ms=elapsed(),
+                stashed=True,
+                ref=new_stash["ref"],
+                sha=new_stash["sha"],
+                message=new_stash["message"],
+                timestamp=new_stash["timestamp"],
+                files=files,
+                file_count=len(files),
+                stash_count=stash_count,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+            )
+        )
+
+    async def stash_pop(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        worktree: str | None = None,
+        body: Any = None,
+    ) -> GitHttpResult:
+        """Apply one stash entry to the clean workspace and drop it."""
+        started = time.monotonic()
+
+        def elapsed() -> int:
+            return int((time.monotonic() - started) * 1000)
+
+        def failure(reason: str, **fields: Any) -> GitHttpResult:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason=reason,
+                    elapsed_ms=elapsed(),
+                    popped=False,
+                    **fields,
+                )
+            )
+
+        if not isinstance(body, dict):
+            return failure("invalid_body")
+        index = body.get("index", 0)
+        if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+            return failure("invalid_param")
+        stash_ref = f"stash@{{{index}}}"
+
+        root = await self._workspace_root(owner, role, umo, worktree)
+        directory = str(root)
+        reason, stderr = await self._probe_repo(root)
+        if reason is not None:
+            return failure(
+                reason,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr=stderr,
+            )
+        operation = await self._detect_conflict_operation(root)
+        if operation is not None:
+            return failure(
+                "operation_in_progress",
+                operation=operation,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+            )
+        status_result = await run_git_async(
+            root,
+            "-c",
+            "color.ui=never",
+            "status",
+            "--porcelain",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        if not status_result.get("ok"):
+            stderr_text = str(
+                status_result.get("stderr", "") or status_result.get("error", "")
+            )
+            return failure(
+                "git_error",
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr=stderr_text[:COMMIT_STDERR_TRUNCATE_BYTES],
+            )
+        if str(status_result.get("stdout", "")).strip():
+            return failure(
+                "worktree_dirty",
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+            )
+        verify = await run_git_async(
+            root,
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            stash_ref,
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        if not verify.get("ok"):
+            return failure(
+                "stash_not_found",
+                ref=stash_ref,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+            )
+        sha = str(verify.get("stdout", "")).strip()
+        files = await self._list_stash_files(root, sha)
+        result = await run_git_async(
+            root,
+            "-c",
+            "color.ui=never",
+            "stash",
+            "pop",
+            stash_ref,
+            timeout=GIT_STASH_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        if not result.get("ok"):
+            stdout = str(result.get("stdout", ""))
+            stderr_text = str(result.get("stderr", "") or result.get("error", ""))
+            combined = f"{stdout} {stderr_text}".lower()
+            if (
+                "is not a valid reference" in combined
+                or "too many revisions" in combined
+                or "is not a stash reference" in combined
+            ):
+                failure_reason = "stash_not_found"
+            elif "conflict" in combined or "could not restore untracked" in combined:
+                failure_reason = "stash_conflict"
+            else:
+                failure_reason = "stash_failed"
+            return failure(
+                failure_reason,
+                ref=stash_ref,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr=stderr_text[:COMMIT_STDERR_TRUNCATE_BYTES],
+            )
+        stash_count = await self._stash_count(root)
+        return GitHttpResult(
+            body=_make_envelope(
+                success=True,
+                elapsed_ms=elapsed(),
+                popped=True,
+                ref=stash_ref,
+                sha=sha,
+                files=files,
+                file_count=len(files),
+                stash_count=stash_count,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+            )
+        )
+
+    async def stash_drop(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        worktree: str | None = None,
+        body: Any = None,
+    ) -> GitHttpResult:
+        """Delete one stash entry without touching the working tree."""
+        started = time.monotonic()
+
+        def elapsed() -> int:
+            return int((time.monotonic() - started) * 1000)
+
+        def failure(reason: str, **fields: Any) -> GitHttpResult:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason=reason,
+                    elapsed_ms=elapsed(),
+                    dropped=False,
+                    **fields,
+                )
+            )
+
+        if not isinstance(body, dict):
+            return failure("invalid_body")
+        index = body.get("index", 0)
+        if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+            return failure("invalid_param")
+        stash_ref = f"stash@{{{index}}}"
+
+        root = await self._workspace_root(owner, role, umo, worktree)
+        directory = str(root)
+        reason, stderr = await self._probe_repo(root)
+        if reason is not None:
+            return failure(
+                reason,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr=stderr,
+            )
+        verify = await run_git_async(
+            root,
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            stash_ref,
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        if not verify.get("ok"):
+            return failure(
+                "stash_not_found",
+                ref=stash_ref,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+            )
+        sha = str(verify.get("stdout", "")).strip()
+        result = await run_git_async(
+            root,
+            "-c",
+            "color.ui=never",
+            "stash",
+            "drop",
+            stash_ref,
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        if not result.get("ok"):
+            stderr_text = str(result.get("stderr", "") or result.get("error", ""))
+            combined = f"{result.get('stdout', '')} {stderr_text}".lower()
+            if (
+                "is not a valid reference" in combined
+                or "too many revisions" in combined
+                or "is not a stash reference" in combined
+            ):
+                failure_reason = "stash_not_found"
+            else:
+                failure_reason = "stash_drop_failed"
+            return failure(
+                failure_reason,
+                ref=stash_ref,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr=stderr_text[:COMMIT_STDERR_TRUNCATE_BYTES],
+            )
+        stash_count = await self._stash_count(root)
+        return GitHttpResult(
+            body=_make_envelope(
+                success=True,
+                elapsed_ms=elapsed(),
+                dropped=True,
+                ref=stash_ref,
+                sha=sha,
+                stash_count=stash_count,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+            )
+        )
+
+    async def tag_create(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        worktree: str | None = None,
+        body: Any = None,
+    ) -> GitHttpResult:
+        """Create a lightweight tag pinned to a resolved commit."""
+        started = time.monotonic()
+
+        def elapsed() -> int:
+            return int((time.monotonic() - started) * 1000)
+
+        if not isinstance(body, dict):
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason="invalid_body",
+                    elapsed_ms=elapsed(),
+                    created=False,
+                    tag="",
+                    rev="HEAD",
+                )
+            )
+        tag = body.get("tag")
+        rev = body.get("rev", "HEAD")
+        if not isinstance(tag, str) or not tag.strip():
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason="invalid_param",
+                    elapsed_ms=elapsed(),
+                    created=False,
+                    tag=str(tag or ""),
+                    rev=str(rev or "HEAD"),
+                )
+            )
+        if not isinstance(rev, str):
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason="invalid_param",
+                    elapsed_ms=elapsed(),
+                    created=False,
+                    tag=tag,
+                    rev="HEAD",
+                )
+            )
+        if len(tag) > MAX_TAG_LENGTH or not _is_valid_ref_name(tag):
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason="invalid_param",
+                    elapsed_ms=elapsed(),
+                    created=False,
+                    tag=tag,
+                    rev=rev,
+                )
+            )
+        if not _is_valid_ref_name(rev):
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason="invalid_param",
+                    elapsed_ms=elapsed(),
+                    created=False,
+                    tag=tag,
+                    rev=rev,
+                )
+            )
+
+        root = await self._workspace_root(owner, role, umo, worktree)
+        directory = str(root)
+        reason, stderr = await self._probe_repo(root)
+        if reason is not None:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason=reason,
+                    elapsed_ms=elapsed(),
+                    created=False,
+                    tag=tag,
+                    rev=rev,
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                    stderr=stderr,
+                )
+            )
+        args = ["-c", "color.ui=never", "tag", tag]
+        if rev != "HEAD":
+            args.append(rev)
+        result = await run_git_async(
+            root,
+            *args,
+            timeout=GIT_DEFAULT_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        if not result.get("ok"):
+            stderr_text = str(result.get("stderr", "") or result.get("error", ""))
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason=_classify_tag_error(stderr_text),
+                    elapsed_ms=elapsed(),
+                    created=False,
+                    tag=tag,
+                    rev=rev,
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                    stderr=stderr_text[:COMMIT_STDERR_TRUNCATE_BYTES],
+                )
+            )
+        sha_result = await run_git_async(
+            root,
+            "rev-parse",
+            "--verify",
+            f"{tag}^{{commit}}",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        sha = str(sha_result.get("stdout", "")).strip() if sha_result.get("ok") else ""
+        return GitHttpResult(
+            body=_make_envelope(
+                success=True,
+                elapsed_ms=elapsed(),
+                created=True,
+                tag=tag,
+                rev=rev,
+                sha=sha,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
             )
         )
 

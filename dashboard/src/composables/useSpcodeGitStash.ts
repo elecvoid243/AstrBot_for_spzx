@@ -1,19 +1,19 @@
 // Author: elecvoid243 @ 2026-08-21
-// API: astrbot_plugin_spcode_toolkit tools/webapi/git_stash.py
+// API: /api/v1/chat/git-stash (core, migrated from the SPCode plugin)
 //
 // Vue composable wrapping the git-stash endpoints:
-//   * refreshList — GET  /spcode/git-stash (entries + per-stash file
+//   * refreshList — GET  /api/v1/chat/git-stash (entries + per-stash file
 //     lists) for the GitStashDialog
-//   * stash       — POST /spcode/git-stash (git stash push -u)
-//   * pop         — POST /spcode/git-stash-pop (apply back + drop)
-//   * drop        — POST /spcode/git-stash-drop (delete one entry)
+//   * stash       — POST /api/v1/chat/git-stash (git stash push -u)
+//   * pop         — POST /api/v1/chat/git-stash-pop (apply back + drop)
+//   * drop        — POST /api/v1/chat/git-stash-drop (delete one entry)
 // The dialog-driven fetch means no polling; worktree is read from the
 // passed ref at call time, like useSpcodeGitRemoteSync. Pop and drop
 // share a single-flight guard: both reindex the entry list, so a
 // concurrent second action could act on a stale index.
 
 import { ref, toValue, type MaybeRef, type Ref } from "vue";
-import { pluginExtensionApi } from "@/api/v1";
+import { chatGitApi } from "@/api/v1";
 import { useSpcodeSession } from "@/composables/useSpcodeSession";
 import {
   parseSpcodeStashDrop,
@@ -105,7 +105,7 @@ export function useSpcodeGitStash(
     if (isFirst) listState.value = { kind: "loading" };
     try {
       const worktree = toValue(worktreeRef);
-      const resp = await pluginExtensionApi.get<unknown>("spcode/git-stash", {
+      const resp = await chatGitApi.get<unknown>("chat/git-stash", {
         params: { umo, ...(worktree ? { worktree } : {}) },
         signal: listAbort.signal,
       });
@@ -129,8 +129,8 @@ export function useSpcodeGitStash(
     pushAbort = new AbortController();
     isStashing.value = true;
     try {
-      const resp = await pluginExtensionApi.post<unknown>(
-        "spcode/git-stash",
+      const resp = await chatGitApi.post<unknown>(
+        "chat/git-stash",
         {
           ...(params.message ? { message: params.message } : {}),
           ...(params.worktree ? { worktree: params.worktree } : {}),
@@ -176,8 +176,8 @@ export function useSpcodeGitStash(
     popping.value = params.ref;
     popAbort = new AbortController();
     try {
-      const resp = await pluginExtensionApi.post<unknown>(
-        "spcode/git-stash-pop",
+      const resp = await chatGitApi.post<unknown>(
+        "chat/git-stash-pop",
         {
           index: params.index,
           ...(params.worktree ? { worktree: params.worktree } : {}),
@@ -223,8 +223,8 @@ export function useSpcodeGitStash(
     dropping.value = params.ref;
     dropAbort = new AbortController();
     try {
-      const resp = await pluginExtensionApi.post<unknown>(
-        "spcode/git-stash-drop",
+      const resp = await chatGitApi.post<unknown>(
+        "chat/git-stash-drop",
         {
           index: params.index,
           ...(params.worktree ? { worktree: params.worktree } : {}),

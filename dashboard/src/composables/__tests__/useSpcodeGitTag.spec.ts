@@ -1,13 +1,13 @@
 // Author: elecvoid243 @ 2026-09-12
 // Tests for useSpcodeGitTag — the commit-dialog "tag this commit" flow
-// (POST /spcode/git-tag-create). Mirrors useSpcodeGitCommitAmend.spec.ts.
+// (POST /chat/git-tag-create). Mirrors useSpcodeGitCommitAmend.spec.ts.
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { defineComponent, h } from "vue";
 import { mount } from "@vue/test-utils";
 
 const mockPost = vi.fn();
 vi.mock("@/api/v1", () => ({
-  pluginExtensionApi: {
+  chatGitApi: {
     post: (...args: unknown[]) => mockPost(...args),
   },
 }));
@@ -66,7 +66,7 @@ describe("useSpcodeGitTag", () => {
       expect(r.snapshot.sha).toBe("a".repeat(40));
     }
     const [endpoint, body] = mockPost.mock.calls[0];
-    expect(endpoint).toBe("spcode/git-tag-create");
+    expect(endpoint).toBe("chat/git-tag-create");
     expect(body).toEqual({
       tag: "v1.0.0",
       rev: "a".repeat(40),

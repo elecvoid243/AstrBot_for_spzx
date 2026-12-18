@@ -2,7 +2,7 @@
 // Date: 2026-08-03
 // Spec: docs/superpowers/specs/2026-08-03-git-squash-design.md §4.1
 //
-// Vue composable wrapping POST /spcode/git-squash. Lifecycle mirrors
+// Vue composable wrapping POST /api/v1/chat/git-squash. Lifecycle mirrors
 // useSpcodeGitRevert.ts: a single in-flight call (the user confirms
 // one squash at a time from the History view), one boolean state
 // surface, abort-on-reentry, dispose on unmount. The envelope is
@@ -14,7 +14,7 @@
 // non-idempotent, and requires a clean worktree server-side.
 
 import { ref } from "vue";
-import { pluginExtensionApi } from "@/api/v1";
+import { chatGitApi } from "@/api/v1";
 
 export interface UseSpcodeGitSquash {
   isSquashing: import("vue").Ref<boolean>;
@@ -60,8 +60,8 @@ export function useSpcodeGitSquash(): UseSpcodeGitSquash {
     abortController = new AbortController();
     isSquashing.value = true;
     try {
-      const resp = await pluginExtensionApi.post<unknown>(
-        "spcode/git-squash",
+      const resp = await chatGitApi.post<unknown>(
+        "chat/git-squash",
         {
           commits: params.shas,
           message: params.message,

@@ -3808,6 +3808,250 @@ paths:
         "200":
           $ref: "#/components/responses/Ok"
 
+  /api/v1/chat/git-merge:
+    post:
+      tags: [Chat]
+      summary: Merge a reference into the owned workspace HEAD
+      operationId: postChatGitMerge
+      description: Requires current account ownership of the persisted WebChat session or thread and its resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatGitMergeRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/git-cherry-pick:
+    post:
+      tags: [Chat]
+      summary: Cherry-pick one commit onto the owned workspace HEAD
+      operationId: postChatGitCherryPick
+      description: Requires current account ownership of the persisted WebChat session or thread and its resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatGitCherryPickRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/git-revert:
+    post:
+      tags: [Chat]
+      summary: Create a revert commit for a reference in an owned workspace
+      operationId: postChatGitRevert
+      description: Requires current account ownership of the persisted WebChat session or thread and its resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatGitRevertRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/git-reset:
+    post:
+      tags: [Chat]
+      summary: Reset the current branch to an explicit commit
+      operationId: postChatGitReset
+      description: Requires current account ownership of the persisted WebChat session or thread and its resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatGitResetRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/git-squash:
+    post:
+      tags: [Chat]
+      summary: Squash contiguous commits from HEAD into one replacement commit
+      operationId: postChatGitSquash
+      description: Requires current account ownership of the persisted WebChat session or thread and its resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatGitSquashRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/git-conflict-status:
+    get:
+      tags: [Chat]
+      summary: Return the current Git conflict operation and hunk details
+      operationId: getChatGitConflictStatus
+      description: Requires current account ownership of the persisted WebChat session or thread and its resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ChatGitUmo"
+        - $ref: "#/components/parameters/ChatGitWorktree"
+      responses:
+        "200":
+          description: Conflict status envelope with conflicted files, hunks and three-way blobs
+
+  /api/v1/chat/git-conflict-resolve:
+    post:
+      tags: [Chat]
+      summary: Resolve conflicted files by hunk, side, content or all
+      operationId: postChatGitConflictResolve
+      description: Requires current account ownership of the persisted WebChat session or thread and its resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatGitConflictResolveRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/git-conflict-continue:
+    post:
+      tags: [Chat]
+      summary: Complete a conflict operation after all files are resolved
+      operationId: postChatGitConflictContinue
+      description: Requires current account ownership of the persisted WebChat session or thread and its resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatGitConflictContinueRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/git-conflict-abort:
+    post:
+      tags: [Chat]
+      summary: Abort an in-progress conflict operation
+      operationId: postChatGitConflictAbort
+      description: Requires current account ownership of the persisted WebChat session or thread and its resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatGitConflictAbortRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/git-stash:
+    get:
+      tags: [Chat]
+      summary: List stash entries with per-file change details
+      operationId: getChatGitStash
+      description: Requires current account ownership of the persisted WebChat session or thread and its resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ChatGitUmo"
+        - $ref: "#/components/parameters/ChatGitWorktree"
+      responses:
+        "200":
+          description: Stash list envelope with per-entry file details
+    post:
+      tags: [Chat]
+      summary: Stash tracked and untracked changes in an owned workspace
+      operationId: postChatGitStash
+      description: Requires current account ownership of the persisted WebChat session or thread and its resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatGitStashRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/git-stash-pop:
+    post:
+      tags: [Chat]
+      summary: Apply one stash entry back to a clean owned workspace
+      operationId: postChatGitStashPop
+      description: Requires current account ownership of the persisted WebChat session or thread and its resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatGitStashIndexRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/git-stash-drop:
+    post:
+      tags: [Chat]
+      summary: Delete one stash entry from an owned repository
+      operationId: postChatGitStashDrop
+      description: Requires current account ownership of the persisted WebChat session or thread and its resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatGitStashIndexRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/git-tag-create:
+    post:
+      tags: [Chat]
+      summary: Create a lightweight tag pinned to a commit
+      operationId: postChatGitTagCreate
+      description: Requires current account ownership of the persisted WebChat session or thread and its resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatGitTagCreateRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
   /api/v1/chat/file-restore:
     post:
       tags: [Chat]
@@ -14187,6 +14431,118 @@ components:
         worktree: {type: string, nullable: true}
         name: {type: string}
         force: {type: boolean, default: false}
+
+    ChatGitMergeRequest:
+      type: object
+      required: [umo, source]
+      properties:
+        umo: {type: string}
+        worktree: {type: string, nullable: true}
+        source: {type: string}
+        message: {type: string, default: ""}
+        no_ff: {type: boolean, default: false}
+        ff_only: {type: boolean, default: false}
+        squash: {type: boolean, default: false}
+
+    ChatGitCherryPickRequest:
+      type: object
+      required: [umo, ref]
+      properties:
+        umo: {type: string}
+        worktree: {type: string, nullable: true}
+        ref: {type: string}
+        mainline: {type: integer, nullable: true}
+
+    ChatGitRevertRequest:
+      type: object
+      required: [umo]
+      properties:
+        umo: {type: string}
+        worktree: {type: string, nullable: true}
+        ref: {type: string, default: HEAD}
+        no_edit: {type: boolean, default: true}
+
+    ChatGitResetRequest:
+      type: object
+      required: [umo, ref]
+      properties:
+        umo: {type: string}
+        worktree: {type: string, nullable: true}
+        ref: {type: string}
+        mode: {type: string, enum: [soft, mixed, hard], default: mixed}
+
+    ChatGitSquashRequest:
+      type: object
+      required: [umo, commits, message]
+      properties:
+        umo: {type: string}
+        worktree: {type: string, nullable: true}
+        commits:
+          type: array
+          items: {type: string}
+        message: {type: string}
+
+    ChatGitConflictResolveRequest:
+      type: object
+      required: [umo]
+      properties:
+        umo: {type: string}
+        worktree: {type: string, nullable: true}
+        file: {type: string}
+        all: {type: boolean, default: false}
+        hunks:
+          type: array
+          items:
+            type: object
+            properties:
+              index: {type: integer}
+              choice: {type: string, enum: [ours, theirs, base]}
+        choice: {type: string}
+        index: {type: integer}
+        resolution: {type: string, enum: [ours, theirs, custom]}
+        content: {type: string}
+
+    ChatGitConflictContinueRequest:
+      type: object
+      required: [umo]
+      properties:
+        umo: {type: string}
+        worktree: {type: string, nullable: true}
+        message: {type: string, default: ""}
+
+    ChatGitConflictAbortRequest:
+      type: object
+      required: [umo]
+      properties:
+        umo: {type: string}
+        worktree: {type: string, nullable: true}
+
+    ChatGitStashRequest:
+      type: object
+      required: [umo]
+      properties:
+        umo: {type: string}
+        worktree: {type: string, nullable: true}
+        message: {type: string}
+        index: {type: integer, default: 0}
+
+    ChatGitStashIndexRequest:
+      type: object
+      required: [umo]
+      properties:
+        umo: {type: string}
+        worktree: {type: string, nullable: true}
+        index: {type: integer, default: 0}
+        message: {type: string}
+
+    ChatGitTagCreateRequest:
+      type: object
+      required: [umo, tag]
+      properties:
+        umo: {type: string}
+        worktree: {type: string, nullable: true}
+        tag: {type: string}
+        rev: {type: string, default: HEAD}
 
     ChatFileRestoreRequest:
       type: object

@@ -315,8 +315,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 8px;
   font: inherit;
-  font-size: 1rem;
-  line-height: 1.7;
+  line-height: inherit;
   text-align: left;
 }
 

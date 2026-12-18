@@ -19,12 +19,8 @@ const stubs = {
   "v-progress-circular": true,
 };
 
-it("toggles local timestamps and leaves invalid dates blank", async () => {
+it("renders full local timestamps by default and leaves invalid dates blank", async () => {
   const local = "2026-10-23T13:04:05";
-  const short = new Date(local).toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
   const messages: ChatRecord[] = [local, local, "invalid"].map(
     (created_at, id) => ({
       id,
@@ -37,16 +33,37 @@ it("toggles local timestamps and leaves invalid dates blank", async () => {
     global: { plugins: [createPinia()], stubs },
   });
   const timestamps = wrapper.findAll(".message-meta > span");
-  expect(timestamps.map((span) => span.text())).toEqual([short, short, ""]);
+  const full = "2026-10-23 13:04:05";
+  expect(timestamps.map((span) => span.text())).toEqual([full, full, ""]);
   await wrapper.trigger("mousedown", { button: 1 });
-  expect(timestamps.map((span) => span.text())).toEqual([
-    "2026-10-23 13:04:05",
-    "2026-10-23 13:04:05",
-    "",
-  ]);
-  await wrapper.trigger("mousedown", { button: 1 });
-  expect(timestamps.map((span) => span.text())).toEqual([short, short, ""]);
+  expect(timestamps.map((span) => span.text())).toEqual([full, full, ""]);
   wrapper.unmount();
+});
+
+it("shows a live timer below the newest message while the agent runs", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-17T12:00:00"));
+  try {
+    const messages: ChatRecord[] = [
+      {
+        id: 1,
+        content: { type: "bot", message: [{ type: "plain", text: "working" }] },
+      },
+    ];
+    const wrapper = mount(ChatMessageList, {
+      props: { messages, isStreaming: true },
+      global: { plugins: [createPinia()], stubs },
+    });
+    await nextTick();
+    expect(wrapper.find(".run-timer-row").exists()).toBe(true);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(wrapper.get(".run-timer-duration").text()).toBe("1.5s");
+    await wrapper.setProps({ isStreaming: false });
+    expect(wrapper.find(".run-timer-row").exists()).toBe(false);
+    wrapper.unmount();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("marks only reasoning blocks with later content while streaming", async () => {

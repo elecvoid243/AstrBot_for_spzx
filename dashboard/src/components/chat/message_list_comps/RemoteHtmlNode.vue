@@ -27,11 +27,12 @@ const scope = inject<Ref<RemoteResourceScope | undefined> | null>(
 );
 const ready = inject<Ref<boolean> | null>("remoteChatReady", null);
 const previews = ref<Record<string, string>>({});
-const fragment = computed(() =>
-  DOMPurify.sanitize(props.node.content, {
-    RETURN_DOM_FRAGMENT: true,
-    FORBID_ATTR: ["srcset", "action", "formaction", "background"],
-  }),
+const fragment = computed(
+  () =>
+    DOMPurify.sanitize(props.node.content, {
+      RETURN_DOM_FRAGMENT: true,
+      FORBID_ATTR: ["srcset", "action", "formaction", "background"],
+    }) as unknown as DocumentFragment,
 );
 const attachmentIds = computed(() =>
   Array.from(fragment.value.querySelectorAll("img[src]"), (image) => {

@@ -221,6 +221,19 @@
                 <v-icon size="16">mdi-source-branch</v-icon>
               </button>
             </div>
+            <!-- 2026-12-17: the mark-colour filter row starts collapsed to
+                 keep the sidebar compact; this header toggle reveals it. -->
+            <button
+              type="button"
+              class="sidebar-scope-btn sidebar-mark-filter-toggle"
+              :class="{ active: markFilterExpanded || Boolean(markFilterColor) }"
+              :aria-expanded="markFilterExpanded"
+              :title="tm('conversation.starFilter.label')"
+              :aria-label="tm('conversation.starFilter.label')"
+              @click="markFilterExpanded = !markFilterExpanded"
+            >
+              <v-icon size="16">mdi-palette-outline</v-icon>
+            </button>
             <!-- 2026-12-09 "parents only" display mode: derived sessions fold
                  under the session they came from. It is the trailing item of
                  the cluster so it sits at the right edge on its own. -->
@@ -242,6 +255,7 @@
              session list below, so a marked conversation is one click
              away. -->
         <div
+          v-if="markFilterExpanded"
           class="sidebar-mark-filter"
           role="group"
           :aria-label="tm('conversation.starFilter.label')"
@@ -2001,6 +2015,7 @@ async function applySessionMark(
 /** 2026-12-09: sidebar mark filter. Null keeps every session visible; a hex
  * value keeps only the sessions carrying that mark color. */
 const markFilterColor = ref<string | null>(null);
+const markFilterExpanded = ref(false);
 
 function toggleMarkFilter(color: string) {
   markFilterColor.value = markFilterColor.value === color ? null : color;

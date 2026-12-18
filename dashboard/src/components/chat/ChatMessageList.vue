@@ -1,7 +1,6 @@
 <template>
   <div
     ref="listRoot"
-    @mousedown="toggleDetailedTimestamps"
     class="chat-message-list"
     :class="[`variant-${variant}`, { 'is-dark': isDark }]"
   >
@@ -787,6 +786,19 @@
         </div>
       </div>
       </MessageRow>
+
+      <div
+        v-if="showRunTimer"
+        class="run-timer-row"
+        role="status"
+        aria-live="off"
+      >
+        <span class="run-timer-pill">
+          <span class="run-timer-dot" aria-hidden="true"></span>
+          <span class="run-timer-label">{{ tm("agentWork.running") }}</span>
+          <span class="run-timer-duration">{{ runElapsedLabel }}</span>
+        </span>
+      </div>
     </div>
 
     <RefsSidebar
@@ -819,6 +831,7 @@ import {
   inject,
   nextTick,
   provide,
+  onBeforeUnmount,
   onMounted,
   reactive,
   ref,
@@ -1606,6 +1619,53 @@ function generationState(
   return isMessageStreaming(message, messageIndex) ? "streaming" : "done";
 }
 
+const runStartedAt = ref<number | null>(null);
+const runClockNow = ref(Date.now());
+let runClockTimer: ReturnType<typeof setInterval> | null = null;
+
+function stopRunClock() {
+  if (runClockTimer !== null) {
+    clearInterval(runClockTimer);
+    runClockTimer = null;
+  }
+}
+
+watch(
+  () => [props.sessionId, props.isStreaming] as const,
+  ([, streaming]) => {
+    stopRunClock();
+    if (!streaming) {
+      runStartedAt.value = null;
+      return;
+    }
+    runStartedAt.value = Date.now();
+    runClockNow.value = Date.now();
+    runClockTimer = setInterval(() => {
+      runClockNow.value = Date.now();
+    }, 100);
+  },
+  { immediate: true },
+);
+
+onBeforeUnmount(stopRunClock);
+
+const showRunTimer = computed(
+  () => props.isStreaming && props.messages.length > 0,
+);
+
+const runElapsedLabel = computed(() => {
+  if (runStartedAt.value === null) return "";
+  const seconds = Math.max(0, (runClockNow.value - runStartedAt.value) / 1000);
+  return formatRunClock(seconds);
+});
+
+function formatRunClock(seconds: number) {
+  if (seconds < 60) return `${seconds.toFixed(1)}s`;
+  const minutes = Math.floor(seconds / 60);
+  const restSeconds = Math.floor(seconds % 60);
+  return `${minutes}m ${restSeconds}s`;
+}
+
 function isEditingMessage(message: ChatRecord) {
   return (
     props.editingMessageId != null &&
@@ -2314,44 +2374,15 @@ function closeImage() {
   imagePreview.url = "";
 }
 
-const detailedTimestamps = ref(false);
-let shortTimeFormatter: Intl.DateTimeFormat | undefined;
-
-function toggleDetailedTimestamps(event: MouseEvent) {
-  if (event.button !== 1 || !(event.target instanceof Element)) return;
-  if (
-    !event.target.matches(
-      ".chat-message-list, .messages-list, .message-row, .message-stack, .message-rail",
-    )
-  )
-    return;
-  event.preventDefault();
-  detailedTimestamps.value = !detailedTimestamps.value;
-}
-
 function formatTime(value: string) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";
-  if (detailedTimestamps.value) {
-    const pad = (number: number) => String(number).padStart(2, "0");
-    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(
-      date.getDate(),
-    )} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(
-      date.getSeconds(),
-    )}`;
-  }
-  // Share setup across rows, then pick up system locale and time zone changes
-  // on the next render batch.
-  if (!shortTimeFormatter) {
-    shortTimeFormatter = new Intl.DateTimeFormat([], {
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-    nextTick(() => {
-      shortTimeFormatter = undefined;
-    });
-  }
-  return shortTimeFormatter.format(date);
+  const pad = (number: number) => String(number).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(
+    date.getDate(),
+  )} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(
+    date.getSeconds(),
+  )}`;
 }
 
 function inputTokens(stats: any) {
@@ -2954,6 +2985,83 @@ function formatDuration(seconds: number) {
      layout still shows that a reply is on the way. */
   .loading-message .loading-marker {
     display: block;
+  }
+}
+
+/* Live run timer: the same quiet capsule language as the completed-work
+   pill below, parked on the line after the newest message so the elapsed
+   time stays visible for the whole turn. */
+.run-timer-row {
+  display: flex;
+  min-width: 0;
+  margin-top: -12px;
+  /* Align with the bot text column: 20 px rail + 10 px row gap. */
+  padding-left: 30px;
+}
+
+.run-timer-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 12px 0 10px;
+  border: 1px solid rgba(var(--v-theme-primary), 0.16);
+  border-radius: 14px;
+  background: rgba(var(--v-theme-primary), 0.06);
+  color: rgba(var(--v-theme-on-surface), 0.62);
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
+}
+
+.run-timer-dot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: rgb(var(--v-theme-primary));
+  box-shadow: 0 0 0 3px rgba(var(--v-theme-primary), 0.14);
+  animation: run-timer-pulse 1.4s ease-in-out infinite;
+}
+
+.run-timer-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.run-timer-duration {
+  flex: 0 0 auto;
+  font-weight: 600;
+  color: rgba(var(--v-theme-on-surface), 0.85);
+}
+
+@keyframes run-timer-pulse {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@media (max-width: 760px) {
+  .run-timer-row {
+    margin-top: -10px;
+    padding-left: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .run-timer-dot {
+    animation: none;
   }
 }
 

@@ -3532,6 +3532,127 @@ paths:
         "200":
           description: Existing export envelope with absolute path and attachment receipt
 
+  /api/v1/chat/terminal/start:
+    post:
+      tags: [Chat]
+      summary: Start or replace the owned session's persistent terminal shell
+      operationId: startChatTerminal
+      description: Administrator-only. Requires current account ownership of the persisted WebChat session or thread; the initial directory must stay inside the session project workspace or its active worktree directory.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatTerminalStartRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/terminal/stream:
+    get:
+      tags: [Chat]
+      summary: Stream persistent terminal output over server-sent events
+      operationId: streamChatTerminal
+      description: Administrator-only. Requires current account ownership of both the exact origin and the terminal identifier.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: umo
+          in: query
+          required: true
+          schema: {type: string}
+        - name: session_id
+          in: query
+          required: true
+          schema: {type: string}
+        - name: cursor
+          in: query
+          required: false
+          schema: {type: string, default: "0"}
+      responses:
+        "200":
+          description: Server-sent output, exit and error events
+          content:
+            text/event-stream:
+              schema: {type: string}
+
+  /api/v1/chat/terminal/input:
+    post:
+      tags: [Chat]
+      summary: Write input to the owned persistent terminal session
+      operationId: inputChatTerminal
+      description: Administrator-only. Requires current account ownership of both the exact origin and the terminal identifier.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatTerminalInputRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/terminal/interrupt:
+    post:
+      tags: [Chat]
+      summary: Interrupt the running command in an owned terminal session
+      operationId: interruptChatTerminal
+      description: Administrator-only. Requires current account ownership of both the exact origin and the terminal identifier.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatTerminalSessionRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/terminal/stop:
+    post:
+      tags: [Chat]
+      summary: Terminate and clean up an owned terminal session
+      operationId: stopChatTerminal
+      description: Administrator-only. Requires current account ownership of both the exact origin and the terminal identifier.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatTerminalSessionRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/terminal/status:
+    get:
+      tags: [Chat]
+      summary: Read the live terminal snapshot and reconnect cursor
+      operationId: getChatTerminalStatus
+      description: Administrator-only. Requires current account ownership of the exact origin and, when supplied, the terminal identifier.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: umo
+          in: query
+          required: true
+          schema: {type: string}
+        - name: session_id
+          in: query
+          required: false
+          schema: {type: string}
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
   /api/v1/chat/file-access-mode:
     get:
       tags: [Chat]
@@ -13675,6 +13796,29 @@ components:
         regex: {type: boolean, default: false}
         max_results: {type: integer, default: 200}
         context_chars: {type: integer, default: 60}
+    ChatTerminalStartRequest:
+      type: object
+      required: [umo]
+      properties:
+        umo: {type: string}
+        shell: {type: string, enum: [powershell, cmd]}
+        cwd: {type: string, nullable: true}
+
+    ChatTerminalInputRequest:
+      type: object
+      required: [umo, session_id, chars]
+      properties:
+        umo: {type: string}
+        session_id: {type: string}
+        chars: {type: string}
+
+    ChatTerminalSessionRequest:
+      type: object
+      required: [umo, session_id]
+      properties:
+        umo: {type: string}
+        session_id: {type: string}
+
     ChatProjectRequest:
       type: object
       properties:

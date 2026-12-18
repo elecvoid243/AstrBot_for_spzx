@@ -77,6 +77,7 @@ from astrbot.dashboard.services.update_service import (
 )
 from astrbot.dashboard.services.workspace_files import WorkspaceFileService
 from astrbot.dashboard.services.workspace_git import WorkspaceGitService
+from astrbot.dashboard.services.workspace_terminal import WorkspaceTerminalService
 from astrbot.dashboard.static_encoding import DashboardGZipMiddleware
 
 from .agent_collab import legacy_router as legacy_agent_collab_router
@@ -202,6 +203,7 @@ def create_dashboard_asgi_app(
             worker.cancel()
             with suppress(asyncio.CancelledError):
                 await worker
+            await app.state.services.workspace_terminal.shutdown()
             remote = app.state.services.remote_chat
             tasks = list(remote.control_tasks)
             for task in tasks:
@@ -260,6 +262,7 @@ def create_dashboard_asgi_app(
         chat_projects=ChatUIProjectService(db),
         workspace_files=WorkspaceFileService(db, core_lifecycle.astrbot_config),
         workspace_git=WorkspaceGitService(db, core_lifecycle.astrbot_config),
+        workspace_terminal=WorkspaceTerminalService(db, core_lifecycle.astrbot_config),
         commands=CommandService(core_lifecycle.astrbot_config, core_lifecycle),
         conversations=ConversationService(db, core_lifecycle),
         cron=CronService(core_lifecycle),

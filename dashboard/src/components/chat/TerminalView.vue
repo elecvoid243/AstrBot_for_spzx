@@ -96,9 +96,10 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
-import { pluginExtensionApi } from "@/api/v1";
+import { chatTerminalApi } from "@/api/v1";
 import { fetchWithAuth } from "@/api/http";
 import { useModuleI18n } from "@/i18n/composables";
+import { accountSessionRevision } from "@/utils/accountSession";
 import {
   parseSpcodeTerminalStreamBlock,
   splitSpcodeTerminalBlocks,
@@ -377,8 +378,8 @@ function applyHistoryLine(line: string): void {
 
 function sendInput(chars: string): void {
   if (!props.umo || !sessionId.value) return;
-  void pluginExtensionApi
-    .post("spcode/terminal/input", {
+  void chatTerminalApi
+    .post("chat/terminal/input", {
       umo: props.umo,
       session_id: sessionId.value,
       chars,
@@ -391,13 +392,21 @@ function sendInput(chars: string): void {
 async function doInterrupt(): Promise<void> {
   if (!props.umo || !sessionId.value) return;
   try {
-    await pluginExtensionApi.post("spcode/terminal/interrupt", {
+    await chatTerminalApi.post("chat/terminal/interrupt", {
       umo: props.umo,
       session_id: sessionId.value,
     });
   } catch {
     /* ignore */
   }
+}
+
+function resetSessionState(): void {
+  sessionId.value = null;
+  pendingLine = "";
+  pendingCols = 0;
+  echoLine = null;
+  echoPos = 0;
 }
 
 /** Dark editor palette (GitHub Dark-like). */
@@ -476,12 +485,12 @@ async function onStart(): Promise<void> {
   if (!props.umo || busy.value) return;
   busy.value = true;
   try {
-    const resp = await pluginExtensionApi.post<TerminalStartData>(
-      "spcode/terminal/start",
+    const resp = await chatTerminalApi.post<TerminalStartData>(
+      "chat/terminal/start",
       { umo: props.umo, shell: shell.value, cwd: props.projectRoot ?? "" },
     );
     const data = resp.data?.data;
-    if (!data?.session_id) {
+    if (resp.data?.status !== "ok" || !data?.session_id) {
       status.value = "error";
       writeNotice(tm("spcodeProjectLoad.gitDiffSidebar.terminal.startFailed"));
       return;
@@ -497,9 +506,12 @@ async function onStart(): Promise<void> {
     // terminates it), so begin on a clean screen — covers switching
     // shells (PowerShell <-> cmd) as well as same-shell restarts.
     term?.reset();
-    writeNotice(`[spcode] ${data.shell} @ ${data.cwd} (pid ${data.pid})`);
+    writeNotice(`[terminal] ${data.shell} @ ${data.cwd} (pid ${data.pid})`);
     await openStream(0);
     term?.focus();
+  } catch {
+    status.value = "error";
+    writeNotice(tm("spcodeProjectLoad.gitDiffSidebar.terminal.startFailed"));
   } finally {
     busy.value = false;
   }
@@ -510,7 +522,7 @@ async function openStream(startCursor: number): Promise<void> {
   abortController?.abort();
   abortController = new AbortController();
   const url =
-    `/api/v1/plugins/extensions/spcode/terminal/stream` +
+    `/api/v1/chat/terminal/stream` +
     `?umo=${encodeURIComponent(props.umo)}` +
     `&session_id=${encodeURIComponent(sessionId.value)}` +
     `&cursor=${startCursor}`;
@@ -536,23 +548,15 @@ async function openStream(startCursor: number): Promise<void> {
         } else if (event.type === "exit") {
           status.value = "exited";
           writeNotice(
-            `[spcode] session exited (code ${
+            `[terminal] session exited (code ${
               (event.data as { code?: number | null }).code ?? "?"
             })`,
           );
-          sessionId.value = null;
-          pendingLine = "";
-          pendingCols = 0;
-          echoLine = null;
-          echoPos = 0;
+          resetSessionState();
           return;
         } else if (event.type === "error") {
           status.value = "error";
-          sessionId.value = null;
-          pendingLine = "";
-          pendingCols = 0;
-          echoLine = null;
-          echoPos = 0;
+          resetSessionState();
           writeNotice(String(event.data));
           return;
         }
@@ -568,12 +572,12 @@ async function openStream(startCursor: number): Promise<void> {
 async function restoreSession(): Promise<void> {
   if (!props.umo) return;
   try {
-    const resp = await pluginExtensionApi.get<TerminalStatusData>(
-      "spcode/terminal/status",
+    const resp = await chatTerminalApi.get<TerminalStatusData>(
+      "chat/terminal/status",
       { params: { umo: props.umo } },
     );
     const data = resp.data?.data;
-    if (!data?.session_id || data.error === "no_session") return;
+    if (resp.data?.status !== "ok" || !data?.session_id || data.error === "no_session") return;
     sessionId.value = data.session_id;
     if (data.stdout) term?.write(data.stdout);
     status.value = data.status === "running" ? "running" : "exited";
@@ -594,20 +598,16 @@ async function onStop(): Promise<void> {
   // removed session) cannot overwrite the manual "idle" status below.
   abortController?.abort();
   try {
-    await pluginExtensionApi.post("spcode/terminal/stop", {
+    await chatTerminalApi.post("chat/terminal/stop", {
       umo: props.umo,
       session_id: sessionId.value,
     });
   } catch {
     /* ignore */
   }
-  term?.write("\r\n[spcode] session terminated\r\n");
+  term?.write("\r\n[terminal] session terminated\r\n");
   status.value = "idle";
-  sessionId.value = null;
-  pendingLine = "";
-  pendingCols = 0;
-  echoLine = null;
-  echoPos = 0;
+  resetSessionState();
 }
 
 function onClear(): void {
@@ -618,6 +618,26 @@ onMounted(() => {
   initTerm();
   // Recover a live session after e.g. a browser refresh.
   void restoreSession();
+});
+
+// Switching ChatUI session/account invalidates the old terminal view.
+watch(
+  () => props.umo,
+  (next, previous) => {
+    if (previous === undefined || next === previous) return;
+    abortController?.abort();
+    resetSessionState();
+    status.value = "idle";
+    term?.reset();
+    void restoreSession();
+  },
+);
+
+watch(accountSessionRevision, () => {
+  abortController?.abort();
+  resetSessionState();
+  status.value = "idle";
+  term?.reset();
 });
 
 // Apply theme changes to a live terminal (global dark/light toggle).

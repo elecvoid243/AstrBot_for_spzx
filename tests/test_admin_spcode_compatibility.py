@@ -150,7 +150,12 @@ async def test_spcode_follows_native_worktree(ordinary_chat, monkeypatch, tmp_pa
     assert "administrator project" in preview.text, preview.text
     assert not any(
         route.startswith(
-            ("/spcode/project-", "/spcode/git-worktree", "/spcode/worktree-")
+            (
+                "/spcode/project-",
+                "/spcode/git-worktree",
+                "/spcode/worktree-",
+                "/spcode/terminal/",
+            )
         )
         for route, *_ in registered
     )

@@ -737,6 +737,25 @@ export type ChatSubagentFollowUpRequest = {
     continue_conversation?: boolean;
 };
 
+export type ChatTerminalInputRequest = {
+    umo: string;
+    session_id: string;
+    chars: string;
+};
+
+export type ChatTerminalSessionRequest = {
+    umo: string;
+    session_id: string;
+};
+
+export type ChatTerminalStartRequest = {
+    umo: string;
+    shell?: 'powershell' | 'cmd';
+    cwd?: (string) | null;
+};
+
+export type shell = 'powershell' | 'cmd';
+
 export type ChatThreadCreateRequest = {
     session_id: string;
     parent_message_id?: (string | number);
@@ -4069,6 +4088,61 @@ export type ExportChatGitFileData = {
 export type ExportChatGitFileResponse = (unknown);
 
 export type ExportChatGitFileError = unknown;
+
+export type StartChatTerminalData = {
+    body: ChatTerminalStartRequest;
+};
+
+export type StartChatTerminalResponse = (SuccessEnvelope);
+
+export type StartChatTerminalError = unknown;
+
+export type StreamChatTerminalData = {
+    query: {
+        cursor?: string;
+        session_id: string;
+        umo: string;
+    };
+};
+
+export type StreamChatTerminalResponse = (string);
+
+export type StreamChatTerminalError = unknown;
+
+export type InputChatTerminalData = {
+    body: ChatTerminalInputRequest;
+};
+
+export type InputChatTerminalResponse = (SuccessEnvelope);
+
+export type InputChatTerminalError = unknown;
+
+export type InterruptChatTerminalData = {
+    body: ChatTerminalSessionRequest;
+};
+
+export type InterruptChatTerminalResponse = (SuccessEnvelope);
+
+export type InterruptChatTerminalError = unknown;
+
+export type StopChatTerminalData = {
+    body: ChatTerminalSessionRequest;
+};
+
+export type StopChatTerminalResponse = (SuccessEnvelope);
+
+export type StopChatTerminalError = unknown;
+
+export type GetChatTerminalStatusData = {
+    query: {
+        session_id?: string;
+        umo: string;
+    };
+};
+
+export type GetChatTerminalStatusResponse = (SuccessEnvelope);
+
+export type GetChatTerminalStatusError = unknown;
 
 export type GetFileAccessModeData = {
     query: {

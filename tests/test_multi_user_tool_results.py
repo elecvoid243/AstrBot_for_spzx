@@ -222,8 +222,6 @@ async def test_actual_spcode_consumers_use_the_persisted_owned_workspace(
     monkeypatch.setitem(sys.modules, package.__name__, package)
     main = importlib.import_module(f"{package.__name__}.main")
     webapi = importlib.import_module(f"{package.__name__}.tools.webapi")
-    terminal = importlib.import_module(f"{package.__name__}.tools.terminal.component")
-    runtime = importlib.import_module(f"{package.__name__}.tools.terminal.runtime")
     from astrbot.dashboard.services import workspace_git as workspace_git_module
 
     client, server, core, db, admin, users = ordinary_chat
@@ -253,8 +251,6 @@ async def test_actual_spcode_consumers_use_the_persisted_owned_workspace(
     plugin._config = dict(main._DEFAULT_CONFIG)
     plugin._webapi_active = True
     webapi.register_webapi_routes(plugin)
-    manager = terminal.TerminalSessionManager()
-    monkeypatch.setattr(runtime, "component", manager)
     identities = []
     try:
         for index, account in enumerate([admin, *users]):
@@ -350,6 +346,14 @@ async def test_actual_spcode_consumers_use_the_persisted_owned_workspace(
                     params={"umo": origin, "path": str(path)},
                 )
                 assert removed.json().get("status") == "error", removed.text
+                removed_terminal = await client.post(
+                    f"{route_base}/terminal/start",
+                    headers=headers,
+                    json={"umo": origin, "cwd": str(workspace), "shell": "cmd"},
+                )
+                assert removed_terminal.json().get("status") == "error", (
+                    removed_terminal.text
+                )
                 if account is admin:
                     continue
                 outside = await client.get(
@@ -398,60 +402,6 @@ async def test_actual_spcode_consumers_use_the_persisted_owned_workspace(
                 params={"umo": origin, "path": "result.txt", "worktree": str(tmp_path)},
             )
             assert denied.status_code == 403
-        if os.name == "nt":
-            account, sid, origin, workspace, _ = identities[1]
-            headers = {"Authorization": f"Bearer {account['token']}"}
-            base = "/api/v1/plugins/extensions/spcode/terminal"
-            denied = await client.post(
-                f"{base}/start",
-                headers=headers,
-                json={"umo": origin, "cwd": str(tmp_path), "shell": "cmd"},
-            )
-            assert denied.status_code == 403
-            started = await client.post(
-                f"{base}/start",
-                headers=headers,
-                json={"umo": origin, "cwd": str(workspace), "shell": "cmd"},
-            )
-            task_id = started.json()["data"]["session_id"]
-            await client.post(
-                f"{base}/input",
-                headers=headers,
-                json={
-                    "umo": origin,
-                    "session_id": task_id,
-                    "chars": "echo PRIVATE_TERMINAL_RESULT\r\n",
-                },
-            )
-            async with ASGIStream(
-                server.asgi_app,
-                f"{base}/stream?umo={quote(origin)}&session_id={task_id}",
-                account["token"],
-            ) as output:
-                content = ""
-                while "PRIVATE_TERMINAL_RESULT" not in content:
-                    content += (await output.event("output"))["data"]
-            for other, _, other_origin, _, _ in [identities[0], identities[2]]:
-                foreign_headers = {"Authorization": f"Bearer {other['token']}"}
-                denied = await client.post(
-                    f"{base}/stop",
-                    headers=foreign_headers,
-                    json={"umo": origin, "session_id": task_id},
-                )
-                assert denied.status_code == 403
-                mismatch = await client.post(
-                    f"{base}/stop",
-                    headers=foreign_headers,
-                    json={"umo": other_origin, "session_id": task_id},
-                )
-                assert mismatch.json()["data"].get("error"), mismatch.text
-                assert (await manager.owner_session(origin))["status"] == "running"
-            ended = await client.post(
-                f"{base}/stop",
-                headers=headers,
-                json={"umo": origin, "session_id": task_id},
-            )
-            assert not ended.json()["data"].get("error"), ended.text
         # A persisted move changes directories without a plugin reload.
         account, sid, origin, old_workspace, _ = identities[1]
         headers = {"Authorization": f"Bearer {account['token']}"}
@@ -505,7 +455,7 @@ async def test_actual_spcode_consumers_use_the_persisted_owned_workspace(
         )
         assert denied.status_code == 403
     finally:
-        await manager.shutdown_sessions()
+        await server.asgi_app.state.services.workspace_terminal.shutdown()
 
 
 @pytest.mark.asyncio

@@ -38,6 +38,7 @@ from .updates import router as updates_router
 from .workflow_assets import router as workflow_assets_router
 from .workspace_files import router as workspace_files_router
 from .workspace_git import router as workspace_git_router
+from .workspace_terminal import router as workspace_terminal_router
 
 API_V1_PREFIX = "/api/v1"
 
@@ -58,6 +59,7 @@ def build_api_router() -> APIRouter:
         chat_router,
         workspace_files_router,
         workspace_git_router,
+        workspace_terminal_router,
         remote_chat_router,
         chat_projects_router,
         conversations_router,

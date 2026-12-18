@@ -14,6 +14,10 @@ vi.mock("../useSpcodeProjectStatus", () => ({
 const mockPost = vi.fn();
 const mockGet = vi.fn();
 vi.mock("@/api/v1", () => ({
+  chatGitApi: {
+    post: (...args: unknown[]) => mockPost(...args),
+    get: (...args: unknown[]) => mockGet(...args),
+  },
   pluginExtensionApi: {
     post: (...args: unknown[]) => mockPost(...args),
     get: (...args: unknown[]) => mockGet(...args),
@@ -171,7 +175,7 @@ describe("useSpcodeGitRemoteSync", () => {
     expect(r).toMatchObject({ ok: false, reason: "network" });
   });
 
-  it("listRemotes() GETs spcode/git-remotes and parses name + url", async () => {
+  it("listRemotes() GETs chat/git-remotes and parses name + url", async () => {
     mockGet.mockResolvedValueOnce({
       data: {
         status: "ok",
@@ -197,7 +201,7 @@ describe("useSpcodeGitRemoteSync", () => {
       ],
     });
     const [endpoint, config] = mockGet.mock.calls[0];
-    expect(endpoint).toBe("spcode/git-remotes");
+    expect(endpoint).toBe("chat/git-remotes");
     expect(config).toMatchObject({ params: { umo: "umo-test" } });
   });
 

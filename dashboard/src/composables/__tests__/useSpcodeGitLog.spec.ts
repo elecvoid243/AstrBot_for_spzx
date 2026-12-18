@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const getMock = vi.fn();
 vi.mock("@/api/v1", () => ({
+  chatGitApi: { get: (...args: unknown[]) => getMock(...args) },
   pluginExtensionApi: { get: (...args: unknown[]) => getMock(...args) },
 }));
 

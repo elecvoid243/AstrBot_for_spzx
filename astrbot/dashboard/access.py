@@ -121,6 +121,58 @@ PROJECT_THREAD_OPERATIONS = {
         },
         set(),
     ),
+    "get_chat_git_repo_check": (set(), {"umo", "path", "worktree"}),
+    "get_chat_git_status": (set(), {"umo", "worktree"}),
+    "get_chat_git_diff": (
+        set(),
+        {"umo", "worktree", "scope", "offset", "limit"},
+    ),
+    "get_chat_git_diff_file": (
+        set(),
+        {"umo", "worktree", "path", "scope", "offset", "limit"},
+    ),
+    "get_chat_git_diff_full": (
+        set(),
+        {"umo", "worktree", "scope", "offset", "limit", "path"},
+    ),
+    "get_chat_git_log": (
+        set(),
+        {
+            "umo",
+            "worktree",
+            "n",
+            "ref",
+            "path",
+            "author",
+            "since",
+            "until",
+            "grep",
+            "all",
+            "topo",
+        },
+    ),
+    "get_chat_git_show": (
+        set(),
+        {"umo", "worktree", "ref", "max_files", "path", "full_patch"},
+    ),
+    "get_chat_git_branches": (set(), {"umo", "worktree"}),
+    "get_chat_git_remotes": (set(), {"umo", "worktree"}),
+    "get_chat_git_stats": (
+        set(),
+        {"umo", "worktree", "max_commits", "top_files", "ref", "since", "until"},
+    ),
+    "get_chat_git_file": (
+        set(),
+        {"umo", "worktree", "ref", "path"},
+    ),
+    "get_chat_git_file_diff": (
+        set(),
+        {"umo", "worktree", "from", "to", "path"},
+    ),
+    "export_chat_git_file": (
+        {"path", "ref", "umo", "worktree"},
+        {"umo", "worktree"},
+    ),
     "get_chat_workspace": (set(), {"umo"}),
     "change_chat_workspace": ({"umo", "directory"}, set()),
     "list_chat_projects": (set(), set()),

@@ -113,7 +113,7 @@ import type {
 } from "@/components/chat/message_list_comps/GitLogView.vue";
 import GitConflictPanel from "@/components/chat/GitConflictPanel.vue";
 import { classifyConflictReason } from "@/composables/parseSpcodeGitConflict";
-import { chatApi, pluginExtensionApi, workspaceFileApi } from "@/api/v1";
+import { chatApi, chatGitApi, pluginExtensionApi, workspaceFileApi } from "@/api/v1";
 import { useModuleI18n } from "@/i18n/composables";
 import GitDiffBodyContent from "@/components/chat/message_list_comps/GitDiffBodyContent.vue";
 import FileBrowserView from "@/components/chat/message_list_comps/FileBrowserView.vue";
@@ -2964,9 +2964,9 @@ async function onBranchMenuItemClick(b: {
       // pluginExtensionApi.get<InnerShape>(...) returns
       // ApiEnvelope<InnerShape> = { data: InnerShape, ... }, so we
       // access resp.data.data.dirty_count for the inner field.
-      const resp = await pluginExtensionApi.get<{
+      const resp = await chatGitApi.get<{
         dirty_count?: number;
-      }>("spcode/git-status", {
+      }>("chat/git-status", {
         params: {
           umo,
           worktree: selectedWorktree.value ?? undefined,
@@ -3722,10 +3722,10 @@ async function loadDirtyFor(wt: SpcodeGitWorktree): Promise<void> {
     // axios unwraps to ApiEnvelope<T> (see @/api/v1.ts), so resp.data
     // is the envelope and we read resp.data.data.summary.total for the
     // authoritative dirty file count.
-    const resp = await pluginExtensionApi.get<{
+    const resp = await chatGitApi.get<{
       files?: Array<unknown>;
       summary?: { total?: number };
-    }>("spcode/git-status", { params: { umo, worktree: wt.path } });
+    }>("chat/git-status", { params: { umo, worktree: wt.path } });
     const data = resp.data?.data;
     dirtyCount.value = data?.summary?.total ?? data?.files?.length ?? 0;
   } catch {

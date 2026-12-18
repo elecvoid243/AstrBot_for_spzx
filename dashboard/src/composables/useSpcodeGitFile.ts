@@ -21,7 +21,7 @@ import {
   type Ref,
   type MaybeRef,
 } from "vue";
-import { pluginExtensionApi } from "@/api/v1";
+import { chatGitApi } from "@/api/v1";
 import { useSpcodeSession } from "@/composables/useSpcodeSession";
 
 export interface GitFileData {
@@ -108,7 +108,7 @@ export function useSpcodeGitFile(
     const etag = etagMap.get(ek);
 
     try {
-      const resp = await pluginExtensionApi.get<unknown>("spcode/git-file", {
+      const resp = await chatGitApi.get<unknown>("chat/git-file", {
         params: {
           umo,
           ...(worktree ? { worktree } : {}),

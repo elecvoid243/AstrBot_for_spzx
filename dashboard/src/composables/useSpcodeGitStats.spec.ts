@@ -20,6 +20,7 @@ const { getMock, statusRef } = vi.hoisted(() => {
 });
 
 vi.mock("@/api/v1", () => ({
+  chatGitApi: { get: getMock, post: vi.fn() },
   pluginExtensionApi: { get: getMock, post: vi.fn() },
 }));
 

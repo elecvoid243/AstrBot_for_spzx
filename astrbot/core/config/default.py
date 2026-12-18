@@ -345,6 +345,8 @@ DEFAULT_CONFIG = {
     "t2i_active_template": "base",
     "http_proxy": "",
     "no_proxy": ["localhost", "127.0.0.1", "::1", "10.*", "192.168.*"],
+    # Override the bundled/system Git executable for all core Git operations.
+    "git_path": "",
     "dashboard": {
         "enable": True,
         "username": "astrbot",
@@ -5159,6 +5161,11 @@ CONFIG_METADATA_3_SYSTEM = {
                         "description": "对外可达的回调接口地址",
                         "type": "string",
                         "hint": "外部服务可能会通过 AstrBot 生成的回调链接（如文件下载链接）访问 AstrBot 后端。由于 AstrBot 无法自动判断部署环境中对外可达的主机地址（host），因此需要通过此配置项显式指定 “外部服务如何访问 AstrBot” 的地址。如 http://localhost:6185，https://example.com 等。",
+                    },
+                    "git_path": {
+                        "description": "Git 可执行文件路径",
+                        "type": "string",
+                        "hint": "留空时优先使用 AstrBot 随附的 Git，其次使用系统 PATH 中的 git。填写后内核 Git 操作使用该可执行文件。",
                     },
                     "timezone": {
                         "description": "时区",

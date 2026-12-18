@@ -18,7 +18,7 @@ import {
   type Ref,
   type MaybeRef,
 } from "vue";
-import { pluginExtensionApi } from "@/api/v1";
+import { chatGitApi } from "@/api/v1";
 import { useSpcodeSession } from "@/composables/useSpcodeSession";
 import {
   parseSpcodeGitStatus,
@@ -70,8 +70,8 @@ export function useSpcodeGitStatus(
     if (isFirst) state.value = { kind: "loading" };
     try {
       const worktree = toValue(worktreeRef);
-      const resp = await pluginExtensionApi.get<SpcodeGitStatusRawResponse>(
-        "spcode/git-status",
+      const resp = await chatGitApi.get<SpcodeGitStatusRawResponse>(
+        "chat/git-status",
         {
           params: {
             umo,

@@ -9,7 +9,7 @@
 // ref=HEAD, whole repo), so the ETag key is umo|worktree only.
 
 import { ref, toValue, type MaybeRef, type Ref } from "vue";
-import { pluginExtensionApi } from "@/api/v1";
+import { chatGitApi } from "@/api/v1";
 import { useSpcodeSession } from "@/composables/useSpcodeSession";
 import {
   parseSpcodeGitStats,
@@ -89,7 +89,7 @@ export function useSpcodeGitStats(
     const key = etagKey(umo, worktree, since, until, topFiles);
     const etag = etagMap.get(key);
     try {
-      const resp = await pluginExtensionApi.get<unknown>("spcode/git-stats", {
+      const resp = await chatGitApi.get<unknown>("chat/git-stats", {
         params: {
           umo,
           ...(worktree ? { worktree } : {}),

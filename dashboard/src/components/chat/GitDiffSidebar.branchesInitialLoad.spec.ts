@@ -27,6 +27,7 @@ const { getMock, postMock } = vi.hoisted(() => ({
 
 vi.mock("@/api/v1", () => ({
   chatApi: { getWorktrees: (umo: string) => getMock("chat/worktrees", { params: { umo } }) },
+  chatGitApi: { get: getMock, post: postMock },
   pluginExtensionApi: { get: getMock, post: postMock },
 }));
 
@@ -221,9 +222,9 @@ describe("GitDiffSidebar — branch label on project load", () => {
     let probeIsRepo = false;
     let branchCalls = 0;
     getMock.mockImplementation(async (path: string) => {
-      if (path === "spcode/git-repo-check") return gitRepoCheck(probeIsRepo);
+      if (path === "chat/git-repo-check") return gitRepoCheck(probeIsRepo);
       if (path === "chat/worktrees") return WORKTREES_OK;
-      if (path === "spcode/git-branches") {
+      if (path === "chat/git-branches") {
         branchCalls += 1;
         // First flight races the project load and loses.
         return branchCalls === 1 ? BRANCHES_NOT_READY : BRANCHES_OK;
@@ -258,9 +259,9 @@ describe("GitDiffSidebar — branch label on project load", () => {
 
   it("keeps a real detached HEAD distinguishable from 'no data yet'", async () => {
     getMock.mockImplementation(async (path: string) => {
-      if (path === "spcode/git-repo-check") return gitRepoCheck(true);
+      if (path === "chat/git-repo-check") return gitRepoCheck(true);
       if (path === "chat/worktrees") return WORKTREES_OK;
-      if (path === "spcode/git-branches") return BRANCHES_DETACHED;
+      if (path === "chat/git-branches") return BRANCHES_DETACHED;
       return okEnvelope({});
     });
 
@@ -276,10 +277,10 @@ describe("GitDiffSidebar — branch label on project load", () => {
 
   it("renders 'unavailable' (not 'detached HEAD') while the branch list cannot be fetched", async () => {
     getMock.mockImplementation(async (path: string) => {
-      if (path === "spcode/git-repo-check") return gitRepoCheck(true);
+      if (path === "chat/git-repo-check") return gitRepoCheck(true);
       if (path === "chat/worktrees") return WORKTREES_OK;
       // The project is loaded but the branch endpoint keeps failing.
-      if (path === "spcode/git-branches") {
+      if (path === "chat/git-branches") {
         return okEnvelope({
           success: false,
           reason: "feature_disabled",

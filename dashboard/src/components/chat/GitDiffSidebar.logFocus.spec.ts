@@ -23,6 +23,7 @@ const { getMock, postMock } = vi.hoisted(() => ({
 
 vi.mock("@/api/v1", () => ({
   chatApi: { getWorktrees: (umo: string) => getMock("chat/worktrees", { params: { umo } }) },
+  chatGitApi: { get: getMock, post: postMock },
   pluginExtensionApi: { get: getMock, post: postMock },
 }));
 

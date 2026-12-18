@@ -18,6 +18,7 @@ const { getMock, postMock } = vi.hoisted(() => ({
 
 vi.mock("@/api/v1", () => ({
   chatApi: { getWorktrees: (umo: string) => getMock("chat/worktrees", { params: { umo } }) },
+  chatGitApi: { get: getMock, post: postMock },
   pluginExtensionApi: { get: getMock, post: postMock },
   workspaceFileApi: { get: getMock, post: postMock },
 }));
@@ -117,7 +118,7 @@ describe("GitDiffSidebar repo-init prompt", () => {
     getMock.mockReset();
     postMock.mockReset();
     getMock.mockImplementation(async (path: string) => {
-      if (path === "spcode/git-repo-check") {
+      if (path === "chat/git-repo-check") {
         return GIT_REPO_CHECK_NOT_A_REPO;
       }
       if (path === "chat/worktrees") {

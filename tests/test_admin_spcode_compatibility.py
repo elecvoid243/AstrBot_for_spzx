@@ -93,11 +93,16 @@ async def test_spcode_follows_native_worktree(ordinary_chat, monkeypatch, tmp_pa
         )
         assert response.json()["status"] == "ok", response.text
     browser = "/api/v1/chat/file-browser"
+    git_status = "/api/v1/chat/git-status"
     for base in ["/api/v1/plugins/extensions/spcode", "/api/plug/spcode"]:
         response = await client.get(
-            f"{base}/git-status", headers=admin_headers, params={"umo": admin_origin}
+            git_status, headers=admin_headers, params={"umo": admin_origin}
         )
         assert "alternate" in response.text, response.text
+        removed_git = await client.get(
+            f"{base}/git-status", headers=admin_headers, params={"umo": admin_origin}
+        )
+        assert removed_git.json().get("status") == "error", removed_git.text
         removed = await client.get(
             f"{base}/file-browser",
             headers=admin_headers,
@@ -108,14 +113,12 @@ async def test_spcode_follows_native_worktree(ordinary_chat, monkeypatch, tmp_pa
             for _, other_origin in identities:
                 if own_origin != other_origin:
                     denied = await client.get(
-                        f"{base}/git-status",
+                        git_status,
                         headers=caller,
                         params={"umo": other_origin},
                     )
                     assert denied.status_code == 403
-        assert (
-            await client.get(f"{base}/git-status", headers=admin_headers)
-        ).status_code == 403
+        assert (await client.get(git_status, headers=admin_headers)).status_code == 403
         stale = await client.post(
             f"{base}/file-write",
             headers=admin_headers,
@@ -188,15 +191,13 @@ async def test_spcode_follows_native_worktree(ordinary_chat, monkeypatch, tmp_pa
     (linked / "module" / "changed.txt").write_text("module change")
     (linked / "outside.txt").write_text("outside")
     params = {"umo": admin_origin, "worktree": str(linked)}
-    status = await client.get(
-        f"{base}/git-status", headers=admin_headers, params=params
-    )
+    status = await client.get(git_status, headers=admin_headers, params=params)
     assert "outside.txt" not in status.text, status.text
     assert [file["path"] for file in status.json()["data"]["files"]] == [
         "changed.txt"
     ], status.text
     historical = await client.get(
-        f"{base}/git-file",
+        "/api/v1/chat/git-file",
         headers=admin_headers,
         params={**params, "path": "example.txt", "ref": "HEAD"},
     )

@@ -20,6 +20,7 @@ const { getMock, postMock } = vi.hoisted(() => ({
 
 vi.mock("@/api/v1", () => ({
   chatApi: { getWorktrees: (umo: string) => getMock("chat/worktrees", { params: { umo } }) },
+  chatGitApi: { get: getMock, post: postMock },
   pluginExtensionApi: { get: getMock, post: postMock },
 }));
 
@@ -161,7 +162,7 @@ describe("GitDiffSidebar all-branches scope (2026-10-05)", () => {
     await flushPromises();
 
     const logCalls = getMock.mock.calls.filter(
-      ([path]) => path === "spcode/git-log",
+      ([path]) => path === "chat/git-log",
     );
     expect(logCalls.length).toBeGreaterThan(0);
     const params = (

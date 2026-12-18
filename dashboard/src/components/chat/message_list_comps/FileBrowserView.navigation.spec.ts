@@ -8,7 +8,7 @@ const { get, confirmLeave } = vi.hoisted(() => ({
   get: vi.fn(),
   confirmLeave: vi.fn(),
 }));
-vi.mock("@/api/v1", () => ({ workspaceFileApi: { get } }));
+vi.mock("@/api/v1", () => ({ workspaceFileApi: { get }, chatGitApi: { get } }));
 
 import FileBrowserView from "./FileBrowserView.vue";
 import { useSpcodeProjectStatus } from "@/composables/useSpcodeProjectStatus";

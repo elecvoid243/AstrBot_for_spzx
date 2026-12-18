@@ -1988,6 +1988,19 @@ export const workspaceFileApi = {
   },
 };
 
+export const chatGitApi = {
+  get<T = any>(path: string, config?: AxiosRequestConfig) {
+    return apiV1Client.get<ApiEnvelope<T>>(`/${path}`, config);
+  },
+  post<T = any>(
+    path: string,
+    data?: unknown,
+    config?: AxiosRequestConfig,
+  ) {
+    return apiV1Client.post<ApiEnvelope<T>>(`/${path}`, data, config);
+  },
+};
+
 export const pluginExtensionApi = {
   get<T = any>(pluginPath: string, config?: AxiosRequestConfig) {
     return apiV1Client.get<ApiEnvelope<T>>(

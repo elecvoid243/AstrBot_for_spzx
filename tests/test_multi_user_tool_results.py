@@ -224,7 +224,8 @@ async def test_actual_spcode_consumers_use_the_persisted_owned_workspace(
     webapi = importlib.import_module(f"{package.__name__}.tools.webapi")
     terminal = importlib.import_module(f"{package.__name__}.tools.terminal.component")
     runtime = importlib.import_module(f"{package.__name__}.tools.terminal.runtime")
-    export = importlib.import_module(f"{package.__name__}.tools.webapi.git_file_export")
+    from astrbot.dashboard.services import workspace_git as workspace_git_module
+
     client, server, core, db, admin, users = ordinary_chat
     registered = []
     monkeypatch.setattr(
@@ -242,7 +243,11 @@ async def test_actual_spcode_consumers_use_the_persisted_owned_workspace(
         raising=False,
     )
     monkeypatch.setattr(core.star_context, "registered_web_apis", registered)
-    monkeypatch.setattr(export, "EXPORT_ROOT_OVERRIDE", tmp_path / "exports")
+    monkeypatch.setattr(
+        workspace_git_module,
+        "get_astrbot_temp_path",
+        lambda: str(tmp_path / "exports"),
+    )
     plugin = main.SPCodeToolkit.__new__(main.SPCodeToolkit)
     plugin.context = core.star_context
     plugin._config = dict(main._DEFAULT_CONFIG)
@@ -313,6 +318,7 @@ async def test_actual_spcode_consumers_use_the_persisted_owned_workspace(
             )
             base = "/api/v1/plugins/extensions/spcode"
             browser = "/api/v1/chat/file-browser"
+            git_status = "/api/v1/chat/git-status"
             own = await client.get(
                 browser,
                 headers=headers,
@@ -325,13 +331,19 @@ async def test_actual_spcode_consumers_use_the_persisted_owned_workspace(
                 params={"umo": origin, "path": str(path)},
             )
             assert cached.status_code == 304 and cached.content == b""
+            status = await client.get(
+                git_status,
+                headers=headers,
+                params={"umo": origin},
+            )
+            assert status.json()["data"]["success"], status.text
             for route_base in [base, "/api/plug/spcode"]:
-                status = await client.get(
+                removed_git = await client.get(
                     f"{route_base}/git-status",
                     headers=headers,
                     params={"umo": origin},
                 )
-                assert status.json()["data"]["success"], status.text
+                assert removed_git.json().get("status") == "error", removed_git.text
                 removed = await client.get(
                     f"{route_base}/file-browser",
                     headers=headers,
@@ -347,7 +359,7 @@ async def test_actual_spcode_consumers_use_the_persisted_owned_workspace(
                 )
                 assert outside.status_code == 403
             exported = await client.post(
-                f"{base}/git-file-export",
+                "/api/v1/chat/git-file-export",
                 headers=headers,
                 json={"umo": origin, "path": "result.txt", "ref": "HEAD"},
             )

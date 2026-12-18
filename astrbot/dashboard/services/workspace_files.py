@@ -7,7 +7,6 @@ import errno
 import hashlib
 import os
 import re
-import shutil
 import stat
 import subprocess
 import time
@@ -16,8 +15,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from astrbot.core.git_exec import run_git_bytes as core_run_git_bytes
 from astrbot.core.git_workspace import GitWorkspace
-from astrbot.core.utils.astrbot_path import get_astrbot_path
 from astrbot.core.workspace import (
     WorkspaceUnavailable,
     parse_webchat_umo,
@@ -378,30 +377,14 @@ def _path_is_in_subdir(rel_path: str, path_filter: str) -> bool:
 
 
 def _run_git_bytes(
-    directory: Path, *args: str, timeout: float = GIT_DEFAULT_TIMEOUT_SECONDS
+    directory: Path,
+    *args: str,
+    timeout: float = GIT_DEFAULT_TIMEOUT_SECONDS,
+    config: Any = None,
 ) -> tuple[bool, bytes, str]:
     """Run Git and capture stdout bytes with interactive prompts disabled."""
-    bundled = (
-        Path(get_astrbot_path())
-        / "git"
-        / ("cmd/git.exe" if os.name == "nt" else "bin/git")
-    )
-    executable = str(bundled) if bundled.is_file() else shutil.which("git")
-    if not executable:
-        return False, b"", "Git executable not found"
-    env = {
-        key: value for key, value in os.environ.items() if not key.startswith("GIT_")
-    }
-    env.update(LC_ALL="C", GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
     try:
-        result = subprocess.run(
-            [executable, "-C", str(directory), *args],
-            capture_output=True,
-            stdin=subprocess.DEVNULL,
-            env=env,
-            timeout=timeout,
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-        )
+        result = core_run_git_bytes(directory, *args, timeout=timeout, config=config)
     except FileNotFoundError:
         return False, b"", "Git executable not found"
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -416,13 +399,15 @@ def _run_git_bytes(
 class WorkspaceFileService:
     """Resolve session workspaces and serve read-only file operations."""
 
-    def __init__(self, db: Any) -> None:
-        """Store the account and session database used for ownership checks.
+    def __init__(self, db: Any, config: Any = None) -> None:
+        """Store the account database and optional active configuration.
 
         Args:
             db: Production account/session database.
+            config: Active AstrBot configuration mapping for Git overrides.
         """
         self.db = db
+        self.config = config
 
     async def _require_owned_origin(self, owner: str, umo: str) -> None:
         """Verify the exact origin belongs to the authenticated account.
@@ -779,6 +764,7 @@ class WorkspaceFileService:
             "color.ui=never",
             "show",
             f"{ref}:./{relative}",
+            config=self.config,
         )
         if not ok:
             combined = stderr.lower()

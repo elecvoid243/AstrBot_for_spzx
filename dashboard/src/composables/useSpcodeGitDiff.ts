@@ -10,7 +10,7 @@
 // the user expands its row. `loadMore()` appends the next page.
 
 import { ref, toValue, watch, type Ref, type MaybeRef } from "vue";
-import { pluginExtensionApi } from "@/api/v1";
+import { chatGitApi } from "@/api/v1";
 import { useSpcodeSession } from "@/composables/useSpcodeSession";
 import {
   appendSpcodeGitDiffPage,
@@ -83,8 +83,8 @@ export function useSpcodeGitDiff(
     if (!umo) throw new Error("no_project_loaded");
     const worktree = toValue(worktreeRef);
     const scope = toValue(scopeRef);
-    const resp = await pluginExtensionApi.get<SpcodeGitDiffRawResponse>(
-      "spcode/git-diff",
+    const resp = await chatGitApi.get<SpcodeGitDiffRawResponse>(
+      "chat/git-diff",
       {
         params: {
           umo,

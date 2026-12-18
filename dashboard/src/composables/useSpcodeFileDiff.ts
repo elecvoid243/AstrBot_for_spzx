@@ -20,7 +20,8 @@
 // stub off `isBinary` and never needs the slice.
 
 import { ref, type Ref } from "vue";
-import { pluginExtensionApi } from "@/api/v1";
+import { chatGitApi } from "@/api/v1";
+import { useSpcodeSession } from "@/composables/useSpcodeSession";
 
 /** Shape of GET /spcode/git-diff/file's data envelope. */
 interface SpcodeGitFileDiffRawResponse {
@@ -75,6 +76,7 @@ const MAX_CACHED_SLICES = 40;
 export function useSpcodeFileDiff() {
   const cache = new Map<string, FileDiffEntry>();
   const version = ref(0);
+  const session = useSpcodeSession();
 
   function touch(): void {
     version.value += 1;
@@ -113,12 +115,14 @@ export function useSpcodeFileDiff() {
     touch();
 
     try {
-      const resp = await pluginExtensionApi.get<SpcodeGitFileDiffRawResponse>(
-        "spcode/git-diff/file",
+      const umo = session.umo.value;
+      const resp = await chatGitApi.get<SpcodeGitFileDiffRawResponse>(
+        "chat/git-diff/file",
         {
           params: {
             path,
             scope,
+            ...(umo ? { umo } : {}),
             ...(worktree ? { worktree } : {}),
           },
         },

@@ -17,7 +17,7 @@ vi.mock("@/composables/useSpcodeSession", () => ({
   }),
 }));
 
-import { chatApi, pluginExtensionApi } from "@/api/v1";
+import { chatApi, chatGitApi } from "@/api/v1";
 import GitLogView from "@/components/chat/message_list_comps/GitLogView.vue";
 
 const SHA = "a".repeat(40);
@@ -120,8 +120,9 @@ describe("GitLogView export-this-revision", () => {
 
   beforeEach(() => {
     setActivePinia(createPinia());
+    localStorage.setItem("role", "admin");
     postSpy = vi
-      .spyOn(pluginExtensionApi, "post")
+      .spyOn(chatGitApi, "post")
       .mockResolvedValue({
         data: {
           status: "ok",
@@ -148,7 +149,7 @@ describe("GitLogView export-this-revision", () => {
     await w.find('[data-testid="view-revision-btn"]').trigger("click");
     await nextTick();
     expect(postSpy).toHaveBeenCalledWith(
-      "spcode/git-file-export",
+      "chat/git-file-export",
       expect.objectContaining({
         path: "src/foo.ts",
         ref: SHA,

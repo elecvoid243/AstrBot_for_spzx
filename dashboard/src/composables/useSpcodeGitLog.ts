@@ -15,7 +15,7 @@
 //      History view AND the sidebar is open.
 
 import { ref, watch, toValue, type Ref, type MaybeRef } from "vue";
-import { pluginExtensionApi } from "@/api/v1";
+import { chatGitApi } from "@/api/v1";
 import { useSpcodeSession } from "@/composables/useSpcodeSession";
 import {
   parseSpcodeGitLog,
@@ -215,7 +215,7 @@ export function useSpcodeGitLog(
       : filter.value.rev || filter.value.ref;
 
     try {
-      const resp = await pluginExtensionApi.get<unknown>("spcode/git-log", {
+      const resp = await chatGitApi.get<unknown>("chat/git-log", {
         params: {
           umo,
           // 2026-10-05: lane 布局的唯一输入契约是 child-before-parent,而

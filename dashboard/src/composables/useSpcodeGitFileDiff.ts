@@ -9,7 +9,7 @@
 // 必须重新请求,不能命中旧缓存。
 
 import { ref, toValue, type MaybeRef } from "vue";
-import { pluginExtensionApi } from "@/api/v1";
+import { chatGitApi } from "@/api/v1";
 import { useSpcodeSession } from "@/composables/useSpcodeSession";
 import {
   parseSpcodeGitFileDiff,
@@ -89,8 +89,8 @@ export function useSpcodeGitFileDiff(
     const etag = etagMap.get(etagKeyOf(umo, worktree, key));
 
     try {
-      const resp = await pluginExtensionApi.get<unknown>(
-        "spcode/git-file-diff",
+      const resp = await chatGitApi.get<unknown>(
+        "chat/git-file-diff",
         {
           params: {
             umo,

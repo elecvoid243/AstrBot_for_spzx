@@ -7,7 +7,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n, useModuleI18n } from "@/i18n/composables";
-import { pluginExtensionApi } from "@/api/v1";
+import { chatGitApi } from "@/api/v1";
 import {
   parseSpcodeGitDiff,
   type SpcodeGitDiffRawResponse,
@@ -180,8 +180,8 @@ async function onGenerate(): Promise<void> {
   let snapshot: SpcodeGitDiffSnapshot;
   let rawDiff: string | null = null;
   try {
-    const resp = await pluginExtensionApi.get<SpcodeGitDiffRawResponse>(
-      "spcode/git-diff/full",
+    const resp = await chatGitApi.get<SpcodeGitDiffRawResponse>(
+      "chat/git-diff/full",
       {
         params: {
           umo: props.umo,

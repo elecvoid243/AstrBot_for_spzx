@@ -470,6 +470,13 @@ export type ChatFlags = {
     enable_reasoning?: boolean;
 };
 
+export type ChatGitFileExportRequest = {
+    path: string;
+    ref: string;
+    umo?: string;
+    worktree?: (string) | null;
+};
+
 export type ChatHistoryContent = {
     type: string;
     message?: Array<{
@@ -1445,6 +1452,12 @@ export type ParameterAttachmentId = string;
 export type ParameterAttachmentIdQuery = string;
 
 export type ParameterBotId = string;
+
+export type ParameterChatGitPath = string;
+
+export type ParameterChatGitUmo = string;
+
+export type ParameterChatGitWorktree = string;
 
 export type ParameterChunkId = string;
 
@@ -3881,6 +3894,181 @@ export type SearchChatFileNamesData = {
 export type SearchChatFileNamesResponse = (SuccessEnvelope);
 
 export type SearchChatFileNamesError = unknown;
+
+export type GetChatGitRepoCheckData = {
+    query: {
+        path?: string;
+        umo: string;
+        worktree?: string;
+    };
+};
+
+export type GetChatGitRepoCheckResponse = (SuccessEnvelope);
+
+export type GetChatGitRepoCheckError = unknown;
+
+export type GetChatGitStatusData = {
+    query: {
+        umo: string;
+        worktree?: string;
+    };
+};
+
+export type GetChatGitStatusResponse = (unknown);
+
+export type GetChatGitStatusError = (unknown);
+
+export type GetChatGitDiffData = {
+    query: {
+        limit?: number;
+        offset?: number;
+        scope?: string;
+        umo: string;
+        worktree?: string;
+    };
+};
+
+export type GetChatGitDiffResponse = (unknown);
+
+export type GetChatGitDiffError = (unknown);
+
+export type GetChatGitDiffFileData = {
+    query: {
+        limit?: number;
+        offset?: number;
+        path?: string;
+        scope?: string;
+        umo: string;
+        worktree?: string;
+    };
+};
+
+export type GetChatGitDiffFileResponse = (unknown);
+
+export type GetChatGitDiffFileError = unknown;
+
+export type GetChatGitDiffFullData = {
+    query: {
+        limit?: number;
+        offset?: number;
+        path?: string;
+        scope?: string;
+        umo: string;
+        worktree?: string;
+    };
+};
+
+export type GetChatGitDiffFullResponse = (unknown);
+
+export type GetChatGitDiffFullError = (unknown);
+
+export type GetChatGitLogData = {
+    query: {
+        all?: boolean;
+        author?: string;
+        grep?: string;
+        n?: number;
+        path?: string;
+        ref?: string;
+        since?: string;
+        topo?: boolean;
+        umo: string;
+        until?: string;
+        worktree?: string;
+    };
+};
+
+export type GetChatGitLogResponse = (unknown);
+
+export type GetChatGitLogError = (unknown);
+
+export type GetChatGitShowData = {
+    query: {
+        full_patch?: string;
+        max_files?: number;
+        path?: string;
+        ref?: string;
+        umo: string;
+        worktree?: string;
+    };
+};
+
+export type GetChatGitShowResponse = (unknown);
+
+export type GetChatGitShowError = (unknown);
+
+export type GetChatGitBranchesData = {
+    query: {
+        umo: string;
+        worktree?: string;
+    };
+};
+
+export type GetChatGitBranchesResponse = (unknown);
+
+export type GetChatGitBranchesError = (unknown);
+
+export type GetChatGitRemotesData = {
+    query: {
+        umo: string;
+        worktree?: string;
+    };
+};
+
+export type GetChatGitRemotesResponse = (SuccessEnvelope);
+
+export type GetChatGitRemotesError = unknown;
+
+export type GetChatGitStatsData = {
+    query: {
+        max_commits?: number;
+        ref?: string;
+        since?: string;
+        top_files?: number;
+        umo: string;
+        until?: string;
+        worktree?: string;
+    };
+};
+
+export type GetChatGitStatsResponse = (unknown);
+
+export type GetChatGitStatsError = (unknown);
+
+export type GetChatGitFileData = {
+    query: {
+        path?: string;
+        ref?: string;
+        umo: string;
+        worktree?: string;
+    };
+};
+
+export type GetChatGitFileResponse = (unknown);
+
+export type GetChatGitFileError = unknown;
+
+export type GetChatGitFileDiffData = {
+    query: {
+        from: string;
+        path?: string;
+        to: string;
+        umo: string;
+        worktree?: string;
+    };
+};
+
+export type GetChatGitFileDiffResponse = (unknown);
+
+export type GetChatGitFileDiffError = (unknown);
+
+export type ExportChatGitFileData = {
+    body: ChatGitFileExportRequest;
+};
+
+export type ExportChatGitFileResponse = (unknown);
+
+export type ExportChatGitFileError = unknown;
 
 export type GetFileAccessModeData = {
     query: {

@@ -6,7 +6,6 @@ import json
 import re
 import time
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
 from uuid import uuid4
@@ -475,19 +474,7 @@ SPCODE_CHAT_PATHS = {
     "code-check",
     "code-format",
     "btw",
-    "git-repo-check",
     "git-init",
-    "git-diff",
-    "git-diff/file",
-    "git-diff/full",
-    "git-status",
-    "git-log",
-    "git-show",
-    "git-file",
-    "git-file-diff",
-    "git-file-export",
-    "git-stats",
-    "git-branches",
     "git-branch-create",
     "git-branch-delete",
     "git-branch-switch",
@@ -508,7 +495,6 @@ SPCODE_CHAT_PATHS = {
     "git-stash-pop",
     "git-stash-drop",
     "git-tag-create",
-    "git-remotes",
     "git-remote-set-url",
     "git-remote-remove",
     "git-pull",
@@ -729,27 +715,6 @@ async def _call_plugin_extension(
             payload = data["data"]
             for key in ("all_loaded_count", "all_active_count"):
                 payload.pop(key, None)
-            if (
-                plugin_path == "spcode/git-file-export"
-                and payload.get("success")
-                and payload.get("abs_path")
-            ):
-                from astrbot.core.platform.sources.webchat.message_parts_helper import (
-                    _copy_file_to_attachment_part,
-                )
-
-                service = request.app.state.services.chat
-                folder = Path(service.attachments_dir)
-                folder.mkdir(parents=True, exist_ok=True)
-                part = await _copy_file_to_attachment_part(
-                    file_path=payload["abs_path"],
-                    attach_type="file",
-                    insert_attachment=service.db.insert_attachment,
-                    attachments_dir=folder,
-                    display_name=Path(payload.get("path", "file")).name,
-                )
-                if part is not None:
-                    payload["attachment_id"] = part["attachment_id"]
         if json_response:
             return JSONResponse(
                 data,

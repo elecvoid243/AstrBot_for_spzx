@@ -49,6 +49,10 @@ vi.mock("../useSpcodeProjectStatus", async () => {
 
 const mockGet = vi.fn();
 vi.mock("@/api/v1", () => ({
+  chatGitApi: {
+    get: (...args: unknown[]) => mockGet(...args),
+    post: vi.fn(),
+  },
   pluginExtensionApi: {
     get: (...args: unknown[]) => mockGet(...args),
     post: vi.fn(),

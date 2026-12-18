@@ -7,7 +7,7 @@
 // `ok` / `not_a_git_repo` / `error`.
 //
 import { ref, watch, toValue, type MaybeRef, type Ref } from "vue";
-import { pluginExtensionApi } from "@/api/v1";
+import { chatGitApi, pluginExtensionApi } from "@/api/v1";
 import { useSpcodeSession } from "@/composables/useSpcodeSession";
 import { parseSpcodeGitRepoProbe, type GitRepoProbeParseResult } from "./parseSpcodeGitRepoProbe";
 
@@ -69,8 +69,8 @@ export function useSpcodeGitRepoProbe(
     abortController = request;
     state.value = { kind: "loading" };
     try {
-      const resp = await pluginExtensionApi.get<unknown>(
-        "spcode/git-repo-check",
+      const resp = await chatGitApi.get<unknown>(
+        "chat/git-repo-check",
         {
           params: { path: directory, umo, ...(worktree ? { worktree } : {}) },
           signal: request.signal,

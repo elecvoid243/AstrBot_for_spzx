@@ -32,6 +32,7 @@ const { getMock, postMock, statusRef } = vi.hoisted(() => {
 });
 
 vi.mock("@/api/v1", () => ({
+  chatGitApi: { get: getMock, post: postMock },
   pluginExtensionApi: { get: getMock, post: postMock },
 }));
 
@@ -120,7 +121,7 @@ describe("useSpcodeGitRepoProbe", () => {
     const { result, unmount } = withSetup(() => useSpcodeGitRepoProbe());
     await result.refresh();
     expect(getMock).toHaveBeenCalledWith(
-      "spcode/git-repo-check",
+      "chat/git-repo-check",
       expect.objectContaining({
         params: { path: "D:/tmp", umo: "session:test" },
       }),

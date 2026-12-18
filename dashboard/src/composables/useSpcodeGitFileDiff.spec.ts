@@ -19,6 +19,10 @@ vi.mock("@/composables/useSpcodeProjectStatus", () => ({
 
 const mockGet = vi.fn();
 vi.mock("@/api/v1", () => ({
+  chatGitApi: {
+    get: (...args: unknown[]) => mockGet(...args),
+    post: vi.fn(),
+  },
   pluginExtensionApi: {
     get: (...args: unknown[]) => mockGet(...args),
     post: vi.fn(),
@@ -89,7 +93,7 @@ describe("useSpcodeGitFileDiff", () => {
       string,
       { params: Record<string, unknown> },
     ];
-    expect(endpoint).toBe("spcode/git-file-diff");
+    expect(endpoint).toBe("chat/git-file-diff");
     expect(opts.params.from).toBe(SHA_A);
     expect(opts.params.to).toBe(SHA_B);
     expect(opts.params.path).toBe("main.py");

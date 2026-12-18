@@ -1,0 +1,3329 @@
+"""Read-only Git workspace operations for ChatUI sessions."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import logging
+import os
+import re
+import subprocess
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from astrbot.core.git_exec import GIT_PROBE_TIMEOUT_SECONDS, run_git_async
+from astrbot.core.git_workspace import GitWorkspace
+from astrbot.core.utils.astrbot_path import (
+    get_astrbot_data_path,
+    get_astrbot_temp_path,
+)
+from astrbot.core.workspace import (
+    WorkspaceUnavailable,
+    parse_webchat_umo,
+    resolve_run_workspace,
+)
+
+logger = logging.getLogger(__name__)
+
+MAX_PARAM_LENGTH = 512
+MAX_FILES = 1000
+
+# Diff endpoint limits.
+MAX_GIT_DIFF_BYTES = 1 * 1024 * 1024
+MAX_FILE_DIFF_BYTES = 256 * 1024
+DEFAULT_PAGE_LIMIT = 200
+MAX_PAGE_LIMIT = 1000
+VALID_DIFF_SCOPES = frozenset({"unstaged", "staged", "all"})
+SCOPE_GIT_ARGS: dict[str, list[str]] = {
+    "unstaged": [],
+    "staged": ["--cached"],
+    "all": ["HEAD"],
+}
+DEFAULT_DIFF_SCOPE = "unstaged"
+
+# Log endpoint limits.
+MAX_LOG_N = 200
+DEFAULT_LOG_N = 20
+MAX_LOG_BYTES = 1 * 1024 * 1024
+LOG_FORMAT = (
+    "%H%x00%h%x00%an%x00%ae%x00%cn%x00%ce%x00%aI%x00%cI%x00%s%x00%b%x00%P"
+    "%x00@@SPREC_END@@"
+)
+TAG_REF_FORMAT = "%(refname:short)%00%(objectname)%00%(*objectname)"
+SENTINEL_END = "@@SPREC_END@@"
+
+# Show endpoint limits.
+MAX_SHOW_BYTES = 1 * 1024 * 1024
+MAX_SHOW_FILE_BYTES = 256 * 1024
+MAX_BASE_BLOB_BYTES = 1 * 1024 * 1024
+MAX_SHOW_FULL_PATCH_BYTES = 256 * 1024
+MAX_FILES_DEFAULT = 500
+MAX_FILES_LIMIT = 2000
+SHOW_FORMAT = "%H%x00%P%x00%an%x00%ae%x00%aI%x00%s%x00%b%x00@@SPREC_END@@"
+
+# Stats endpoint limits.
+MAX_COMMITS_DEFAULT = 5000
+MAX_COMMITS_HARD = 20000
+TOP_FILES_DEFAULT = 10
+TOP_FILES_HARD = 50
+MAX_STATS_BYTES = 8 * 1024 * 1024
+STATS_SENTINEL = "@@STATS@@"
+STATS_PRETTY = f"tformat:{STATS_SENTINEL}%x00%aI"
+
+# File endpoints.
+MAX_FILE_BLOB_BYTES = 1 * 1024 * 1024
+HEAD_BYTES = 8000
+MAX_PATCH_BYTES = 1 * 1024 * 1024
+NO_STORE = {"Cache-Control": "no-store"}
+
+_STAGED_X = frozenset({"M", "A", "D", "R", "C", "T"})
+_WORKTREE_Y = frozenset({"M", "A", "D", "R", "C", "T"})
+_CONFLICT_CHARS = frozenset({"U", "A", "D"})
+
+_ISO_PARAM_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}([+-]\d{2}:?\d{2}|Z)?)?$"
+)
+_ISO_DATE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}:\d{2}")
+_TAG_REF_RE = re.compile(r"^[0-9a-f]{40}$")
+_NAME_STATUS_RE = re.compile(
+    r"^(?P<status>[AMDRCT])(?P<sim>\d{1,3})?\t(?P<old>[^\t\n]+)"
+    r"(?:\t(?P<new>[^\t\n]+))?$"
+)
+_NUMSTAT_RE = re.compile(
+    r"^(?P<add>\d+|-)\t(?P<del>\d+|-)\t(?P<old>[^\t\n]+)"
+    r"(?:\t(?P<new>[^\t\n]+))?$"
+)
+_REMOTE_URL_SUFFIX_RE = re.compile(r"\s+\((?:fetch|push)\)$")
+_FOR_EACH_REF_FORMAT = (
+    "%(if)%(HEAD)%(then)*%(else) %(end)"
+    "%(refname:short)%09%(objectname:short)%09"
+    "%(upstream:short)%09%(upstream:track)"
+)
+
+
+@dataclass
+class WorkspaceGitError(Exception):
+    """A request outside the authorized workspace or its owned session."""
+
+    message: str = "Resource is unavailable"
+    status_code: int = 403
+
+
+@dataclass
+class GitHttpResult:
+    """Status, response body and headers for one read-only Git request."""
+
+    status_code: int = 200
+    body: dict[str, Any] | None = None
+    headers: dict[str, str] = field(default_factory=dict)
+
+
+def _make_envelope(
+    *,
+    success: bool,
+    reason: str | None = None,
+    stderr: str = "",
+    elapsed_ms: int = 0,
+    **fields: Any,
+) -> dict[str, Any]:
+    """Build the existing Dashboard Git response envelope."""
+    return {
+        "status": "ok",
+        "data": {
+            "success": success,
+            **fields,
+            "reason": None if success else reason,
+            "stderr": stderr,
+            "elapsed_ms": elapsed_ms,
+        },
+    }
+
+
+def _cache_headers(etag: str | None) -> dict[str, str]:
+    """Build shared private revalidation headers."""
+    headers: dict[str, str] = {
+        "Cache-Control": "private, must-revalidate",
+        "Vary": "Cookie",
+    }
+    if etag:
+        headers["ETag"] = etag
+    return headers
+
+
+def _parse_tristate_bool(raw: str | None) -> bool | None:
+    """Parse the all/topo boolean query values or return None when invalid."""
+    value = (raw or "").strip().lower()
+    if value in ("1", "true"):
+        return True
+    if value in ("", "0", "false"):
+        return False
+    return None
+
+
+def _classify_file_scope(x_status: str, y_status: str) -> str:
+    """Classify a porcelain status pair using the existing scope names."""
+    if x_status == "?" and y_status == "?":
+        return "untracked"
+    if x_status in _CONFLICT_CHARS and y_status in _CONFLICT_CHARS:
+        return "conflict"
+    if x_status == " " and y_status == "A":
+        return "intent_to_add"
+    is_staged = x_status in _STAGED_X
+    is_worktree = y_status in _WORKTREE_Y
+    if is_staged and is_worktree:
+        return "modified_both"
+    if is_staged:
+        return "staged"
+    if is_worktree:
+        return "unstaged"
+    return "unstaged"
+
+
+def _parse_porcelain_v1_z(porcelain: str) -> list[dict[str, Any]]:
+    """Parse NUL-delimited porcelain v1 records."""
+    files: list[dict[str, Any]] = []
+    records = porcelain.split("\0")
+    cursor = 0
+    while cursor < len(records):
+        record = records[cursor]
+        cursor += 1
+        if not record:
+            continue
+        if len(record) < 4 or record[2] != " ":
+            continue
+        x_status = record[0]
+        y_status = record[1]
+        path = record[3:]
+        if not path:
+            continue
+        if x_status in ("R", "C") or y_status in ("R", "C"):
+            if cursor >= len(records) or not records[cursor]:
+                continue
+            cursor += 1
+        files.append(
+            {
+                "path": path,
+                "x_status": x_status,
+                "y_status": y_status,
+                "scope": _classify_file_scope(x_status, y_status),
+            }
+        )
+        if len(files) >= MAX_FILES:
+            break
+    return files
+
+
+def _parse_ahead_behind(output: str) -> tuple[int, int]:
+    """Parse Git's ahead/behind count output."""
+    parts = output.split("\t")
+    if len(parts) < 2:
+        return 0, 0
+    try:
+        return int(parts[0].strip() or "0"), int(parts[1].strip() or "0")
+    except ValueError:
+        return 0, 0
+
+
+def _parse_raw_numstat_z(metadata_output: str) -> list[dict[str, Any]]:
+    """Parse combined raw and numstat NUL-delimited diff records."""
+    tokens = metadata_output.split("\0")
+    cursor = 0
+    raw_files: list[dict[str, Any]] = []
+    while cursor < len(tokens) and tokens[cursor].startswith(":"):
+        header = tokens[cursor]
+        cursor += 1
+        fields = header.split()
+        if len(fields) != 5 or not fields[4]:
+            raise ValueError(f"Invalid raw metadata header: {header!r}")
+        raw_status = fields[4][0]
+        status = raw_status if raw_status in {"A", "D", "R", "C"} else "M"
+        if raw_status in {"R", "C"}:
+            if cursor + 1 >= len(tokens):
+                raise ValueError("Missing rename or copy path fields")
+            source_path = tokens[cursor]
+            path = tokens[cursor + 1]
+            cursor += 2
+            if not source_path or not path:
+                raise ValueError("Empty rename or copy path field")
+        else:
+            if cursor >= len(tokens):
+                raise ValueError("Missing raw metadata path field")
+            path = tokens[cursor]
+            cursor += 1
+            if not path:
+                raise ValueError("Empty raw metadata path field")
+        raw_files.append({"path": path, "status": status})
+
+    counts_by_path: dict[str, tuple[int, int]] = {}
+    binary_by_path: dict[str, bool] = {}
+    while cursor < len(tokens):
+        record = tokens[cursor]
+        cursor += 1
+        if not record:
+            continue
+        parts = record.split("\t", 2)
+        if len(parts) != 3:
+            raise ValueError(f"Invalid numstat record: {record!r}")
+        add_raw, delete_raw, path = parts
+        if not path:
+            if cursor + 1 >= len(tokens):
+                raise ValueError("Missing numstat rename or copy path fields")
+            source_path = tokens[cursor]
+            path = tokens[cursor + 1]
+            cursor += 2
+            if not source_path or not path:
+                raise ValueError("Empty numstat rename or copy path field")
+        try:
+            additions = 0 if add_raw == "-" else int(add_raw)
+            deletions = 0 if delete_raw == "-" else int(delete_raw)
+        except ValueError as exc:
+            raise ValueError(f"Invalid numstat counts: {record!r}") from exc
+        counts_by_path[path] = (additions, deletions)
+        binary_by_path[path] = add_raw == "-" and delete_raw == "-"
+    return [
+        {
+            "path": item["path"],
+            "status": item["status"],
+            "additions": counts_by_path.get(item["path"], (0, 0))[0],
+            "deletions": counts_by_path.get(item["path"], (0, 0))[1],
+            "is_binary": binary_by_path.get(item["path"], False),
+        }
+        for item in raw_files
+    ]
+
+
+def _build_stat_text(files_changed: list[dict[str, Any]]) -> str:
+    """Build the legacy diff stat summary text."""
+    if not files_changed:
+        return ""
+    max_path_len = max(len(f["path"]) for f in files_changed)
+    max_change_len = max(
+        len(str(f["additions"] + f["deletions"])) for f in files_changed
+    )
+    lines: list[str] = []
+    total_add = 0
+    total_del = 0
+    for f in files_changed:
+        total = f["additions"] + f["deletions"]
+        add = f["additions"]
+        delete = f["deletions"]
+        bar = "+" * min(add, 50) + "-" * min(delete, 50)
+        if not bar:
+            bar = "|"
+        lines.append(f" {f['path']:<{max_path_len}} | {total:>{max_change_len}} {bar}")
+        total_add += add
+        total_del += delete
+    if len(files_changed) == 1:
+        summary = (
+            f" 1 file changed, {total_add} insertions(+), {total_del} deletions(-)"
+        )
+    else:
+        summary = (
+            f" {len(files_changed)} files changed, "
+            f"{total_add} insertions(+), {total_del} deletions(-)"
+        )
+    return "\n".join(lines) + "\n" + summary
+
+
+def _parse_for_each_ref(raw: str) -> list[dict[str, Any]]:
+    """Parse for-each-ref branch rows preserving the current marker."""
+    result: list[dict[str, Any]] = []
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        line_clean = line.rstrip("\r\n")
+        parts = line_clean.split("\t")
+        if len(parts) < 2:
+            continue
+        name_part = parts[0]
+        is_current = name_part.startswith("*")
+        name = name_part[1:].strip()
+        sha = parts[1].strip() if len(parts) > 1 else ""
+        upstream = parts[2].strip() if len(parts) > 2 else ""
+        upstream_track = parts[3].strip() if len(parts) > 3 else ""
+        result.append(
+            {
+                "name": name,
+                "sha": sha,
+                "upstream": upstream,
+                "upstream_track": upstream_track,
+                "current": is_current,
+                "remote": name.startswith("origin/") or name.startswith("remotes/"),
+            }
+        )
+    return result
+
+
+def _parse_tag_refs(raw: str) -> list[dict[str, Any]]:
+    """Parse tags from the NUL-delimited for-each-ref format."""
+    tags: list[dict[str, Any]] = []
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("\x00")
+        if len(parts) < 2:
+            continue
+        name = parts[0].strip()
+        obj = parts[1].strip()
+        peeled = parts[2].strip() if len(parts) > 2 else ""
+        sha = peeled or obj
+        if not name or len(sha) != 40:
+            continue
+        tags.append(
+            {"name": name, "sha": sha, "annotated": bool(peeled and peeled != obj)}
+        )
+    return tags
+
+
+def _parse_remote_verbose(stdout: str) -> list[dict[str, str]]:
+    """Parse git remote -v into name/url pairs sorted by name."""
+    by_name: dict[str, str] = {}
+    for line in stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 2:
+            continue
+        name = parts[0].strip()
+        url_part = parts[1].strip()
+        if not name or not url_part:
+            continue
+        url = _REMOTE_URL_SUFFIX_RE.sub("", url_part)
+        if not url:
+            continue
+        is_fetch = "(fetch)" in url_part
+        if name in by_name:
+            if is_fetch:
+                by_name[name] = url
+        else:
+            by_name[name] = url
+    return [{"name": n, "url": by_name[n]} for n in sorted(by_name)]
+
+
+def _validate_repo_relative_file(file_path: str, repo_root: Path) -> str | None:
+    """Validate a repository-relative path inside the project subdirectory."""
+    if not file_path:
+        return "path_unsafe"
+    file_path = file_path.replace("\\", "/")
+    if file_path.startswith("/"):
+        return "path_unsafe"
+    if ".." in file_path.split("/"):
+        return "path_unsafe"
+    root_resolved = repo_root.resolve()
+    target = (root_resolved / file_path).resolve()
+    try:
+        target.relative_to(root_resolved)
+    except ValueError:
+        return "path_unsafe"
+    if any(part == ".git" for part in target.parts):
+        return "path_unsafe"
+    real = os.path.realpath(target)
+    if os.path.normcase(real) != os.path.normcase(str(target)):
+        return "path_unsafe"
+    return None
+
+
+def _empty_diff_envelope(
+    umo: str | None,
+    reason: str,
+    directory: str | None = None,
+    stderr: str = "",
+    elapsed_ms: int = 0,
+) -> dict[str, Any]:
+    """Build the legacy diff failure envelope."""
+    return {
+        "status": "ok",
+        "data": {
+            "loaded": False,
+            "directory": directory,
+            "umo": umo,
+            "reason": reason,
+            "files_changed": [],
+            "elapsed_ms": elapsed_ms,
+        },
+    }
+
+
+class WorkspaceGitService:
+    """Resolve owned workspaces and serve read-only Git operations."""
+
+    def __init__(self, db: Any, config: Any = None) -> None:
+        """Store the ownership database and optional active configuration.
+
+        Args:
+            db: Production account/session database.
+            config: Active AstrBot configuration mapping for Git overrides.
+        """
+        self.db = db
+        self.config = config
+
+    async def _require_owned_origin(self, owner: str, umo: str) -> None:
+        """Verify the exact origin belongs to the authenticated account."""
+        parsed = parse_webchat_umo(umo)
+        if parsed is None or parsed[0] != owner:
+            raise WorkspaceGitError("Permission denied", 403)
+        _, resource_id = parsed
+        session = await self.db.get_platform_session_by_id(resource_id)
+        if session is not None:
+            if session.creator != owner or session.platform_id != "webchat":
+                raise WorkspaceGitError("Permission denied", 403)
+            kind = "GroupMessage" if session.is_group else "FriendMessage"
+            if umo != f"webchat:{kind}:webchat!{owner}!{resource_id}":
+                raise WorkspaceGitError("Permission denied", 403)
+            return
+        thread = await self.db.get_webchat_thread_by_id(resource_id)
+        if thread is None or thread.creator != owner:
+            raise WorkspaceGitError("Permission denied", 403)
+        if umo != f"webchat:FriendMessage:webchat!{owner}!{resource_id}":
+            raise WorkspaceGitError("Permission denied", 403)
+
+    async def _workspace_root(
+        self,
+        owner: str,
+        role: str | None,
+        umo: str,
+        worktree: str | None,
+    ) -> Path:
+        """Resolve the owned session's canonical Git working directory."""
+        await self._require_owned_origin(owner, umo)
+        try:
+            selected = await resolve_run_workspace(umo, self.db)
+        except (WorkspaceUnavailable, ValueError, OSError, RuntimeError) as exc:
+            raise WorkspaceGitError("Workspace is unavailable", 403) from exc
+        root = selected.cwd
+        if worktree is not None:
+            if not isinstance(worktree, str) or not worktree.strip():
+                raise WorkspaceGitError("Invalid worktree", 403)
+            tree = Path(worktree)
+            if tree != root:
+                if role != "admin" or not selected.project_id:
+                    raise WorkspaceGitError("Worktree selection is unavailable", 403)
+                try:
+                    repository = await asyncio.to_thread(
+                        GitWorkspace.inspect, selected.project_root
+                    )
+                    root = await asyncio.to_thread(repository.working_directory, tree)
+                except (
+                    ValueError,
+                    OSError,
+                    RuntimeError,
+                    subprocess.TimeoutExpired,
+                ) as exc:
+                    raise WorkspaceGitError("Worktree is unavailable", 403) from exc
+        if not root.is_dir():
+            raise WorkspaceGitError("Workspace is unavailable", 403)
+        return root.resolve()
+
+    async def _probe_repo(self, root: Path) -> tuple[str | None, str]:
+        """Probe whether the owned directory is inside a Git work tree."""
+        probe = await run_git_async(
+            root,
+            "rev-parse",
+            "--is-inside-work-tree",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        if probe.get("ok") and str(probe.get("stdout", "")).strip() == "true":
+            return None, ""
+        if probe.get("missing"):
+            return "git_unavailable", probe.get("error", "")
+        if not probe.get("ok"):
+            combined = (
+                str(probe.get("stderr", "")) + str(probe.get("error", ""))
+            ).lower()
+            if "not a git repository" in combined:
+                return "not_a_git_repo", str(probe.get("stderr", ""))
+            return "git_error", str(probe.get("stderr", "") or probe.get("error", ""))
+        return "not_a_git_repo", ""
+
+    async def _git_porcelain_paths(self, root: Path) -> tuple[str, str, str]:
+        """Collect unstaged, staged and untracked path listings for ETags."""
+        prefix = ("-c", "color.ui=never")
+        r1 = await run_git_async(
+            root,
+            *prefix,
+            "diff-files",
+            "--name-only",
+            "-z",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        r2 = await run_git_async(
+            root,
+            *prefix,
+            "diff-index",
+            "--cached",
+            "--name-only",
+            "-z",
+            "HEAD",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        r3 = await run_git_async(
+            root,
+            *prefix,
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "-u",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        return (
+            str(r1.get("stdout", "")) if r1.get("ok") else "",
+            str(r2.get("stdout", "")) if r2.get("ok") else "",
+            str(r3.get("stdout", "")) if r3.get("ok") else "",
+        )
+
+    async def _compute_git_etag(
+        self, root: Path, *, extra_inputs: tuple[str, ...] = ()
+    ) -> str:
+        """Compute a weak worktree ETag including changed path metadata."""
+        head_sha = "no-head"
+        head_result = await run_git_async(
+            root,
+            "rev-parse",
+            "HEAD",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        if head_result.get("ok") and head_result.get("stdout"):
+            head_sha = str(head_result["stdout"]).strip()
+        wt_mtime = 0
+        try:
+            wt_mtime = int(root.stat().st_mtime)
+        except OSError:
+            pass
+        unstaged, staged, untracked = await self._git_porcelain_paths(root)
+        path_stats: list[str] = []
+        for blob in (unstaged, staged, untracked):
+            for name in blob.split("\0"):
+                if not name:
+                    continue
+                target = root / name
+                try:
+                    st = target.lstat()
+                    path_stats.append(f"{name}:{st.st_mtime_ns}:{st.st_size}")
+                except OSError:
+                    path_stats.append(f"{name}:-")
+        porcelain_src = "\x00".join([unstaged, staged, untracked, *path_stats])
+        if extra_inputs:
+            porcelain_src = f"{porcelain_src}\x00\x00" + "\x00".join(extra_inputs)
+        porcelain_sha = hashlib.sha1(porcelain_src.encode("utf-8")).hexdigest()[:16]
+        return f'W/"{head_sha}-{wt_mtime}-{porcelain_sha}"'
+
+    async def _compute_ref_etag(
+        self, root: Path, *, extra_inputs: tuple[str, ...] = ()
+    ) -> str:
+        """Compute a weak ETag for payloads depending on refs and config."""
+        head_sha = "no-head"
+        head_result = await run_git_async(
+            root,
+            "rev-parse",
+            "HEAD",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        if head_result.get("ok") and head_result.get("stdout"):
+            head_sha = str(head_result["stdout"]).strip()
+        payload = "\x00".join(extra_inputs)
+        digest = (
+            hashlib.sha1(payload.encode("utf-8")).hexdigest()[:16]
+            if payload
+            else "no-refs"
+        )
+        return f'W/"{head_sha}-{digest}"'
+
+    async def _detect_conflict_operation(self, root: Path) -> str | None:
+        """Detect an in-progress merge, revert, cherry-pick or rebase."""
+        result = await run_git_async(
+            root,
+            "rev-parse",
+            "--git-dir",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        if not result.get("ok"):
+            return None
+        git_dir = Path(str(result["stdout"]).strip())
+        if not git_dir.is_absolute():
+            git_dir = root / git_dir
+        if (git_dir / "rebase-merge").is_dir() or (git_dir / "rebase-apply").is_dir():
+            return "rebase"
+        if (git_dir / "MERGE_HEAD").exists():
+            return "merge"
+        if (git_dir / "CHERRY_PICK_HEAD").exists():
+            return "cherry_pick"
+        if (git_dir / "REVERT_HEAD").exists():
+            return "revert"
+        return None
+
+    async def repo_check(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        path: str = "",
+        worktree: str | None = None,
+    ) -> GitHttpResult:
+        """Probe whether the owned project directory is a Git repository."""
+        started = time.monotonic()
+
+        def elapsed() -> float:
+            return round((time.monotonic() - started) * 1000, 2)
+
+        root = await self._workspace_root(owner, role, umo, worktree)
+        if not path or not path.strip():
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason="invalid_param",
+                    elapsed_ms=elapsed(),
+                    is_git_repo=None,
+                    git_available=None,
+                    directory=path,
+                )
+            )
+        candidate = Path(path)
+        try:
+            resolved = candidate.resolve()
+        except (OSError, RuntimeError):
+            resolved = candidate
+        if resolved != root:
+            raise WorkspaceGitError("Path is outside the owned workspace", 403)
+        if not root.is_dir():
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason="path_not_directory",
+                    elapsed_ms=elapsed(),
+                    is_git_repo=None,
+                    git_available=None,
+                    directory=str(root),
+                )
+            )
+        probe = await run_git_async(
+            root,
+            "rev-parse",
+            "--is-inside-work-tree",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        if probe.get("ok") and str(probe.get("stdout", "")).strip() == "true":
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=True,
+                    elapsed_ms=elapsed(),
+                    is_git_repo=True,
+                    git_available=True,
+                    directory=str(root),
+                )
+            )
+        if probe.get("missing"):
+            reason = "git_unavailable"
+            is_git_repo: bool | None = None
+            git_available: bool | None = False
+            stderr = probe.get("error", "")
+        else:
+            combined = (
+                str(probe.get("stderr", "")) + str(probe.get("error", ""))
+            ).lower()
+            if "not a git repository" in combined:
+                reason = "not_a_git_repo"
+                is_git_repo = False
+                git_available = True
+            else:
+                reason = "git_error"
+                is_git_repo = None
+                git_available = None
+            stderr = str(probe.get("stderr", "") or probe.get("error", ""))
+        return GitHttpResult(
+            body=_make_envelope(
+                success=False,
+                reason=reason,
+                elapsed_ms=elapsed(),
+                is_git_repo=is_git_repo,
+                git_available=git_available,
+                directory=str(root),
+                stderr=stderr,
+            )
+        )
+
+    async def status(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        worktree: str | None = None,
+        if_none_match: str = "",
+    ) -> GitHttpResult:
+        """Return the working tree status with ETag revalidation."""
+        started = time.monotonic()
+
+        def elapsed() -> int:
+            return int((time.monotonic() - started) * 1000)
+
+        root = await self._workspace_root(owner, role, umo, worktree)
+        directory = str(root)
+        reason, stderr = await self._probe_repo(root)
+        if reason is not None:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason=reason,
+                    elapsed_ms=elapsed(),
+                    loaded=False,
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                    stderr=stderr,
+                )
+            )
+        etag = await self._compute_git_etag(root)
+        cache_headers = _cache_headers(etag)
+        if if_none_match and if_none_match == etag:
+            return GitHttpResult(status_code=304, headers=cache_headers)
+        git_prefix = ("-c", "color.ui=never")
+        status_result = await run_git_async(
+            root,
+            *git_prefix,
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "-u",
+            "--",
+            ".",
+            config=self.config,
+        )
+        if not status_result.get("ok"):
+            failure = str(
+                status_result.get("stderr", "") or status_result.get("error", "")
+            )
+            failure_reason = (
+                "empty_repository"
+                if "does not have any commits" in failure
+                or "ambiguous" in failure.lower()
+                else "git_error"
+            )
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason=failure_reason,
+                    elapsed_ms=elapsed(),
+                    loaded=False,
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                    stderr=failure,
+                )
+            )
+        branch_result = await run_git_async(
+            root,
+            *git_prefix,
+            "rev-parse",
+            "--abbrev-ref",
+            "HEAD",
+            config=self.config,
+        )
+        branch: str | None = None
+        if branch_result.get("ok"):
+            value = str(branch_result["stdout"]).strip()
+            branch = value if value and value != "HEAD" else None
+        upstream_result = await run_git_async(
+            root,
+            *git_prefix,
+            "rev-parse",
+            "--abbrev-ref",
+            "@{upstream}",
+            config=self.config,
+        )
+        upstream_branch: str | None = None
+        if upstream_result.get("ok"):
+            value = str(upstream_result["stdout"]).strip()
+            if value and value != "HEAD":
+                upstream_branch = value
+        ahead = 0
+        behind = 0
+        if upstream_branch:
+            rev_list = await run_git_async(
+                root,
+                *git_prefix,
+                "rev-list",
+                "--left-right",
+                "--count",
+                f"HEAD...{upstream_branch}",
+                config=self.config,
+            )
+            if rev_list.get("ok"):
+                ahead, behind = _parse_ahead_behind(str(rev_list["stdout"]))
+        files = _parse_porcelain_v1_z(str(status_result["stdout"]))
+        if files and not (root / ".git").exists():
+            prefix_result = await run_git_async(
+                root,
+                *git_prefix,
+                "rev-parse",
+                "--show-prefix",
+                timeout=GIT_PROBE_TIMEOUT_SECONDS,
+                config=self.config,
+            )
+            if not prefix_result.get("ok"):
+                return GitHttpResult(
+                    body=_make_envelope(
+                        success=False,
+                        reason="git_error",
+                        loaded=False,
+                        elapsed_ms=elapsed(),
+                        directory=directory,
+                        umo=umo,
+                        worktree=directory,
+                    )
+                )
+            prefix = str(prefix_result["stdout"])
+            files = [
+                {**item, "path": item["path"].removeprefix(prefix)}
+                for item in files
+                if item["path"].startswith(prefix)
+            ]
+        truncated = bool(status_result["stdout"]) and len(files) >= MAX_FILES
+        summary = {
+            "staged": 0,
+            "unstaged": 0,
+            "untracked": 0,
+            "conflicts": 0,
+            "total": len(files),
+        }
+        for item in files:
+            scope = item["scope"]
+            if scope in {"staged", "modified_both"}:
+                summary["staged"] += 1
+            elif scope == "unstaged":
+                summary["unstaged"] += 1
+            elif scope == "untracked":
+                summary["untracked"] += 1
+            elif scope == "conflict":
+                summary["conflicts"] += 1
+            elif scope == "intent_to_add":
+                summary["unstaged"] += 1
+        upstream_data = None
+        if upstream_branch:
+            upstream_data = {
+                "branch": upstream_branch,
+                "ahead": ahead,
+                "behind": behind,
+            }
+        operation = await self._detect_conflict_operation(root)
+        return GitHttpResult(
+            body=_make_envelope(
+                success=True,
+                elapsed_ms=elapsed(),
+                loaded=True,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                branch=branch,
+                upstream=upstream_data,
+                files=files,
+                summary=summary,
+                truncated=truncated,
+                max_files=MAX_FILES,
+                operation=operation,
+                in_conflict=operation is not None,
+            ),
+            headers=cache_headers,
+        )
+
+    def _parse_scope(self, raw: str | None) -> tuple[str | None, str | None]:
+        """Normalize the diff scope query parameter."""
+        if raw is None:
+            return DEFAULT_DIFF_SCOPE, None
+        candidate = raw.strip().lower()
+        if candidate and candidate not in VALID_DIFF_SCOPES:
+            return None, "invalid_scope"
+        return candidate or DEFAULT_DIFF_SCOPE, None
+
+    async def _diff_context(
+        self,
+        *,
+        root: Path,
+        umo: str,
+        scope: str,
+        http_cache: bool,
+        if_none_match: str,
+    ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+        """Load the shared diff metadata context for all diff endpoints."""
+        etag = await self._compute_git_etag(root)
+        cache_headers = _cache_headers(etag)
+        if http_cache and if_none_match and if_none_match == etag:
+            return None, {
+                "not_modified": True,
+                "etag": etag,
+                "cache_headers": cache_headers,
+            }
+        reason, stderr = await self._probe_repo(root)
+        if reason is not None:
+            return (
+                _empty_diff_envelope(
+                    umo=umo,
+                    reason=reason,
+                    directory=str(root),
+                    stderr=stderr,
+                ),
+                {},
+            )
+        metadata = await run_git_async(
+            root,
+            "-c",
+            "color.ui=never",
+            "diff",
+            "--relative",
+            "--raw",
+            "--numstat",
+            "-z",
+            *SCOPE_GIT_ARGS[scope],
+            config=self.config,
+        )
+        if not metadata.get("ok"):
+            return (
+                _empty_diff_envelope(umo=umo, reason="git_error", directory=str(root)),
+                {},
+            )
+        try:
+            records = _parse_raw_numstat_z(str(metadata.get("stdout", "")))
+        except ValueError as exc:
+            logger.warning("git-diff metadata parse failed: %s", exc)
+            return (
+                _empty_diff_envelope(umo=umo, reason="git_error", directory=str(root)),
+                {},
+            )
+        return None, {
+            "directory": str(root),
+            "umo": umo,
+            "records": records,
+            "stat": _build_stat_text(records),
+            "totals": {
+                "files": len(records),
+                "additions": sum(r["additions"] for r in records),
+                "deletions": sum(r["deletions"] for r in records),
+            },
+            "etag": etag,
+            "cache_headers": cache_headers,
+            "started": time.monotonic(),
+        }
+
+    async def diff(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        worktree: str | None = None,
+        scope: str | None = None,
+        offset: str | None = None,
+        limit: str | None = None,
+        if_none_match: str = "",
+    ) -> GitHttpResult:
+        """Return paged diff metadata for the owned project directory."""
+        started = time.monotonic()
+
+        def elapsed() -> int:
+            return int((time.monotonic() - started) * 1000)
+
+        root = await self._workspace_root(owner, role, umo, worktree)
+        parsed_scope, scope_error = self._parse_scope(scope)
+        if scope_error is not None:
+            return GitHttpResult(
+                body=_empty_diff_envelope(umo=None, reason=scope_error, elapsed_ms=0)
+            )
+        parsed_offset = 0
+        parsed_limit = DEFAULT_PAGE_LIMIT
+        try:
+            if offset is not None:
+                parsed_offset = max(0, int(offset))
+        except (TypeError, ValueError):
+            parsed_offset = 0
+        try:
+            if limit is not None:
+                parsed_limit = min(MAX_PAGE_LIMIT, max(1, int(limit)))
+        except (TypeError, ValueError):
+            parsed_limit = DEFAULT_PAGE_LIMIT
+        error, ctx = await self._diff_context(
+            root=root,
+            umo=umo,
+            scope=parsed_scope,
+            http_cache=True,
+            if_none_match=if_none_match,
+        )
+        if error is not None:
+            error["data"]["elapsed_ms"] = elapsed()
+            return GitHttpResult(body=error)
+        if ctx.get("not_modified"):
+            return GitHttpResult(status_code=304, headers=ctx["cache_headers"])
+        records = ctx["records"]
+        page = records[parsed_offset : parsed_offset + parsed_limit]
+        return GitHttpResult(
+            body={
+                "status": "ok",
+                "data": {
+                    "loaded": True,
+                    "directory": ctx["directory"],
+                    "umo": ctx["umo"],
+                    "scope": parsed_scope,
+                    "etag": ctx["etag"],
+                    "files_changed": page,
+                    "stat": ctx["stat"],
+                    "total_files": ctx["totals"]["files"],
+                    "total_additions": ctx["totals"]["additions"],
+                    "total_deletions": ctx["totals"]["deletions"],
+                    "offset": parsed_offset,
+                    "limit": parsed_limit,
+                    "has_more": parsed_offset + parsed_limit < len(records),
+                    "elapsed_ms": elapsed(),
+                    "reason": None,
+                },
+            },
+            headers=ctx["cache_headers"],
+        )
+
+    async def diff_file(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        worktree: str | None = None,
+        path: str = "",
+        scope: str | None = None,
+        if_none_match: str = "",
+    ) -> GitHttpResult:
+        """Return the on-demand patch for one changed file."""
+        started = time.monotonic()
+
+        def elapsed() -> int:
+            return int((time.monotonic() - started) * 1000)
+
+        root = await self._workspace_root(owner, role, umo, worktree)
+        parsed_scope, scope_error = self._parse_scope(scope)
+        if scope_error is not None:
+            return GitHttpResult(
+                body=_empty_diff_envelope(
+                    umo=None, reason=scope_error, elapsed_ms=elapsed()
+                )
+            )
+        file_path = path.strip() if isinstance(path, str) else ""
+        if not file_path:
+            return GitHttpResult(
+                body=_empty_diff_envelope(
+                    umo=umo, reason="path_required", elapsed_ms=elapsed()
+                )
+            )
+        error, ctx = await self._diff_context(
+            root=root,
+            umo=umo,
+            scope=parsed_scope,
+            http_cache=False,
+            if_none_match=if_none_match,
+        )
+        if error is not None:
+            error["data"]["elapsed_ms"] = elapsed()
+            return GitHttpResult(body=error)
+        records: list[dict[str, Any]] = ctx["records"]
+        match = next((r for r in records if r["path"] == file_path), None)
+        if match is None:
+            return GitHttpResult(
+                body=_empty_diff_envelope(
+                    umo=ctx["umo"],
+                    reason="path_not_in_diff",
+                    directory=ctx["directory"],
+                    elapsed_ms=elapsed(),
+                )
+            )
+        if match.get("is_binary"):
+            return GitHttpResult(
+                body={
+                    "status": "ok",
+                    "data": {
+                        "loaded": True,
+                        "path": file_path,
+                        "scope": parsed_scope,
+                        "is_binary": True,
+                        "diff": None,
+                        "truncated": False,
+                        "truncated_at_bytes": 0,
+                        "max_bytes": MAX_FILE_DIFF_BYTES,
+                        "elapsed_ms": elapsed(),
+                        "reason": None,
+                    },
+                }
+            )
+        patch_result = await run_git_async(
+            root,
+            "-c",
+            "color.ui=never",
+            "diff",
+            "--relative",
+            *SCOPE_GIT_ARGS[parsed_scope],
+            "--",
+            file_path,
+            config=self.config,
+        )
+        if not patch_result.get("ok"):
+            return GitHttpResult(
+                body=_empty_diff_envelope(
+                    umo=ctx["umo"],
+                    reason="git_error",
+                    directory=ctx["directory"],
+                    stderr=str(patch_result.get("stderr", "")),
+                    elapsed_ms=elapsed(),
+                )
+            )
+        raw = str(patch_result["stdout"])
+        truncated = len(raw) > MAX_FILE_DIFF_BYTES
+        patch = raw[:MAX_FILE_DIFF_BYTES]
+        return GitHttpResult(
+            body={
+                "status": "ok",
+                "data": {
+                    "loaded": True,
+                    "path": file_path,
+                    "scope": parsed_scope,
+                    "is_binary": False,
+                    "diff": patch,
+                    "truncated": truncated,
+                    "truncated_at_bytes": MAX_FILE_DIFF_BYTES if truncated else 0,
+                    "max_bytes": MAX_FILE_DIFF_BYTES,
+                    "elapsed_ms": elapsed(),
+                    "reason": None,
+                },
+            }
+        )
+
+    async def diff_full(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        worktree: str | None = None,
+        scope: str | None = None,
+        if_none_match: str = "",
+    ) -> GitHttpResult:
+        """Return the complete scoped patch up to the 1 MiB limit."""
+        started = time.monotonic()
+
+        def elapsed() -> int:
+            return int((time.monotonic() - started) * 1000)
+
+        root = await self._workspace_root(owner, role, umo, worktree)
+        parsed_scope, scope_error = self._parse_scope(scope)
+        if scope_error is not None:
+            return GitHttpResult(
+                body=_empty_diff_envelope(umo=None, reason=scope_error, elapsed_ms=0)
+            )
+        error, ctx = await self._diff_context(
+            root=root,
+            umo=umo,
+            scope=parsed_scope,
+            http_cache=True,
+            if_none_match=if_none_match,
+        )
+        if error is not None:
+            error["data"]["elapsed_ms"] = elapsed()
+            return GitHttpResult(body=error)
+        if ctx.get("not_modified"):
+            return GitHttpResult(status_code=304, headers=ctx["cache_headers"])
+        raw_result = await run_git_async(
+            root,
+            "-c",
+            "color.ui=never",
+            "diff",
+            "--relative",
+            *SCOPE_GIT_ARGS[parsed_scope],
+            config=self.config,
+        )
+        if not raw_result.get("ok"):
+            return GitHttpResult(
+                body=_empty_diff_envelope(
+                    umo=ctx["umo"],
+                    reason="git_error",
+                    directory=ctx["directory"],
+                    stderr=str(raw_result.get("stderr", "")),
+                    elapsed_ms=elapsed(),
+                )
+            )
+        raw = str(raw_result["stdout"])
+        truncated = len(raw) > MAX_GIT_DIFF_BYTES
+        diff = raw[:MAX_GIT_DIFF_BYTES]
+        return GitHttpResult(
+            body={
+                "status": "ok",
+                "data": {
+                    "loaded": True,
+                    "directory": ctx["directory"],
+                    "umo": ctx["umo"],
+                    "scope": parsed_scope,
+                    "diff": diff,
+                    "stat": ctx["stat"],
+                    "files_changed": ctx["records"],
+                    "truncated": truncated,
+                    "truncated_at_bytes": MAX_GIT_DIFF_BYTES if truncated else 0,
+                    "max_bytes": MAX_GIT_DIFF_BYTES,
+                    "elapsed_ms": elapsed(),
+                    "reason": None,
+                },
+            },
+            headers=ctx["cache_headers"],
+        )
+
+    async def _compute_log_etag(
+        self,
+        root: Path,
+        *,
+        query_fingerprint: str = "",
+        extra_inputs: tuple[str, ...] = (),
+    ) -> str:
+        """Compute the log/stats weak ETag including query dimensions."""
+        query_digest = (
+            hashlib.sha1(query_fingerprint.encode("utf-8")).hexdigest()[:12]
+            if query_fingerprint
+            else ""
+        )
+        head_sha = "no-head"
+        head_result = await run_git_async(
+            root,
+            "rev-parse",
+            "HEAD",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        if head_result.get("ok") and head_result.get("stdout"):
+            head_sha = str(head_result["stdout"]).strip()
+        wt_mtime = 0
+        try:
+            wt_mtime = int(root.stat().st_mtime)
+        except OSError:
+            pass
+        idx_mtime = 0
+        try:
+            idx_mtime = int((root / ".git" / "index").stat().st_mtime)
+        except OSError:
+            pass
+        extra_digest = (
+            hashlib.sha1("\x00".join(extra_inputs).encode("utf-8")).hexdigest()[:12]
+            if extra_inputs
+            else ""
+        )
+        if query_digest or extra_digest:
+            return (
+                f'W/"{head_sha}-{wt_mtime}-{idx_mtime}-{query_digest}-{extra_digest}"'
+            )
+        return f'W/"{head_sha}-{wt_mtime}-{idx_mtime}"'
+
+    async def log(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        worktree: str | None = None,
+        n: str | None = None,
+        ref: str | None = None,
+        path: str | None = None,
+        author: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        grep: str | None = None,
+        all_refs: str | None = None,
+        topo: str | None = None,
+        if_none_match: str = "",
+    ) -> GitHttpResult:
+        """Return the filtered Git history list."""
+        started = time.monotonic()
+
+        def elapsed() -> int:
+            return int((time.monotonic() - started) * 1000)
+
+        def invalid() -> GitHttpResult:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason="invalid_param",
+                    elapsed_ms=elapsed(),
+                    loaded=False,
+                    umo=umo,
+                    worktree=worktree,
+                )
+            )
+
+        if n is not None and n != "":
+            try:
+                count = int(n)
+            except ValueError:
+                return invalid()
+            count = max(1, min(count, MAX_LOG_N))
+        else:
+            count = DEFAULT_LOG_N
+        ref_value = ref or "HEAD"
+        path = path or None
+        author = author or None
+        since = since or None
+        until = until or None
+        grep = grep or None
+        all_flag = _parse_tristate_bool(all_refs)
+        topo_flag = _parse_tristate_bool(topo)
+        if all_flag is None or topo_flag is None:
+            return invalid()
+        for value in (ref_value, path, author, grep):
+            if value and len(value) > MAX_PARAM_LENGTH:
+                return invalid()
+        if ref_value.startswith("-"):
+            return invalid()
+        for value in (since, until):
+            if value and (
+                len(value) > MAX_PARAM_LENGTH or not _ISO_PARAM_RE.match(value)
+            ):
+                return invalid()
+        root = await self._workspace_root(owner, role, umo, worktree)
+        directory = str(root)
+        if path and _validate_repo_relative_file(path, root) is not None:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason="path_unsafe",
+                    elapsed_ms=elapsed(),
+                    loaded=False,
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                )
+            )
+        reason, stderr = await self._probe_repo(root)
+        if reason is not None:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason=reason,
+                    elapsed_ms=elapsed(),
+                    loaded=False,
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                    stderr=stderr,
+                )
+            )
+        resolved_ref: str | None = None
+        if re.fullmatch(r"[0-9a-fA-F]{4,40}", ref_value):
+            resolve_result = await run_git_async(
+                root,
+                "rev-parse",
+                "--verify",
+                f"{ref_value}^{{commit}}",
+                timeout=GIT_PROBE_TIMEOUT_SECONDS,
+                config=self.config,
+            )
+            resolved_ref = str(resolve_result.get("stdout", "")).strip() or None
+            if resolved_ref is None:
+                resolve_stderr = str(resolve_result.get("stderr", ""))
+                failure_reason = (
+                    "ref_ambiguous"
+                    if "ambiguous" in resolve_stderr.lower()
+                    else "ref_not_found"
+                )
+                return GitHttpResult(
+                    body=_make_envelope(
+                        success=False,
+                        reason=failure_reason,
+                        elapsed_ms=elapsed(),
+                        loaded=False,
+                        directory=directory,
+                        umo=umo,
+                        worktree=directory,
+                        stderr=resolve_stderr,
+                    )
+                )
+            ref_value = resolved_ref
+        tag_map: dict[str, list[str]] = {}
+        tag_blob = ""
+        tag_result = await run_git_async(
+            root,
+            "for-each-ref",
+            f"--format={TAG_REF_FORMAT}",
+            "refs/tags/",
+            config=self.config,
+        )
+        if tag_result.get("ok"):
+            tag_blob = str(tag_result.get("stdout", "")).strip()
+            for tag in _parse_tag_refs(tag_blob):
+                tag_map.setdefault(tag["sha"], []).append(tag["name"])
+            for names in tag_map.values():
+                names.sort()
+        query_fingerprint = (
+            f"{ref_value or 'HEAD'}|{count}|{path or ''}|{author or ''}"
+            f"|{since or ''}|{until or ''}|{grep or ''}"
+            f"|{int(all_flag)}|{int(topo_flag)}"
+        )
+        etag = await self._compute_log_etag(
+            root,
+            query_fingerprint=query_fingerprint,
+            extra_inputs=(tag_blob,) if tag_blob else (),
+        )
+        cache_headers = _cache_headers(etag)
+        if if_none_match and if_none_match == etag:
+            return GitHttpResult(status_code=304, headers=cache_headers)
+        log_args = [
+            "-c",
+            "color.ui=never",
+            "log",
+            "--relative",
+            f"--pretty=format:{LOG_FORMAT}",
+            "--shortstat",
+            f"-n{count + 1}",
+        ]
+        if topo_flag:
+            log_args.append("--topo-order")
+        if all_flag:
+            log_args.append("--all")
+        if grep:
+            log_args += [f"--grep={grep}", "-i", "--fixed-strings"]
+        if author:
+            log_args.append(f"--author={author}")
+        if since:
+            log_args.append(f"--since={since}")
+        if until:
+            log_args.append(f"--until={until}")
+        if ref_value:
+            log_args.append(ref_value)
+        if path:
+            log_args += ["--", path]
+        raw_result = await run_git_async(root, *log_args, config=self.config)
+        if not raw_result.get("ok"):
+            log_stderr = str(raw_result.get("stderr", ""))
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason=_classify_log_failure(log_stderr),
+                    elapsed_ms=elapsed(),
+                    loaded=False,
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                    stderr=log_stderr,
+                )
+            )
+        raw = str(raw_result["stdout"])
+        truncated = len(raw) > MAX_LOG_BYTES
+        if truncated:
+            raw = raw[:MAX_LOG_BYTES]
+            last_sentinel_end = raw.rfind(SENTINEL_END)
+            if last_sentinel_end != -1:
+                raw = raw[: last_sentinel_end + len(SENTINEL_END)]
+        commits = _parse_combined_log_output(raw)
+        for commit in commits:
+            commit["tags"] = tag_map.get(commit["sha"], [])
+        has_more = len(commits) > count
+        if has_more:
+            commits = commits[:count]
+        return GitHttpResult(
+            body=_make_envelope(
+                success=True,
+                elapsed_ms=elapsed(),
+                loaded=True,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                ref=ref_value,
+                resolved_ref=resolved_ref,
+                count=len(commits),
+                has_more=has_more,
+                commits=commits,
+                truncated=truncated,
+                max_bytes=MAX_LOG_BYTES,
+            ),
+            headers=cache_headers,
+        )
+
+    async def _compute_show_etag(self, root: Path, *, fingerprint: str = "") -> str:
+        """Compute the commit detail weak ETag including the query shape."""
+        head_sha = "no-head"
+        head_result = await run_git_async(
+            root,
+            "rev-parse",
+            "HEAD",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        if head_result.get("ok") and head_result.get("stdout"):
+            head_sha = str(head_result["stdout"]).strip()
+        wt_mtime = 0
+        try:
+            wt_mtime = int(root.stat().st_mtime)
+        except OSError:
+            pass
+        idx_mtime = 0
+        try:
+            idx_mtime = int((root / ".git" / "index").stat().st_mtime)
+        except OSError:
+            pass
+        if fingerprint:
+            digest = hashlib.sha1(fingerprint.encode("utf-8")).hexdigest()[:12]
+            return f'W/"{head_sha}-{wt_mtime}-{idx_mtime}-{digest}"'
+        return f'W/"{head_sha}-{wt_mtime}-{idx_mtime}"'
+
+    async def show(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        worktree: str | None = None,
+        ref: str | None = None,
+        max_files: str | None = None,
+        path: str | None = None,
+        full_patch: str | None = None,
+        if_none_match: str = "",
+    ) -> GitHttpResult:
+        """Return one commit's metadata, file list and optional patch views."""
+        started = time.monotonic()
+
+        def elapsed() -> int:
+            return int((time.monotonic() - started) * 1000)
+
+        def invalid() -> GitHttpResult:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason="invalid_param",
+                    elapsed_ms=elapsed(),
+                    loaded=False,
+                    umo=umo,
+                    worktree=worktree,
+                )
+            )
+
+        ref_value = ref or "HEAD"
+        if max_files is not None and max_files != "":
+            try:
+                file_limit = int(max_files)
+            except ValueError:
+                return invalid()
+            file_limit = max(1, min(file_limit, MAX_FILES_LIMIT))
+        else:
+            file_limit = MAX_FILES_DEFAULT
+        if len(ref_value) > MAX_PARAM_LENGTH:
+            return invalid()
+        target_path = path.strip() if isinstance(path, str) else None
+        if target_path is not None:
+            if not target_path or len(target_path) > MAX_PARAM_LENGTH:
+                return invalid()
+            if "\n" in target_path or "\r" in target_path or "\x00" in target_path:
+                return invalid()
+        full_patch_flag = full_patch is not None and full_patch.strip().lower() in (
+            "1",
+            "true",
+        )
+        if full_patch_flag and target_path is not None:
+            return invalid()
+        root = await self._workspace_root(owner, role, umo, worktree)
+        directory = str(root)
+        if (
+            target_path is not None
+            and _validate_repo_relative_file(target_path, root) is not None
+        ):
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason="path_unsafe",
+                    elapsed_ms=elapsed(),
+                    loaded=False,
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                )
+            )
+        reason, stderr = await self._probe_repo(root)
+        if reason is not None:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason=reason,
+                    elapsed_ms=elapsed(),
+                    loaded=False,
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                    stderr=stderr,
+                )
+            )
+        etag = await self._compute_show_etag(
+            root,
+            fingerprint=(
+                f"{ref_value}|{file_limit}|{target_path or ''}|{int(full_patch_flag)}"
+            ),
+        )
+        cache_headers = _cache_headers(etag)
+        if if_none_match and if_none_match == etag:
+            return GitHttpResult(status_code=304, headers=cache_headers)
+        git_prefix = ("-c", "color.ui=never")
+        ns_result = await run_git_async(
+            root,
+            *git_prefix,
+            "show",
+            "--relative",
+            f"--pretty=format:{SHOW_FORMAT}",
+            "--name-status",
+            ref_value,
+            config=self.config,
+        )
+        if not ns_result.get("ok"):
+            show_stderr = str(ns_result.get("stderr", ""))
+            show_lower = show_stderr.lower()
+            if (
+                "bad object" in show_lower
+                or "unknown revision" in show_lower
+                or "bad revision" in show_lower
+                or "not a commit" in show_lower
+            ):
+                failure_reason = "ref_not_found"
+            elif (
+                "does not have any commits" in show_stderr or "ambiguous" in show_lower
+            ):
+                failure_reason = "empty_repository"
+            else:
+                failure_reason = "git_error"
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason=failure_reason,
+                    elapsed_ms=elapsed(),
+                    loaded=False,
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                    stderr=show_stderr,
+                )
+            )
+        raw_ns = str(ns_result["stdout"])
+        if SENTINEL_END not in raw_ns:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason="git_error",
+                    elapsed_ms=elapsed(),
+                    loaded=False,
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                    stderr="git show output is missing the sentinel",
+                )
+            )
+        format_text, _, after_sentinel = raw_ns.partition(SENTINEL_END)
+        name_status_block = after_sentinel.lstrip("\n").lstrip("\r")
+        commit_meta = _parse_format_block(format_text)
+        if commit_meta is None:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason="git_error",
+                    elapsed_ms=elapsed(),
+                    loaded=False,
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                    stderr="Unable to parse git show format block",
+                )
+            )
+        files = _parse_name_status_lines(name_status_block)
+        if not files:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=True,
+                    elapsed_ms=elapsed(),
+                    loaded=True,
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                    ref=ref_value,
+                    resolved_sha=commit_meta["sha"],
+                    files=[],
+                    count=0,
+                    truncated=False,
+                    max_files=file_limit,
+                    parents=commit_meta["parents"],
+                    author=commit_meta["author"],
+                    date=commit_meta["date"],
+                    subject=commit_meta["subject"],
+                    body=commit_meta["body"],
+                ),
+                headers=cache_headers,
+            )
+        numstat_result = await run_git_async(
+            root,
+            *git_prefix,
+            "show",
+            "--relative",
+            "--pretty=format:",
+            "--numstat",
+            ref_value,
+            config=self.config,
+        )
+        numstat_map: dict[str, tuple[int, int]] = {}
+        if numstat_result.get("ok"):
+            stdout2 = str(numstat_result.get("stdout", ""))
+            if len(stdout2) > MAX_SHOW_BYTES:
+                return GitHttpResult(
+                    body=_make_envelope(
+                        success=False,
+                        reason="commit_too_large",
+                        elapsed_ms=elapsed(),
+                        loaded=False,
+                        directory=directory,
+                        umo=umo,
+                        worktree=directory,
+                        stderr=(
+                            f"numstat output {len(stdout2)} bytes exceeds "
+                            f"{MAX_SHOW_BYTES}"
+                        ),
+                    )
+                )
+            numstat_map = _parse_numstat_lines(stdout2)
+        else:
+            logger.warning(
+                "git show --numstat failed, using 0/0: %s",
+                numstat_result.get("stderr", ""),
+            )
+        for entry in files:
+            add, delete = numstat_map.get(entry["path"], (0, 0))
+            entry["additions"] = add
+            entry["deletions"] = delete
+        target_entry = (
+            next((e for e in files if e["path"] == target_path), None)
+            if target_path is not None
+            else None
+        )
+        truncated = len(files) > file_limit
+        if truncated:
+            files = files[:file_limit]
+        file_view: dict[str, Any] | None = None
+        if target_path is not None:
+            patch_paths = [target_path]
+            if (
+                target_entry is not None
+                and target_entry["status"] in ("R", "C")
+                and target_entry.get("old_path")
+            ):
+                patch_paths.append(target_entry["old_path"])
+            patch_args = [
+                *git_prefix,
+                "show",
+                "--relative",
+                "-M",
+                "--no-color",
+                "--no-ext-diff",
+                ref_value,
+                "--",
+                *patch_paths,
+            ]
+            patch_result = await run_git_async(root, *patch_args, config=self.config)
+            if patch_result.get("ok"):
+                stdout_p = str(patch_result.get("stdout", ""))
+                if len(stdout_p) > MAX_SHOW_FILE_BYTES:
+                    return GitHttpResult(
+                        body=_make_envelope(
+                            success=False,
+                            reason="commit_too_large",
+                            elapsed_ms=elapsed(),
+                            loaded=False,
+                            directory=directory,
+                            umo=umo,
+                            worktree=directory,
+                            stderr=(
+                                f"single-file patch {len(stdout_p)} bytes exceeds "
+                                f"{MAX_SHOW_FILE_BYTES}"
+                            ),
+                        )
+                    )
+                file_view = _parse_single_file_patch(stdout_p, target_path)
+                if target_entry is not None and target_entry["status"] in (
+                    "R",
+                    "C",
+                ):
+                    file_view["status"] = target_entry["status"]
+                    file_view["old_path"] = target_entry["old_path"]
+            else:
+                logger.warning(
+                    "git show %s -- %s failed: %s",
+                    ref_value,
+                    target_path,
+                    patch_result.get("stderr", ""),
+                )
+                file_view = None
+            if (
+                file_view is not None
+                and len(commit_meta["parents"]) == 1
+                and file_view["status"] in ("M", "D", "R", "C")
+            ):
+                parent_sha = commit_meta["parents"][0]
+                base_path = file_view.get("old_path") or file_view["path"]
+                base_result = await run_git_async(
+                    root,
+                    *git_prefix,
+                    "show",
+                    f"{parent_sha}:./{base_path}",
+                    bytes_stdout=True,
+                    config=self.config,
+                )
+                if base_result.get("ok"):
+                    raw_base = base_result["stdout"]
+                    if isinstance(raw_base, str):
+                        raw_base = raw_base.encode("utf-8")
+                    base_size = len(raw_base)
+                    base_binary = b"\x00" in raw_base[:8192]
+                    base_truncated = base_size > MAX_BASE_BLOB_BYTES
+                    file_view["base_size"] = base_size
+                    file_view["base_binary"] = base_binary
+                    file_view["base_truncated"] = base_truncated
+                    file_view["base_content"] = (
+                        ""
+                        if base_binary or base_truncated
+                        else raw_base.decode("utf-8", errors="replace")
+                    )
+                else:
+                    logger.warning(
+                        "git show %s:%s (history base) failed: %s",
+                        parent_sha,
+                        base_path,
+                        base_result.get("stderr", "") or base_result.get("error", ""),
+                    )
+        patch_view: dict[str, Any] | None = None
+        if full_patch_flag:
+            fp_result = await run_git_async(
+                root,
+                "-c",
+                "color.ui=never",
+                "show",
+                "--relative",
+                "--no-color",
+                "--no-ext-diff",
+                "--pretty=format:",
+                ref_value,
+                config=self.config,
+            )
+            if fp_result.get("ok"):
+                stdout_fp = str(fp_result.get("stdout", ""))
+                fp_truncated = len(stdout_fp) > MAX_SHOW_FULL_PATCH_BYTES
+                if fp_truncated:
+                    stdout_fp = stdout_fp[:MAX_SHOW_FULL_PATCH_BYTES]
+                patch_view = {
+                    "patch": stdout_fp,
+                    "patch_truncated": fp_truncated,
+                }
+            else:
+                logger.warning(
+                    "git show --pretty=format: %s (full_patch) failed: %s",
+                    ref_value,
+                    fp_result.get("stderr", ""),
+                )
+                patch_view = None
+        response_data = _make_envelope(
+            success=True,
+            elapsed_ms=elapsed(),
+            loaded=True,
+            directory=directory,
+            umo=umo,
+            worktree=directory,
+            ref=ref_value,
+            resolved_sha=commit_meta["sha"],
+            files=files,
+            count=len(files),
+            truncated=truncated,
+            max_files=file_limit,
+            parents=commit_meta["parents"],
+            author=commit_meta["author"],
+            date=commit_meta["date"],
+            subject=commit_meta["subject"],
+            body=commit_meta["body"],
+        )
+        if file_view is not None:
+            response_data["data"]["file"] = file_view
+        if patch_view is not None:
+            response_data["data"]["patch"] = patch_view["patch"]
+            response_data["data"]["patch_truncated"] = patch_view["patch_truncated"]
+        return GitHttpResult(body=response_data, headers=cache_headers)
+
+    async def branches(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        worktree: str | None = None,
+        if_none_match: str = "",
+    ) -> GitHttpResult:
+        """Return local and remote branches, tags and configured remote names."""
+        started = time.monotonic()
+
+        def elapsed() -> int:
+            return int((time.monotonic() - started) * 1000)
+
+        root = await self._workspace_root(owner, role, umo, worktree)
+        directory = str(root)
+        reason, stderr = await self._probe_repo(root)
+        if reason is not None:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason=reason,
+                    elapsed_ms=elapsed(),
+                    umo=umo,
+                    worktree=directory,
+                    directory=directory,
+                    stderr=stderr,
+                )
+            )
+        extra_inputs: list[str] = []
+        track_result = await run_git_async(
+            root,
+            "for-each-ref",
+            "--format=%(upstream:track)",
+            "refs/heads/",
+            "refs/remotes/",
+            config=self.config,
+        )
+        if track_result.get("ok"):
+            track_blob = str(track_result.get("stdout", "")).strip()
+            if track_blob:
+                extra_inputs.append(track_blob)
+        remotes: list[str] = []
+        remote_result = await run_git_async(root, "remote", config=self.config)
+        if remote_result.get("ok"):
+            remotes = [
+                line.strip()
+                for line in str(remote_result.get("stdout", "")).splitlines()
+                if line.strip()
+            ]
+            if remotes:
+                extra_inputs.append("\n".join(remotes))
+        tags: list[dict[str, Any]] = []
+        tags_result = await run_git_async(
+            root,
+            "for-each-ref",
+            f"--format={TAG_REF_FORMAT}",
+            "refs/tags/",
+            config=self.config,
+        )
+        if tags_result.get("ok"):
+            tags_blob = str(tags_result.get("stdout", "")).strip()
+            if tags_blob:
+                extra_inputs.append(tags_blob)
+            tags = _parse_tag_refs(tags_blob)
+        etag = await self._compute_ref_etag(root, extra_inputs=tuple(extra_inputs))
+        cache_headers = _cache_headers(etag)
+        if if_none_match and etag == if_none_match:
+            return GitHttpResult(status_code=304, headers=cache_headers)
+        result = await run_git_async(
+            root,
+            "for-each-ref",
+            f"--format={_FOR_EACH_REF_FORMAT}",
+            "refs/heads/",
+            "refs/remotes/",
+            config=self.config,
+        )
+        if not result.get("ok"):
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason="git_error",
+                    stderr=str(result.get("stderr", "")),
+                    elapsed_ms=elapsed(),
+                    umo=umo,
+                    worktree=directory,
+                )
+            )
+        branches = _parse_for_each_ref(str(result.get("stdout", "")))
+        detached = False
+        current_name: str | None = None
+        for branch in branches:
+            if branch["current"]:
+                current_name = branch["name"]
+                break
+        if current_name is None:
+            head_result = await run_git_async(
+                root,
+                "rev-parse",
+                "--abbrev-ref",
+                "HEAD",
+                timeout=GIT_PROBE_TIMEOUT_SECONDS,
+                config=self.config,
+            )
+            if (
+                head_result.get("ok")
+                and str(head_result.get("stdout", "")).strip() == "HEAD"
+            ):
+                detached = True
+        return GitHttpResult(
+            body=_make_envelope(
+                success=True,
+                reason=None,
+                branches=branches,
+                total=len(branches),
+                current=current_name,
+                detached=detached,
+                remotes=remotes,
+                tags=tags,
+                elapsed_ms=elapsed(),
+            ),
+            headers=cache_headers,
+        )
+
+    async def remotes(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        worktree: str | None = None,
+    ) -> GitHttpResult:
+        """Return configured Git remotes with their URLs."""
+        started = time.monotonic()
+
+        def elapsed() -> int:
+            return int((time.monotonic() - started) * 1000)
+
+        root = await self._workspace_root(owner, role, umo, worktree)
+        directory = str(root)
+        reason, stderr = await self._probe_repo(root)
+        if reason is not None:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason=reason,
+                    elapsed_ms=elapsed(),
+                    remotes=[],
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                    stderr=stderr,
+                )
+            )
+        result = await run_git_async(
+            root,
+            "remote",
+            "-v",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        if not result.get("ok"):
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason="git_error",
+                    elapsed_ms=elapsed(),
+                    remotes=[],
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                    stderr=str(result.get("stderr", "") or result.get("error", ""))[
+                        :4096
+                    ],
+                )
+            )
+        remotes = _parse_remote_verbose(str(result.get("stdout", "")))
+        return GitHttpResult(
+            body=_make_envelope(
+                success=True,
+                reason=None,
+                elapsed_ms=elapsed(),
+                remotes=remotes,
+                total=len(remotes),
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+            )
+        )
+
+    async def _compute_stats_etag(
+        self, root: Path, *, query_fingerprint: str = ""
+    ) -> tuple[str, str]:
+        """Compute the stats weak ETag and resolved HEAD SHA."""
+        query_digest = (
+            hashlib.sha1(query_fingerprint.encode("utf-8")).hexdigest()[:12]
+            if query_fingerprint
+            else ""
+        )
+        head_sha = "no-head"
+        head_result = await run_git_async(
+            root,
+            "rev-parse",
+            "HEAD",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        if head_result.get("ok") and head_result.get("stdout"):
+            head_sha = str(head_result["stdout"]).strip()
+        wt_mtime = 0
+        try:
+            wt_mtime = int(root.stat().st_mtime)
+        except OSError:
+            pass
+        idx_mtime = 0
+        try:
+            idx_mtime = int((root / ".git" / "index").stat().st_mtime)
+        except OSError:
+            pass
+        if query_digest:
+            etag = f'W/"{head_sha}-{wt_mtime}-{idx_mtime}-{query_digest}"'
+        else:
+            etag = f'W/"{head_sha}-{wt_mtime}-{idx_mtime}"'
+        return etag, head_sha
+
+    async def stats(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        worktree: str | None = None,
+        max_commits: str | None = None,
+        top_files: str | None = None,
+        ref: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        if_none_match: str = "",
+    ) -> GitHttpResult:
+        """Return per-day and hot-file change statistics."""
+        started = time.monotonic()
+
+        def elapsed() -> int:
+            return int((time.monotonic() - started) * 1000)
+
+        def invalid() -> GitHttpResult:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason="invalid_param",
+                    elapsed_ms=elapsed(),
+                    loaded=False,
+                    umo=umo,
+                    worktree=worktree,
+                )
+            )
+
+        if max_commits:
+            try:
+                commit_limit = int(max_commits)
+            except ValueError:
+                return invalid()
+            if not (1 <= commit_limit <= MAX_COMMITS_HARD):
+                return invalid()
+        else:
+            commit_limit = MAX_COMMITS_DEFAULT
+        if top_files:
+            try:
+                file_limit = int(top_files)
+            except ValueError:
+                return invalid()
+            if not (1 <= file_limit <= TOP_FILES_HARD):
+                return invalid()
+        else:
+            file_limit = TOP_FILES_DEFAULT
+        ref_value = ref or "HEAD"
+        since_value = since or None
+        until_value = until or None
+        if len(ref_value) > MAX_PARAM_LENGTH or ref_value.startswith("-"):
+            return invalid()
+        for value in (since_value, until_value):
+            if value and (
+                len(value) > MAX_PARAM_LENGTH or not _ISO_PARAM_RE.match(value)
+            ):
+                return invalid()
+        root = await self._workspace_root(owner, role, umo, worktree)
+        directory = str(root)
+        reason, stderr = await self._probe_repo(root)
+        if reason is not None:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason=reason,
+                    elapsed_ms=elapsed(),
+                    loaded=False,
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                    stderr=stderr,
+                )
+            )
+        query_fingerprint = (
+            f"{ref_value}|{commit_limit}|{file_limit}|{since_value or ''}"
+            f"|{until_value or ''}"
+        )
+        etag, resolved_sha = await self._compute_stats_etag(
+            root, query_fingerprint=query_fingerprint
+        )
+        cache_headers = _cache_headers(etag)
+        if if_none_match and if_none_match == etag:
+            return GitHttpResult(status_code=304, headers=cache_headers)
+        log_args = [
+            "-c",
+            "color.ui=never",
+            "log",
+            "--relative",
+            f"--pretty={STATS_PRETTY}",
+            "--numstat",
+            "--no-renames",
+            f"-n{commit_limit + 1}",
+        ]
+        if since_value:
+            log_args.append(f"--since={since_value}")
+        if until_value:
+            log_args.append(f"--until={until_value}")
+        log_args.append(ref_value)
+        raw_result = await run_git_async(root, *log_args, config=self.config)
+        if not raw_result.get("ok"):
+            log_stderr = str(raw_result.get("stderr", ""))
+            failure_reason = (
+                "empty_repository"
+                if "does not have any commits" in log_stderr
+                or "ambiguous" in log_stderr.lower()
+                else "git_error"
+            )
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason=failure_reason,
+                    elapsed_ms=elapsed(),
+                    loaded=False,
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                    stderr=log_stderr,
+                )
+            )
+        raw = str(raw_result.get("stdout", ""))
+        if len(raw) > MAX_STATS_BYTES:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason="git_error",
+                    elapsed_ms=elapsed(),
+                    loaded=False,
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                    stderr=f"git output exceeded {MAX_STATS_BYTES} bytes",
+                )
+            )
+        commits = _parse_stats_log_output(raw)
+        truncated = len(commits) > commit_limit
+        if truncated:
+            commits = commits[:commit_limit]
+        aggregated = _aggregate_stats(commits, file_limit)
+        return GitHttpResult(
+            body=_make_envelope(
+                success=True,
+                elapsed_ms=elapsed(),
+                loaded=True,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                ref=ref_value,
+                resolved_sha=resolved_sha,
+                days=aggregated["days"],
+                hot_files=aggregated["hot_files"],
+                totals=aggregated["totals"],
+                range=aggregated["range"],
+                truncated=truncated,
+                max_commits=commit_limit,
+            ),
+            headers=cache_headers,
+        )
+
+    async def file(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        worktree: str | None = None,
+        ref: str | None = None,
+        path: str = "",
+    ) -> GitHttpResult:
+        """Read a historical blob or the staged blob for one file."""
+        started = time.monotonic()
+
+        def elapsed() -> int:
+            return int((time.monotonic() - started) * 1000)
+
+        def invalid() -> GitHttpResult:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason="invalid_param",
+                    elapsed_ms=elapsed(),
+                    loaded=False,
+                    umo=umo,
+                    worktree=worktree,
+                )
+            )
+
+        ref_value = (ref or "HEAD").strip()
+        if not ref_value or len(ref_value) > MAX_PARAM_LENGTH:
+            return invalid()
+        target_path = path.strip() if isinstance(path, str) else ""
+        if not target_path or len(target_path) > MAX_PARAM_LENGTH:
+            return invalid()
+        if "\n" in target_path or "\r" in target_path or "\x00" in target_path:
+            return invalid()
+        root = await self._workspace_root(owner, role, umo, worktree)
+        directory = str(root)
+        reason, stderr = await self._probe_repo(root)
+        if reason is not None:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason=reason,
+                    elapsed_ms=elapsed(),
+                    loaded=False,
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                    stderr=stderr,
+                )
+            )
+        if _validate_repo_relative_file(target_path, root) is not None:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason="path_unsafe",
+                    elapsed_ms=elapsed(),
+                    loaded=False,
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                )
+            )
+        git_prefix = ("-c", "color.ui=never")
+        revision = (
+            f":./{target_path}" if ref_value == ":index" else f"{ref_value}^{{commit}}"
+        )
+        resolve = await run_git_async(
+            root,
+            *git_prefix,
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            revision,
+            config=self.config,
+        )
+        resolved_stdout = str(resolve.get("stdout", "")).strip()
+        if not resolve.get("ok") or not resolved_stdout:
+            resolve_stderr = str(resolve.get("stderr", "") or resolve.get("error", ""))
+            resolve_lower = resolve_stderr.lower()
+            if ref_value == ":index":
+                failure_reason = "file_missing_at_ref"
+            elif (
+                "bad revision" in resolve_lower
+                or "unknown revision" in resolve_lower
+                or "bad object" in resolve_lower
+                or "not a commit" in resolve_lower
+                or "needed a single revision" in resolve_lower
+            ):
+                failure_reason = "ref_not_found"
+            elif (
+                "does not have any commits" in resolve_lower
+                or "ambiguous" in resolve_lower
+            ):
+                failure_reason = "empty_repository"
+            else:
+                failure_reason = "git_error"
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason=failure_reason,
+                    elapsed_ms=elapsed(),
+                    loaded=False,
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                    stderr=resolve_stderr,
+                )
+            )
+        resolved_sha = resolved_stdout
+        blob = (
+            resolved_sha if ref_value == ":index" else f"{resolved_sha}:./{target_path}"
+        )
+        show = await run_git_async(
+            root,
+            *git_prefix,
+            "show",
+            blob,
+            bytes_stdout=True,
+            config=self.config,
+        )
+        if not show.get("ok"):
+            show_stderr = str(show.get("stderr", "") or show.get("error", ""))
+            show_lower = show_stderr.lower()
+            if (
+                "exists on disk, but not in" in show_lower
+                or "does not exist in" in show_lower
+                or "path not in" in show_lower
+            ):
+                return GitHttpResult(
+                    body=_make_envelope(
+                        success=False,
+                        reason="file_missing_at_ref",
+                        elapsed_ms=elapsed(),
+                        loaded=False,
+                        directory=directory,
+                        umo=umo,
+                        worktree=directory,
+                        ref=ref_value,
+                        resolved_sha=resolved_sha,
+                        path=target_path,
+                        stderr=show_stderr,
+                    )
+                )
+            if "bad revision" in show_lower or "bad object" in show_lower:
+                return GitHttpResult(
+                    body=_make_envelope(
+                        success=False,
+                        reason="ref_not_found",
+                        elapsed_ms=elapsed(),
+                        loaded=False,
+                        directory=directory,
+                        umo=umo,
+                        worktree=directory,
+                        stderr=str(show.get("stderr", "")),
+                    )
+                )
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason="git_error",
+                    elapsed_ms=elapsed(),
+                    loaded=False,
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                    stderr=show_stderr,
+                )
+            )
+        raw_bytes = show.get("stdout", b"")
+        if isinstance(raw_bytes, str):
+            raw_bytes = raw_bytes.encode("utf-8")
+        is_binary = b"\x00" in raw_bytes[:HEAD_BYTES]
+        truncated = False
+        content = raw_bytes.decode("utf-8", errors="replace")
+        if is_binary:
+            content = ""
+        elif len(raw_bytes) > MAX_FILE_BLOB_BYTES:
+            truncated = True
+            content = raw_bytes[:MAX_FILE_BLOB_BYTES].decode("utf-8", errors="replace")
+        size = len(content.encode("utf-8"))
+        return GitHttpResult(
+            body=_make_envelope(
+                success=True,
+                elapsed_ms=elapsed(),
+                loaded=True,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                ref=ref_value,
+                resolved_sha=resolved_sha,
+                path=target_path,
+                content=content,
+                is_binary=is_binary,
+                size=size,
+                truncated=truncated,
+                max_bytes=MAX_FILE_BLOB_BYTES,
+            ),
+            headers=NO_STORE,
+        )
+
+    async def file_diff(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        worktree: str | None = None,
+        from_ref: str = "",
+        to_ref: str = "",
+        path: str = "",
+        if_none_match: str = "",
+    ) -> GitHttpResult:
+        """Compare one file between two revisions with its base content."""
+        started = time.monotonic()
+
+        def elapsed() -> int:
+            return int((time.monotonic() - started) * 1000)
+
+        def failure(reason: str, **fields: Any) -> GitHttpResult:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason=reason,
+                    elapsed_ms=elapsed(),
+                    loaded=False,
+                    umo=umo,
+                    worktree=worktree,
+                    **fields,
+                )
+            )
+
+        from_value = from_ref.strip() if isinstance(from_ref, str) else ""
+        to_value = to_ref.strip() if isinstance(to_ref, str) else ""
+        target_path = path.strip() if isinstance(path, str) else ""
+        for value in (from_value, to_value, target_path):
+            if (
+                not value
+                or len(value) > MAX_PARAM_LENGTH
+                or "\n" in value
+                or "\r" in value
+                or "\x00" in value
+            ):
+                return failure("invalid_param")
+        root = await self._workspace_root(owner, role, umo, worktree)
+        directory = str(root)
+        reason, stderr = await self._probe_repo(root)
+        if reason is not None:
+            return failure(reason, directory=directory, stderr=stderr)
+        if _validate_repo_relative_file(target_path, root) is not None:
+            return failure("path_unsafe", directory=directory)
+        git_prefix = ("-c", "color.ui=never", "-c", "core.quotePath=false")
+        resolved: dict[str, str] = {}
+        for side, ref_value in (("from", from_value), ("to", to_value)):
+            resolve = await run_git_async(
+                root,
+                *git_prefix,
+                "rev-parse",
+                ref_value + "^{commit}",
+                config=self.config,
+            )
+            resolved_stdout = str(resolve.get("stdout", "")).strip()
+            if not resolve.get("ok") or not resolved_stdout:
+                resolve_stderr = str(
+                    resolve.get("stderr", "") or resolve.get("error", "")
+                )
+                return failure(
+                    _bad_ref_reason(resolve_stderr.lower()),
+                    directory=directory,
+                    failing_ref=side,
+                    stderr=resolve_stderr,
+                )
+            resolved[side] = resolved_stdout
+        from_sha = resolved["from"]
+        to_sha = resolved["to"]
+        etag = (
+            'W/"'
+            + hashlib.sha1(
+                f"{from_sha}|{to_sha}|{target_path}|v1".encode()
+            ).hexdigest()
+            + '"'
+        )
+        cache_headers = _cache_headers(etag)
+        if _is_full_sha(from_value) and _is_full_sha(to_value):
+            cache_headers["Cache-Control"] = "private, immutable"
+        else:
+            cache_headers["Cache-Control"] = "private, no-cache"
+        if if_none_match and if_none_match == etag:
+            return GitHttpResult(status_code=304, headers=cache_headers)
+        ns = await run_git_async(
+            root,
+            *git_prefix,
+            "diff",
+            "--relative",
+            "--name-status",
+            from_sha,
+            to_sha,
+            config=self.config,
+        )
+        if not ns.get("ok"):
+            return failure(
+                "git_error",
+                directory=directory,
+                stderr=str(ns.get("stderr", "") or ns.get("error", "")),
+            )
+        status = "unchanged"
+        old_path: str | None = None
+        for line in str(ns.get("stdout", "")).splitlines():
+            parts = line.split("\t")
+            if not parts or not parts[0]:
+                continue
+            code = parts[0]
+            if code.startswith(("R", "C")):
+                if len(parts) >= 3 and parts[2] == target_path:
+                    status = "renamed"
+                    old_path = parts[1]
+                    break
+                if len(parts) >= 3 and parts[1] == target_path:
+                    status = "deleted"
+                    break
+            elif len(parts) >= 2 and parts[1] == target_path:
+                status = {"A": "added", "D": "deleted"}.get(code[0], "modified")
+                break
+        patch_text = ""
+        additions = 0
+        deletions = 0
+        if status != "unchanged":
+            pathspec = [old_path, target_path] if old_path else [target_path]
+            diff_result = await run_git_async(
+                root,
+                *git_prefix,
+                "diff",
+                "--relative",
+                from_sha,
+                to_sha,
+                "--",
+                *pathspec,
+                config=self.config,
+            )
+            if not diff_result.get("ok"):
+                return failure(
+                    "git_error",
+                    directory=directory,
+                    stderr=str(
+                        diff_result.get("stderr", "") or diff_result.get("error", "")
+                    ),
+                )
+            patch_text = str(diff_result.get("stdout", ""))
+            for line in patch_text.splitlines():
+                if line.startswith("+") and not line.startswith("+++"):
+                    additions += 1
+                elif line.startswith("-") and not line.startswith("---"):
+                    deletions += 1
+        truncated = len(patch_text) > MAX_PATCH_BYTES
+        if truncated:
+            patch_text = patch_text[:MAX_PATCH_BYTES]
+        base_content = ""
+        base_size = 0
+        base_truncated = False
+        is_binary = False
+        if status != "added":
+            blob_path = old_path or target_path
+            show = await run_git_async(
+                root,
+                *git_prefix,
+                "show",
+                f"{from_sha}:./{blob_path}",
+                bytes_stdout=True,
+                config=self.config,
+            )
+            if not show.get("ok"):
+                return failure(
+                    "git_error",
+                    directory=directory,
+                    stderr=str(show.get("stderr", "") or show.get("error", "")),
+                )
+            raw_blob = show.get("stdout", b"")
+            if isinstance(raw_blob, str):
+                raw_blob = raw_blob.encode("utf-8")
+            base_size = len(raw_blob)
+            if b"\x00" in raw_blob[:8000]:
+                is_binary = True
+            base_truncated = len(raw_blob) > MAX_BASE_BLOB_BYTES
+            if base_truncated:
+                raw_blob = raw_blob[:MAX_BASE_BLOB_BYTES]
+            base_content = raw_blob.decode("utf-8", errors="replace")
+        if any(line.startswith("Binary files") for line in patch_text.splitlines()):
+            is_binary = True
+        if is_binary:
+            patch_text_out: str | None = None
+            additions_out: int | None = None
+            deletions_out: int | None = None
+            base_content = ""
+        else:
+            patch_text_out = patch_text
+            additions_out = additions
+            deletions_out = deletions
+        return GitHttpResult(
+            body=_make_envelope(
+                success=True,
+                elapsed_ms=elapsed(),
+                loaded=True,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                **{"from": from_value, "to": to_value},
+                from_sha=from_sha,
+                to_sha=to_sha,
+                path=target_path,
+                status=status,
+                old_path=old_path,
+                is_binary=is_binary,
+                base_content=base_content,
+                base_size=base_size,
+                base_truncated=base_truncated,
+                patch=patch_text_out,
+                additions=additions_out,
+                deletions=deletions_out,
+                truncated=truncated,
+                truncated_at_bytes=MAX_PATCH_BYTES if truncated else 0,
+                max_bytes=MAX_PATCH_BYTES,
+            ),
+            headers=cache_headers,
+        )
+
+    async def file_export(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        worktree: str | None = None,
+        body: Any = None,
+    ) -> GitHttpResult:
+        """Export a historical file blob to the core temp directory."""
+        started = time.monotonic()
+
+        def elapsed() -> int:
+            return int((time.monotonic() - started) * 1000)
+
+        def failure(reason: str, **fields: Any) -> GitHttpResult:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason=reason,
+                    elapsed_ms=elapsed(),
+                    exported=False,
+                    umo=umo,
+                    worktree=worktree,
+                    **fields,
+                )
+            )
+
+        if not isinstance(body, dict):
+            return failure("invalid_body")
+        raw_path = body.get("path")
+        raw_ref = body.get("ref")
+        target_path = raw_path.strip() if isinstance(raw_path, str) else ""
+        ref_value = raw_ref.strip() if isinstance(raw_ref, str) else ""
+        for value in (target_path, ref_value):
+            if (
+                not value
+                or len(value) > MAX_PARAM_LENGTH
+                or "\n" in value
+                or "\r" in value
+                or "\x00" in value
+            ):
+                return failure("invalid_param")
+        root = await self._workspace_root(owner, role, umo, worktree)
+        directory = str(root)
+        reason, stderr = await self._probe_repo(root)
+        if reason is not None:
+            return failure(reason, directory=directory, stderr=stderr, loaded=False)
+        if _validate_repo_relative_file(target_path, root) is not None:
+            return failure("path_unsafe", directory=directory)
+        git_prefix = ("-c", "color.ui=never")
+        resolve = await run_git_async(
+            root,
+            *git_prefix,
+            "rev-parse",
+            ref_value + "^{commit}",
+            config=self.config,
+        )
+        resolved_stdout = str(resolve.get("stdout", "")).strip()
+        if not resolve.get("ok") or not resolved_stdout:
+            resolve_stderr = str(resolve.get("stderr", "") or resolve.get("error", ""))
+            return failure(
+                _bad_ref_reason(resolve_stderr.lower()),
+                directory=directory,
+                stderr=resolve_stderr,
+            )
+        resolved_sha = resolved_stdout
+        show = await run_git_async(
+            root,
+            *git_prefix,
+            "show",
+            f"{resolved_sha}:./{target_path}",
+            bytes_stdout=True,
+            config=self.config,
+        )
+        if not show.get("ok"):
+            show_stderr = str(show.get("stderr", "") or show.get("error", ""))
+            show_lower = show_stderr.lower()
+            if (
+                "exists on disk, but not in" in show_lower
+                or "does not exist in" in show_lower
+                or "path not in" in show_lower
+            ):
+                failure_reason = "file_missing_at_ref"
+            elif "bad revision" in show_lower or "bad object" in show_lower:
+                failure_reason = "ref_not_found"
+            else:
+                failure_reason = "git_error"
+            return failure(
+                failure_reason,
+                directory=directory,
+                path=target_path,
+                ref=ref_value,
+                stderr=show_stderr,
+            )
+        raw = show.get("stdout", b"")
+        if isinstance(raw, str):
+            raw = raw.encode("utf-8")
+        sha7 = resolved_sha[:7]
+        export_root = (
+            Path(get_astrbot_temp_path())
+            / "git-history"
+            / hashlib.sha256(owner.encode("utf-8")).hexdigest()
+        )
+        target = export_root / sha7 / Path(target_path)
+        try:
+            export_root_resolved = export_root.resolve()
+            resolved_target = target.resolve()
+            if not resolved_target.is_relative_to(export_root_resolved):
+                return failure("path_unsafe", directory=directory)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            overwritten = target.exists()
+            target.write_bytes(raw)
+        except OSError as exc:
+            logger.error("git-file-export write failed: %s", exc)
+            return failure(
+                "git_error",
+                directory=directory,
+                path=target_path,
+                ref=ref_value,
+                stderr=str(exc),
+            )
+        response = _make_envelope(
+            success=True,
+            elapsed_ms=elapsed(),
+            exported=True,
+            directory=directory,
+            umo=umo,
+            worktree=directory,
+            path=target_path,
+            ref=ref_value,
+            resolved_sha=resolved_sha,
+            abs_path=str(target).replace("\\", "/"),
+            size=len(raw),
+            is_binary=b"\x00" in raw[:8000],
+            overwritten=overwritten,
+        )
+        try:
+            from astrbot.core.platform.sources.webchat.message_parts_helper import (
+                _copy_file_to_attachment_part,
+            )
+
+            attachments_dir = Path(get_astrbot_data_path()) / "attachments"
+            attachments_dir.mkdir(parents=True, exist_ok=True)
+            part = await _copy_file_to_attachment_part(
+                file_path=str(target),
+                attach_type="file",
+                insert_attachment=self.db.insert_attachment,
+                attachments_dir=attachments_dir,
+                display_name=Path(target_path).name,
+            )
+            if part is not None and part.get("attachment_id"):
+                response["data"]["attachment_id"] = part["attachment_id"]
+        except Exception as exc:
+            logger.warning("git-file-export attachment copy failed: %s", exc)
+        return GitHttpResult(body=response)
+
+
+def _is_full_sha(ref: str) -> bool:
+    """Return whether a ref is a complete 40-character hexadecimal SHA."""
+    return len(ref) == 40 and all(char in "0123456789abcdef" for char in ref.lower())
+
+
+def _bad_ref_reason(stderr_lower: str) -> str:
+    """Map revision resolution errors to the existing reason codes."""
+    if (
+        "bad revision" in stderr_lower
+        or "unknown revision" in stderr_lower
+        or "bad object" in stderr_lower
+        or "not a commit" in stderr_lower
+    ):
+        return "ref_not_found"
+    if "does not have any commits" in stderr_lower or "ambiguous" in stderr_lower:
+        return "empty_repository"
+    return "git_error"
+
+
+def _classify_log_failure(stderr: str) -> str:
+    """Map git log failures to existing reason codes."""
+    lowered = (stderr or "").lower()
+    if "does not have any commits" in stderr:
+        return "empty_repository"
+    if "short object id" in lowered and "is ambiguous" in lowered:
+        return "ref_ambiguous"
+    if any(
+        token in lowered
+        for token in (
+            "ambiguous argument",
+            "unknown revision",
+            "bad revision",
+            "not a valid object name",
+            "does not point to a valid object",
+        )
+    ):
+        return "ref_not_found"
+    return "git_error"
+
+
+def _parse_log_format(raw: str) -> list[dict[str, Any]]:
+    """Parse the NUL-delimited log format fields."""
+    commits: list[dict[str, Any]] = []
+    raw_clean = raw.replace("\n", "").replace("\r", "")
+    parts = raw_clean.split("\x00")
+    if parts and parts[-1] == "":
+        parts.pop()
+    if not parts:
+        return commits
+    count = len(parts) // 11
+    for index in range(count):
+        fields = parts[index * 11 : (index + 1) * 11]
+        sha, sha_short, an, ae, cn, ce, aI, cI, subject, body, parents_raw = fields
+        if not _TAG_REF_RE.match(sha):
+            continue
+        parents = parents_raw.split() if parents_raw.strip() else []
+        commits.append(
+            {
+                "sha": sha,
+                "sha_short": sha_short,
+                "author": {"name": an, "email": ae},
+                "committer": {"name": cn, "email": ce},
+                "date": aI,
+                "subject": subject,
+                "body": body if body else None,
+                "parents": parents,
+            }
+        )
+    return commits
+
+
+def _parse_log_shortstat(raw: str) -> list[dict[str, int]]:
+    """Parse shortstat summary lines."""
+    result: list[dict[str, int]] = []
+    pattern = re.compile(
+        r"\s*(\d+) files? changed(?:, (\d+) insertions?\(\+\))?"
+        r"(?:, (\d+) deletions?\(-\))?"
+    )
+    for line in raw.splitlines():
+        matched = pattern.match(line)
+        if not matched:
+            continue
+        result.append(
+            {
+                "files": int(matched.group(1) or 0),
+                "additions": int(matched.group(2) or 0),
+                "deletions": int(matched.group(3) or 0),
+            }
+        )
+    return result
+
+
+def _parse_combined_log_output(raw: str) -> list[dict[str, Any]]:
+    """Parse interleaved pretty-format and shortstat output by sentinel."""
+    if not raw:
+        return []
+    sha_anchor = re.compile(r"[0-9a-f]{40}\x00")
+    zero_stat = {"files": 0, "additions": 0, "deletions": 0}
+    segments = raw.split(SENTINEL_END)
+    commits: list[dict[str, Any]] = []
+    pending_format: dict[str, Any] | None = None
+    pending_stat_lines: list[str] = []
+
+    def finalize_current() -> None:
+        nonlocal pending_format, pending_stat_lines
+        if pending_format is None:
+            return
+        stat = zero_stat
+        if pending_stat_lines:
+            stats = _parse_log_shortstat("\n".join(pending_stat_lines))
+            if stats:
+                stat = stats[0]
+        commits.append({**pending_format, "shortstat": stat})
+        pending_format = None
+        pending_stat_lines = []
+
+    for segment in segments:
+        if not segment:
+            continue
+        matched = sha_anchor.search(segment)
+        if matched is None:
+            for line in segment.split("\n"):
+                if line.strip():
+                    pending_stat_lines.append(line.strip())
+            continue
+        fmt_start = matched.start()
+        stat_residue = segment[:fmt_start]
+        fmt_text = segment[fmt_start:]
+        if stat_residue.strip():
+            for line in stat_residue.split("\n"):
+                if line.strip():
+                    pending_stat_lines.append(line.strip())
+        finalize_current()
+        fields = fmt_text.split("\x00")
+        if len(fields) < 11:
+            continue
+        sha, sha_short, an, ae, cn, ce, aI, cI, subject, body, parents_raw = fields[:11]
+        if not _TAG_REF_RE.match(sha):
+            continue
+        parents = parents_raw.split() if parents_raw.strip() else []
+        pending_format = {
+            "sha": sha,
+            "sha_short": sha_short,
+            "author": {"name": an, "email": ae},
+            "committer": {"name": cn, "email": ce},
+            "date": aI,
+            "subject": subject,
+            "body": body if body else None,
+            "parents": parents,
+        }
+    finalize_current()
+    return commits
+
+
+def _parse_name_status_lines(block: str) -> list[dict[str, Any]]:
+    """Parse git show name-status rows."""
+    entries: list[dict[str, Any]] = []
+    for raw_line in block.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        matched = _NAME_STATUS_RE.match(line)
+        if not matched:
+            continue
+        status = matched.group("status")
+        sim_raw = matched.group("sim")
+        sim = int(sim_raw) if sim_raw is not None else 100
+        old = matched.group("old")
+        new = matched.group("new")
+        if status in ("R", "C"):
+            entries.append(
+                {
+                    "path": new or old,
+                    "status": status,
+                    "old_path": old,
+                    "similarity": sim,
+                }
+            )
+        else:
+            entries.append({"path": old, "status": status if status != "T" else "M"})
+    return entries
+
+
+def _parse_numstat_lines(block: str) -> dict[str, tuple[int, int]]:
+    """Parse git show numstat rows keyed by destination path."""
+    result: dict[str, tuple[int, int]] = {}
+    for raw_line in block.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        matched = _NUMSTAT_RE.match(line)
+        if not matched:
+            continue
+        add_raw = matched.group("add")
+        del_raw = matched.group("del")
+        add = int(add_raw) if add_raw.isdigit() else 0
+        delete = int(del_raw) if del_raw.isdigit() else 0
+        new = matched.group("new")
+        key = new if new is not None else matched.group("old")
+        result[key] = (add, delete)
+    return result
+
+
+def _is_target_diff_line(line: str, target_path: str) -> bool:
+    """Check whether a diff header addresses the target destination path."""
+    parts = line.split(" ")
+    if len(parts) < 4:
+        return False
+    b_path = parts[3]
+    if b_path.startswith("b/"):
+        return b_path[2:] == target_path
+    return b_path == target_path
+
+
+def _parse_single_file_patch(raw: str, target_path: str) -> dict[str, Any]:
+    """Extract one file's unified patch from git show output."""
+    result: dict[str, Any] = {
+        "path": target_path,
+        "old_path": None,
+        "status": "unknown",
+        "additions": 0,
+        "deletions": 0,
+        "is_binary": False,
+        "patch": None,
+    }
+    if not raw or not target_path:
+        return result
+    in_target_diff = False
+    in_hunk = False
+    patch_lines: list[str] = []
+    for line in raw.splitlines(keepends=True):
+        stripped = line.rstrip("\n").rstrip("\r")
+        if stripped.startswith("diff --git "):
+            in_target_diff = _is_target_diff_line(stripped, target_path)
+            in_hunk = False
+            if in_target_diff:
+                result["status"] = "M"
+                patch_lines.append(line)
+            continue
+        if not in_target_diff:
+            continue
+        if stripped.startswith("new file mode"):
+            result["status"] = "A"
+            patch_lines.append(line)
+            continue
+        if stripped.startswith("deleted file mode"):
+            result["status"] = "D"
+            patch_lines.append(line)
+            continue
+        if stripped.startswith("rename from "):
+            result["old_path"] = stripped[len("rename from ") :]
+            result["status"] = "R"
+            patch_lines.append(line)
+            continue
+        if stripped.startswith("rename to "):
+            result["path"] = stripped[len("rename to ") :]
+            patch_lines.append(line)
+            continue
+        if stripped.startswith("copy from "):
+            result["old_path"] = stripped[len("copy from ") :]
+            result["status"] = "C"
+            patch_lines.append(line)
+            continue
+        if stripped.startswith("copy to "):
+            result["path"] = stripped[len("copy to ") :]
+            patch_lines.append(line)
+            continue
+        if stripped.startswith("Binary files "):
+            result["is_binary"] = True
+            result["status"] = "M"
+            patch_lines.append(line)
+            break
+        if stripped.startswith("@@"):
+            in_hunk = True
+            patch_lines.append(line)
+            continue
+        if in_hunk:
+            if stripped.startswith("+") and not stripped.startswith("+++"):
+                result["additions"] += 1
+            elif stripped.startswith("-") and not stripped.startswith("---"):
+                result["deletions"] += 1
+            patch_lines.append(line)
+        else:
+            patch_lines.append(line)
+    if result["is_binary"]:
+        result["patch"] = None
+    elif patch_lines:
+        result["patch"] = "".join(patch_lines)
+    return result
+
+
+def _parse_format_block(format_text: str) -> dict[str, Any] | None:
+    """Parse the git show commit metadata block."""
+    fmt_clean = format_text.replace("\n", "").replace("\r", "")
+    parts = fmt_clean.split("\x00")
+    if len(parts) < 8:
+        return None
+    sha = parts[0]
+    if not _TAG_REF_RE.match(sha):
+        return None
+    parents_raw = parts[1] if len(parts) > 1 else ""
+    an = parts[2] if len(parts) > 2 else ""
+    ae = parts[3] if len(parts) > 3 else ""
+    aI = parts[4] if len(parts) > 4 else ""
+    subject = parts[5] if len(parts) > 5 else ""
+    body = parts[6] if len(parts) > 6 else ""
+    parents = parents_raw.split() if parents_raw.strip() else []
+    return {
+        "sha": sha,
+        "parents": parents,
+        "author": {"name": an, "email": ae},
+        "date": aI,
+        "subject": subject,
+        "body": body if body else None,
+    }
+
+
+def _parse_stats_log_output(raw: str) -> list[dict[str, Any]]:
+    """Parse the sentinel-delimited stats log output."""
+    commits: list[dict[str, Any]] = []
+    if not raw:
+        return commits
+    segments = raw.split(STATS_SENTINEL + "\x00")
+    for segment in segments:
+        if not segment.strip():
+            continue
+        lines = segment.split("\n")
+        matched = _ISO_DATE_RE.match(lines[0].strip())
+        if matched is None:
+            continue
+        files: list[dict[str, Any]] = []
+        for line in lines[1:]:
+            line = line.strip()
+            if not line:
+                continue
+            parts = line.split("\t")
+            if len(parts) != 3:
+                continue
+            adds_raw, dels_raw, path = parts
+            files.append(
+                {
+                    "path": path,
+                    "additions": int(adds_raw) if adds_raw.isdigit() else 0,
+                    "deletions": int(dels_raw) if dels_raw.isdigit() else 0,
+                }
+            )
+        commits.append({"date": matched.group(1), "files": files})
+    return commits
+
+
+def _aggregate_stats(commits: list[dict[str, Any]], top_files: int) -> dict[str, Any]:
+    """Aggregate parsed commits into days, hot files, totals and range."""
+    days_map: dict[str, dict[str, Any]] = {}
+    files_map: dict[str, dict[str, Any]] = {}
+    total_adds = 0
+    total_dels = 0
+    for commit in commits:
+        date = commit["date"]
+        day = days_map.setdefault(
+            date,
+            {"date": date, "commits": 0, "additions": 0, "deletions": 0},
+        )
+        day["commits"] += 1
+        for file_item in commit["files"]:
+            day["additions"] += file_item["additions"]
+            day["deletions"] += file_item["deletions"]
+            total_adds += file_item["additions"]
+            total_dels += file_item["deletions"]
+            hot = files_map.setdefault(
+                file_item["path"],
+                {
+                    "path": file_item["path"],
+                    "commits": 0,
+                    "additions": 0,
+                    "deletions": 0,
+                },
+            )
+            hot["commits"] += 1
+            hot["additions"] += file_item["additions"]
+            hot["deletions"] += file_item["deletions"]
+    days = sorted(days_map.values(), key=lambda item: item["date"])
+    hot_files = sorted(
+        files_map.values(),
+        key=lambda item: (
+            -item["commits"],
+            -(item["additions"] + item["deletions"]),
+            item["path"],
+        ),
+    )[:top_files]
+    dates = sorted(days_map.keys())
+    return {
+        "days": days,
+        "hot_files": hot_files,
+        "totals": {
+            "commits": len(commits),
+            "additions": total_adds,
+            "deletions": total_dels,
+            "files_changed": len(files_map),
+        },
+        "range": {
+            "first": dates[0] if dates else None,
+            "last": dates[-1] if dates else None,
+        },
+    }

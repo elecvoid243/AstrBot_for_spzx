@@ -29,7 +29,7 @@ import {
   type Ref,
   type MaybeRef,
 } from "vue";
-import { pluginExtensionApi } from "@/api/v1";
+import { chatGitApi } from "@/api/v1";
 import { useSpcodeSession } from "@/composables/useSpcodeSession";
 import {
   parseSpcodeGitShow,
@@ -196,8 +196,8 @@ export function useSpcodeGitShow(
     const etag = etagMap.get(key);
 
     try {
-      const resp = await pluginExtensionApi.get<unknown>(
-        "spcode/git-show",
+      const resp = await chatGitApi.get<unknown>(
+        "chat/git-show",
         {
           params: {
             umo,
@@ -297,8 +297,8 @@ export function useSpcodeGitShow(
     const etag = fileEtagMap.get(etagKeyFull);
 
     try {
-      const resp = await pluginExtensionApi.get<unknown>(
-        "spcode/git-show",
+      const resp = await chatGitApi.get<unknown>(
+        "chat/git-show",
         {
           params: {
             umo,
@@ -394,8 +394,8 @@ export function useSpcodeGitShow(
     const etag = patchEtagMap.get(key);
 
     try {
-      const resp = await pluginExtensionApi.get<unknown>(
-        "spcode/git-show",
+      const resp = await chatGitApi.get<unknown>(
+        "chat/git-show",
         {
           params: {
             umo,

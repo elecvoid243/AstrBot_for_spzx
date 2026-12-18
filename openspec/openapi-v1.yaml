@@ -3190,6 +3190,348 @@ paths:
         "200":
           $ref: "#/components/responses/Ok"
 
+  /api/v1/chat/git-repo-check:
+    get:
+      tags: [Chat]
+      summary: Probe whether an owned project directory is a Git repository
+      operationId: getChatGitRepoCheck
+      description: Requires current account ownership of the persisted WebChat session or thread and its resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ChatGitUmo"
+        - $ref: "#/components/parameters/ChatGitPath"
+        - $ref: "#/components/parameters/ChatGitWorktree"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/git-status:
+    get:
+      tags: [Chat]
+      summary: Read Git working tree status for an owned project
+      operationId: getChatGitStatus
+      description: Requires current account ownership of the persisted WebChat session or thread and its resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ChatGitUmo"
+        - $ref: "#/components/parameters/ChatGitWorktree"
+      responses:
+        "200":
+          description: Existing Git status envelope with ETag headers
+        "304":
+          description: Not modified for a matching ETag
+
+  /api/v1/chat/git-diff:
+    get:
+      tags: [Chat]
+      summary: Read paginated Git diff metadata for an owned project
+      operationId: getChatGitDiff
+      description: Requires current account ownership of the persisted WebChat session or thread and its resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ChatGitUmo"
+        - $ref: "#/components/parameters/ChatGitWorktree"
+        - name: scope
+          in: query
+          required: false
+          schema: {type: string, default: unstaged}
+        - name: offset
+          in: query
+          required: false
+          schema: {type: integer, default: 0}
+        - name: limit
+          in: query
+          required: false
+          schema: {type: integer, default: 200}
+      responses:
+        "200":
+          description: Existing paged diff metadata envelope
+        "304":
+          description: Not modified for a matching ETag
+
+  /api/v1/chat/git-diff/file:
+    get:
+      tags: [Chat]
+      summary: Read the on-demand patch for one changed file
+      operationId: getChatGitDiffFile
+      description: Requires current account ownership and a path present in the current scoped diff list.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ChatGitUmo"
+        - $ref: "#/components/parameters/ChatGitWorktree"
+        - $ref: "#/components/parameters/ChatGitPath"
+        - name: scope
+          in: query
+          required: false
+          schema: {type: string, default: unstaged}
+        - name: offset
+          in: query
+          required: false
+          schema: {type: integer}
+        - name: limit
+          in: query
+          required: false
+          schema: {type: integer}
+      responses:
+        "200":
+          description: Existing single-file diff patch envelope
+
+  /api/v1/chat/git-diff/full:
+    get:
+      tags: [Chat]
+      summary: Read the complete scoped diff patch for an owned project
+      operationId: getChatGitDiffFull
+      description: Requires current account ownership of the persisted WebChat session or thread and its resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ChatGitUmo"
+        - $ref: "#/components/parameters/ChatGitWorktree"
+        - name: scope
+          in: query
+          required: false
+          schema: {type: string, default: unstaged}
+        - name: offset
+          in: query
+          required: false
+          schema: {type: integer}
+        - name: limit
+          in: query
+          required: false
+          schema: {type: integer}
+        - name: path
+          in: query
+          required: false
+          schema: {type: string}
+      responses:
+        "200":
+          description: Existing full diff patch envelope
+        "304":
+          description: Not modified for a matching ETag
+
+  /api/v1/chat/git-log:
+    get:
+      tags: [Chat]
+      summary: Read Git history for an owned project
+      operationId: getChatGitLog
+      description: Requires current account ownership of the persisted WebChat session or thread and its resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ChatGitUmo"
+        - $ref: "#/components/parameters/ChatGitWorktree"
+        - name: n
+          in: query
+          required: false
+          schema: {type: integer, default: 20}
+        - name: ref
+          in: query
+          required: false
+          schema: {type: string, default: HEAD}
+        - name: path
+          in: query
+          required: false
+          schema: {type: string}
+        - name: author
+          in: query
+          required: false
+          schema: {type: string}
+        - name: since
+          in: query
+          required: false
+          schema: {type: string}
+        - name: until
+          in: query
+          required: false
+          schema: {type: string}
+        - name: grep
+          in: query
+          required: false
+          schema: {type: string}
+        - name: all
+          in: query
+          required: false
+          schema: {type: boolean}
+        - name: topo
+          in: query
+          required: false
+          schema: {type: boolean}
+      responses:
+        "200":
+          description: Existing Git log envelope with ETag headers
+        "304":
+          description: Not modified for a matching ETag
+
+  /api/v1/chat/git-show:
+    get:
+      tags: [Chat]
+      summary: Read one Git commit and optional file or full patches
+      operationId: getChatGitShow
+      description: Requires current account ownership of the persisted WebChat session or thread and its resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ChatGitUmo"
+        - $ref: "#/components/parameters/ChatGitWorktree"
+        - name: ref
+          in: query
+          required: false
+          schema: {type: string, default: HEAD}
+        - name: max_files
+          in: query
+          required: false
+          schema: {type: integer, default: 500}
+        - name: path
+          in: query
+          required: false
+          schema: {type: string}
+        - name: full_patch
+          in: query
+          required: false
+          schema: {type: string}
+      responses:
+        "200":
+          description: Existing commit detail envelope with ETag headers
+        "304":
+          description: Not modified for a matching ETag
+
+  /api/v1/chat/git-branches:
+    get:
+      tags: [Chat]
+      summary: List local and remote branches for an owned project
+      operationId: getChatGitBranches
+      description: Requires current account ownership of the persisted WebChat session or thread and its resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ChatGitUmo"
+        - $ref: "#/components/parameters/ChatGitWorktree"
+      responses:
+        "200":
+          description: Existing branch list envelope with ETag headers
+        "304":
+          description: Not modified for a matching ETag
+
+  /api/v1/chat/git-remotes:
+    get:
+      tags: [Chat]
+      summary: List configured Git remotes for an owned project
+      operationId: getChatGitRemotes
+      description: Requires current account ownership of the persisted WebChat session or thread and its resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ChatGitUmo"
+        - $ref: "#/components/parameters/ChatGitWorktree"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/git-stats:
+    get:
+      tags: [Chat]
+      summary: Read Git change statistics for an owned project
+      operationId: getChatGitStats
+      description: Requires current account ownership of the persisted WebChat session or thread and its resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ChatGitUmo"
+        - $ref: "#/components/parameters/ChatGitWorktree"
+        - name: max_commits
+          in: query
+          required: false
+          schema: {type: integer, default: 5000}
+        - name: top_files
+          in: query
+          required: false
+          schema: {type: integer, default: 10}
+        - name: ref
+          in: query
+          required: false
+          schema: {type: string, default: HEAD}
+        - name: since
+          in: query
+          required: false
+          schema: {type: string}
+        - name: until
+          in: query
+          required: false
+          schema: {type: string}
+      responses:
+        "200":
+          description: Existing Git stats envelope with ETag headers
+        "304":
+          description: Not modified for a matching ETag
+
+  /api/v1/chat/git-file:
+    get:
+      tags: [Chat]
+      summary: Read a file blob at a Git ref or index
+      operationId: getChatGitFile
+      description: Requires current account ownership and a project-relative file path inside the resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ChatGitUmo"
+        - $ref: "#/components/parameters/ChatGitWorktree"
+        - name: ref
+          in: query
+          required: false
+          schema: {type: string, default: HEAD}
+        - $ref: "#/components/parameters/ChatGitPath"
+      responses:
+        "200":
+          description: Existing historical file blob envelope
+
+  /api/v1/chat/git-file-diff:
+    get:
+      tags: [Chat]
+      summary: Compare one file between two Git revisions
+      operationId: getChatGitFileDiff
+      description: Requires current account ownership and a project-relative file path inside the resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ChatGitUmo"
+        - $ref: "#/components/parameters/ChatGitWorktree"
+        - name: from
+          in: query
+          required: true
+          schema: {type: string}
+        - name: to
+          in: query
+          required: true
+          schema: {type: string}
+        - $ref: "#/components/parameters/ChatGitPath"
+      responses:
+        "200":
+          description: Existing single-file range diff envelope with ETag headers
+        "304":
+          description: Not modified for a matching ETag
+
+  /api/v1/chat/git-file-export:
+    post:
+      tags: [Chat]
+      summary: Export a historical file blob to the core temp directory
+      operationId: exportChatGitFile
+      description: Requires current account ownership and a project-relative file path inside the resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatGitFileExportRequest"
+      responses:
+        "200":
+          description: Existing export envelope with absolute path and attachment receipt
+
   /api/v1/chat/file-access-mode:
     get:
       tags: [Chat]
@@ -11487,6 +11829,21 @@ components:
             type: string
 
   parameters:
+    ChatGitUmo:
+      name: umo
+      in: query
+      required: true
+      schema: {type: string}
+    ChatGitPath:
+      name: path
+      in: query
+      required: false
+      schema: {type: string, default: ""}
+    ChatGitWorktree:
+      name: worktree
+      in: query
+      required: false
+      schema: {type: string}
     AttachmentId:
       name: attachment_id
       in: path
@@ -13295,6 +13652,15 @@ components:
           type: boolean
           default: true
           description: Copy the selected project’s uncommitted changes into a newly created checkout.
+
+    ChatGitFileExportRequest:
+      type: object
+      required: [path, ref]
+      properties:
+        path: {type: string}
+        ref: {type: string}
+        umo: {type: string}
+        worktree: {type: string, nullable: true}
 
     ChatWorkspaceSearchRequest:
       type: object

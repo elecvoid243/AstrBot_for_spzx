@@ -8,7 +8,7 @@
 // caller to classify.
 
 import { ref, type Ref } from "vue";
-import { pluginExtensionApi } from "@/api/v1";
+import { chatGitApi, pluginExtensionApi } from "@/api/v1";
 import { useSpcodeSession } from "@/composables/useSpcodeSession";
 import {
   parseSpcodeGitPull,
@@ -193,7 +193,7 @@ export function useSpcodeGitRemoteSync(): UseSpcodeGitRemoteSync {
     listAbort = new AbortController();
     isListingRemotes.value = true;
     try {
-      const resp = await pluginExtensionApi.get<unknown>("spcode/git-remotes", {
+      const resp = await chatGitApi.get<unknown>("chat/git-remotes", {
         params: { umo },
         signal: listAbort.signal,
       });

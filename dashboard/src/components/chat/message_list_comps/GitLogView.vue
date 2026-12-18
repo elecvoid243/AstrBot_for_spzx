@@ -15,7 +15,7 @@
 import { computed, inject, nextTick, ref, watch, type ComputedRef } from "vue";
 import { storeToRefs } from "pinia";
 import { useCustomizerStore } from "@/stores/customizer";
-import { fileApi, pluginExtensionApi } from "@/api/v1";
+import { chatGitApi, fileApi } from "@/api/v1";
 import { httpClient } from "@/api/http";
 import { accountSessionRevision, assertCurrentAccount } from "@/utils/accountSession";
 import { useSpcodeSession } from "@/composables/useSpcodeSession";
@@ -197,7 +197,7 @@ async function onViewRevisionClick(
     // 可能命中别的会话的仓库,worktree 参数随即失配 → worktree_invalid
     // (bug 2026-10-06)。与其它 sidebar 请求同源:会话上下文。
     const umo = session.umo.value;
-    const resp = await pluginExtensionApi.post<unknown>("spcode/git-file-export", {
+    const resp = await chatGitApi.post<unknown>("chat/git-file-export", {
       path: f.path,
       ref: c.sha,
       ...(umo ? { umo } : {}),

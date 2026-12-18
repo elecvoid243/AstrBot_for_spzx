@@ -6,7 +6,7 @@
 // methods (switch / create / delete) are added in Task 4.
 
 import { ref, toValue, watch, type MaybeRef, type Ref } from "vue";
-import { pluginExtensionApi } from "@/api/v1";
+import { chatGitApi, pluginExtensionApi } from "@/api/v1";
 import { useSpcodeSession } from "@/composables/useSpcodeSession";
 import {
   parseSpcodeGitBranches,
@@ -182,8 +182,8 @@ export function useSpcodeGitBranches(
     if (isFirst) state.value = { kind: "loading" };
     const etag = etagMap.get(key);
     try {
-      const resp = await pluginExtensionApi.get<unknown>(
-        "spcode/git-branches",
+      const resp = await chatGitApi.get<unknown>(
+        "chat/git-branches",
         {
           params: { umo, worktree: toValue(worktreeRef) ?? undefined },
           headers: etag ? { "If-None-Match": etag } : {},

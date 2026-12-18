@@ -17,6 +17,7 @@ const { getMock, postMock, prepareWorkspace } = vi.hoisted(() => ({
 vi.mock("@/api/v1", () => ({
   pluginExtensionApi: { get: getMock, post: postMock },
   workspaceFileApi: { get: getMock, post: postMock },
+  chatGitApi: { get: getMock, post: postMock },
   chatApi: { prepareWorkspace, getWorktrees: (umo: string) => getMock("chat/worktrees", { params: { umo } }) },
 }));
 
@@ -103,7 +104,7 @@ beforeEach(() => {
   postMock.mockReset();
   prepareWorkspace.mockReset().mockResolvedValue(okEnvelope({ path: "F:/workspaces/chat-1" }));
   getMock.mockImplementation(async (path: string) => {
-    if (path === "spcode/git-repo-check") {
+    if (path === "chat/git-repo-check") {
       return okEnvelope({
         is_git_repo: true,
         git_available: true,
@@ -436,7 +437,7 @@ describe("GitDiffSidebar web preview tab", () => {
     async (entry) => {
       getMock.mockImplementation(
         async (path: string, config?: { params?: { path?: string } }) => {
-          if (path === "spcode/git-repo-check") {
+          if (path === "chat/git-repo-check") {
             return okEnvelope({
               is_git_repo: true,
               git_available: true,
@@ -446,7 +447,7 @@ describe("GitDiffSidebar web preview tab", () => {
           }
           if (path === "chat/worktrees")
             return okEnvelope({ worktrees: [] });
-          if (path === "spcode/git-diff")
+          if (path === "chat/git-diff")
             return okEnvelope({
               loaded: true,
               directory: "F:/github/testproj",
@@ -814,7 +815,7 @@ it.each(["C:/repo", "D:/review"])("browses only the corresponding project module
     expect(getMock).toHaveBeenCalledWith("chat/file-browser",expect.objectContaining({
       params: expect.objectContaining({path:root+"/ui",worktree:root}),
     }));
-    expect(getMock).toHaveBeenCalledWith("spcode/git-repo-check",expect.objectContaining({
+    expect(getMock).toHaveBeenCalledWith("chat/git-repo-check",expect.objectContaining({
       params: expect.objectContaining({path:root+"/ui",worktree:root,umo:"session:test"}),
     }));
   } finally {

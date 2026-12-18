@@ -8,7 +8,7 @@ const { get, confirmLeave } = vi.hoisted(() => ({
   get: vi.fn(),
   confirmLeave: vi.fn(),
 }));
-vi.mock("@/api/v1", () => ({ pluginExtensionApi: { get } }));
+vi.mock("@/api/v1", () => ({ workspaceFileApi: { get } }));
 
 import FileBrowserView from "./FileBrowserView.vue";
 import { useSpcodeProjectStatus } from "@/composables/useSpcodeProjectStatus";
@@ -54,6 +54,7 @@ function mountBrowser() {
       currentPath: "/repo",
       previewPath: null,
       rootPath: "/active-worktree",
+      umo: "session:test",
       gitLog: useSpcodeGitLog(null, false),
       gitShow: useSpcodeGitShow(),
     },

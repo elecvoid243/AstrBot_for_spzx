@@ -30,6 +30,7 @@ const props = defineProps<{
   /** Selected commits, oldest → newest. */
   commits: SquashPayloadCommit[];
   worktree: string | null;
+  umo?: string | null;
 }>();
 
 const emit = defineEmits<{
@@ -107,7 +108,13 @@ function onResetInstruction(): void {
 }
 
 // ── Reference changelog (Part 3) — fetched once per dialog open ──
-const fileBrowser = useSpcodeFileBrowser(ref(CHANGELOG_DIR));
+const fileBrowser = useSpcodeFileBrowser(
+  ref(CHANGELOG_DIR),
+  false,
+  0,
+  computed(() => props.worktree),
+  computed(() => props.umo ?? null),
+);
 const reference = ref<ChangelogPromptReference | null>(null);
 
 async function loadReference(): Promise<void> {

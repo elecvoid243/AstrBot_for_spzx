@@ -312,29 +312,36 @@ async def test_actual_spcode_consumers_use_the_persisted_owned_workspace(
                 capture_output=True,
             )
             base = "/api/v1/plugins/extensions/spcode"
+            browser = "/api/v1/chat/file-browser"
+            own = await client.get(
+                browser,
+                headers=headers,
+                params={"umo": origin, "path": str(path)},
+            )
+            assert f"private workspace {index}" in own.text, own.text
+            cached = await client.get(
+                browser,
+                headers={**headers, "If-None-Match": own.headers["etag"]},
+                params={"umo": origin, "path": str(path)},
+            )
+            assert cached.status_code == 304 and cached.content == b""
             for route_base in [base, "/api/plug/spcode"]:
-                own = await client.get(
-                    f"{route_base}/file-browser",
-                    headers=headers,
-                    params={"umo": origin, "path": str(path)},
-                )
-                assert f"private workspace {index}" in own.text, own.text
-                cached = await client.get(
-                    f"{route_base}/file-browser",
-                    headers={**headers, "If-None-Match": own.headers["etag"]},
-                    params={"umo": origin, "path": str(path)},
-                )
-                assert cached.status_code == 304 and cached.content == b""
                 status = await client.get(
                     f"{route_base}/git-status",
                     headers=headers,
                     params={"umo": origin},
                 )
                 assert status.json()["data"]["success"], status.text
+                removed = await client.get(
+                    f"{route_base}/file-browser",
+                    headers=headers,
+                    params={"umo": origin, "path": str(path)},
+                )
+                assert removed.json().get("status") == "error", removed.text
                 if account is admin:
                     continue
                 outside = await client.get(
-                    f"{route_base}/file-browser",
+                    browser,
                     headers=headers,
                     params={"umo": origin, "path": str(tmp_path)},
                 )
@@ -358,19 +365,14 @@ async def test_actual_spcode_consumers_use_the_persisted_owned_workspace(
                     continue
                 for attempted_origin in [origin, other_origin]:
                     denied = await client.get(
-                        "/api/v1/plugins/extensions/spcode/file-browser",
+                        "/api/v1/chat/file-browser",
                         headers=headers,
                         params={
                             "umo": attempted_origin,
                             "path": str(other_workspace / "result.txt"),
                         },
                     )
-                    if account is admin and attempted_origin == origin:
-                        # Host filesystem administration is distinct from access
-                        # to another account's Chat session or attachments.
-                        assert denied.status_code == 200, denied.text
-                    else:
-                        assert denied.status_code == 403
+                    assert denied.status_code == 403, denied.text
                 denied = await client.get(
                     f"/api/v1/files/{attachment}/content",
                     headers={"Authorization": f"Bearer {other['token']}"},
@@ -379,7 +381,7 @@ async def test_actual_spcode_consumers_use_the_persisted_owned_workspace(
             if account is admin:
                 continue
             denied = await client.get(
-                "/api/v1/plugins/extensions/spcode/file-browser",
+                "/api/v1/chat/file-browser",
                 headers=headers,
                 params={"umo": origin, "path": "result.txt", "worktree": str(tmp_path)},
             )
@@ -441,7 +443,7 @@ async def test_actual_spcode_consumers_use_the_persisted_owned_workspace(
         # A persisted move changes directories without a plugin reload.
         account, sid, origin, old_workspace, _ = identities[1]
         headers = {"Authorization": f"Bearer {account['token']}"}
-        base = "/api/v1/plugins/extensions/spcode"
+        base = "/api/v1/chat/file-browser"
         project_b = (
             await client.post(
                 "/api/v1/chat/projects",
@@ -466,14 +468,14 @@ async def test_actual_spcode_consumers_use_the_persisted_owned_workspace(
         workspace_b.mkdir(parents=True, exist_ok=True)
         assert workspace_b != old_workspace
         denied = await client.get(
-            f"{base}/file-browser",
+            base,
             headers=headers,
             params={"umo": origin, "path": str(old_workspace / "result.txt")},
         )
         assert denied.status_code == 403
         (workspace_b / "result.txt").write_text("new workspace")
         changed = await client.get(
-            f"{base}/file-browser",
+            base,
             headers=headers,
             params={"umo": origin, "path": "result.txt"},
         )
@@ -485,7 +487,7 @@ async def test_actual_spcode_consumers_use_the_persisted_owned_workspace(
         )
         assert left.json()["status"] == "ok", left.text
         denied = await client.get(
-            f"{base}/file-browser",
+            base,
             headers=headers,
             params={"umo": origin, "path": str(workspace_b)},
         )

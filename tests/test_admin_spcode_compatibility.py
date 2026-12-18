@@ -92,17 +92,18 @@ async def test_spcode_follows_native_worktree(ordinary_chat, monkeypatch, tmp_pa
             json={"umo": admin_origin, **fields},
         )
         assert response.json()["status"] == "ok", response.text
+    browser = "/api/v1/chat/file-browser"
     for base in ["/api/v1/plugins/extensions/spcode", "/api/plug/spcode"]:
         response = await client.get(
             f"{base}/git-status", headers=admin_headers, params={"umo": admin_origin}
         )
         assert "alternate" in response.text, response.text
-        response = await client.get(
+        removed = await client.get(
             f"{base}/file-browser",
             headers=admin_headers,
             params={"umo": admin_origin, "path": "example.txt"},
         )
-        assert "linked content" in response.text, response.text
+        assert removed.json().get("status") == "error", removed.text
         for caller, own_origin in identities:
             for _, other_origin in identities:
                 if own_origin != other_origin:
@@ -115,22 +116,6 @@ async def test_spcode_follows_native_worktree(ordinary_chat, monkeypatch, tmp_pa
         assert (
             await client.get(f"{base}/git-status", headers=admin_headers)
         ).status_code == 403
-        preview = await client.get(
-            f"{base}/file-browser",
-            headers=admin_headers,
-            params={
-                "umo": admin_origin,
-                "path": "example.txt",
-                "worktree": str(directory),
-            },
-        )
-        assert "administrator project" in preview.text, preview.text
-        current = await client.get(
-            f"{base}/file-browser",
-            headers=admin_headers,
-            params={"umo": admin_origin, "path": "example.txt"},
-        )
-        assert "linked content" in current.text, current.text
         stale = await client.post(
             f"{base}/file-write",
             headers=admin_headers,
@@ -144,6 +129,22 @@ async def test_spcode_follows_native_worktree(ordinary_chat, monkeypatch, tmp_pa
         assert stale.status_code == 403, stale.text
         assert (directory / "example.txt").read_text() == "administrator project"
         assert (linked / "example.txt").read_text() == "linked content"
+    current = await client.get(
+        browser,
+        headers=admin_headers,
+        params={"umo": admin_origin, "path": "example.txt"},
+    )
+    assert "linked content" in current.text, current.text
+    preview = await client.get(
+        browser,
+        headers=admin_headers,
+        params={
+            "umo": admin_origin,
+            "path": "example.txt",
+            "worktree": str(directory),
+        },
+    )
+    assert "administrator project" in preview.text, preview.text
     assert not any(
         route.startswith(
             ("/spcode/project-", "/spcode/git-worktree", "/spcode/worktree-")
@@ -159,7 +160,7 @@ async def test_spcode_follows_native_worktree(ordinary_chat, monkeypatch, tmp_pa
     )
     assert cleared.json()["status"] == "ok", cleared.text
     current = await client.get(
-        f"{base}/file-browser",
+        browser,
         headers=admin_headers,
         params={"umo": admin_origin, "path": "example.txt"},
     )

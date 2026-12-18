@@ -19,6 +19,7 @@ const { getMock, postMock } = vi.hoisted(() => ({
 vi.mock("@/api/v1", () => ({
   chatApi: { getWorktrees: (umo: string) => getMock("chat/worktrees", { params: { umo } }) },
   pluginExtensionApi: { get: getMock, post: postMock },
+  workspaceFileApi: { get: getMock, post: postMock },
 }));
 
 // Real composables run against the mocked api — only the transport is
@@ -227,7 +228,7 @@ describe("GitDiffSidebar repo-init prompt", () => {
             reason: directory ? "not_a_git_repo" : "no_project_loaded",
           });
         }
-        if (route === "spcode/file-browser") {
+        if (route === "chat/file-browser") {
           const path = config?.params?.path;
           return okEnvelope({
             type: "directory",
@@ -255,8 +256,10 @@ describe("GitDiffSidebar repo-init prompt", () => {
       await flushPromises();
 
       expect(getMock).toHaveBeenCalledWith(
-        "spcode/file-browser",
-        expect.objectContaining({ params: { path: project } }),
+        "chat/file-browser",
+        expect.objectContaining({
+          params: expect.objectContaining({ path: project, umo: "session:test" }),
+        }),
       );
       expect(w.get(`[data-path="${project}/readme.txt"]`).text()).toContain(
         "readme.txt",

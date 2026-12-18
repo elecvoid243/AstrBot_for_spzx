@@ -3,7 +3,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 import { useModuleI18n } from "@/i18n/composables";
-import { pluginExtensionApi } from "@/api/v1";
+import { workspaceFileApi } from "@/api/v1";
 import type { SpcodeFileBrowserRawResponse } from "@/composables/parseSpcodeFileBrowser";
 import { buildBreadcrumbs } from "@/composables/useDirectoryBrowser";
 
@@ -11,6 +11,7 @@ const props = defineProps<{
   currentPath: string;
   hostBrowsing?: boolean;
   worktree?: string | null;
+  umo?: string | null;
   /** Root path; null when project not loaded. */
   rootPath: string | null;
   /**
@@ -359,11 +360,12 @@ async function commitEdit(): Promise<void> {
   resolveAbort = new AbortController();
 
   try {
-    const resp = await pluginExtensionApi.get<SpcodeFileBrowserRawResponse>(
-      "spcode/file-browser",
+    const resp = await workspaceFileApi.get<SpcodeFileBrowserRawResponse>(
+      "chat/file-browser",
       {
         params: {
           path: resolved,
+          ...(props.umo && !props.hostBrowsing ? { umo: props.umo } : {}),
           ...(props.worktree && !props.hostBrowsing ? { worktree: props.worktree } : {}),
         },
         signal: resolveAbort.signal,

@@ -15,7 +15,7 @@ vi.mock("../useSpcodeProjectStatus", () => ({
 
 const mockGet = vi.fn();
 vi.mock("@/api/v1", () => ({
-  pluginExtensionApi: {
+  workspaceFileApi: {
     get: (...args: unknown[]) => mockGet(...args),
   },
 }));
@@ -78,7 +78,7 @@ describe("useSpcodeFileBinary — shell", () => {
     const c = withSetup(() => useSpcodeFileBinary(null));
     await c.fetchBinary("docs/doc.pdf", "");
     expect(mockGet).toHaveBeenCalledWith(
-      "spcode/file-binary",
+      "chat/file-binary",
       expect.objectContaining({
         responseType: "blob",
         params: expect.objectContaining({
@@ -117,7 +117,7 @@ describe("useSpcodeFileBinary — shell", () => {
     const c = withSetup(() => useSpcodeFileBinary("feat"));
     await c.fetchBinary("docs/doc.pdf", "abc123");
     expect(mockGet).toHaveBeenCalledWith(
-      "spcode/file-binary",
+      "chat/file-binary",
       expect.objectContaining({
         params: expect.objectContaining({
           umo: "umo-test",
@@ -256,6 +256,7 @@ describe("host binary lifecycle", () => {
     await c.fetchBinary("G:/中文 space.pdf", "");
     expect(mockGet.mock.calls[1][1].params).toEqual({
       scope: "host",
+      umo: "umo-test",
       path: "G:/中文 space.pdf",
     });
     expect(mockGet.mock.calls[1][1].headers).toEqual({});
@@ -278,11 +279,11 @@ describe("host binary lifecycle", () => {
     expect(c.getData("G:/file.pdf", "")).toBe(current);
     expect(mockGet.mock.calls[0][1].signal.aborted).toBe(true);
   });
-  it("recognizes an actual disabled-plugin JSON envelope instead of rendering it", async () => {
+  it("preserves a JSON error envelope reason instead of rendering bytes", async () => {
     const payload = JSON.stringify({
       status: "error",
-      message: "spcode is disabled",
-      data: null,
+      message: "permission denied",
+      data: { reason: "permission_denied" },
     });
     const blob = new Blob([payload], { type: "application/json" });
     blob.text = async () => payload;
@@ -295,7 +296,7 @@ describe("host binary lifecycle", () => {
     await c.fetchBinary("G:/file.pdf", "");
     expect(c.getState("G:/file.pdf", "")).toEqual({
       kind: "error",
-      reason: "plugin_unavailable",
+      reason: "permission_denied",
     });
     expect(c.getData("G:/file.pdf", "")).toBeNull();
   });

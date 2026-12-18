@@ -36,6 +36,7 @@ from .t2i import router as t2i_router
 from .tools import router as tools_router
 from .updates import router as updates_router
 from .workflow_assets import router as workflow_assets_router
+from .workspace_files import router as workspace_files_router
 
 API_V1_PREFIX = "/api/v1"
 
@@ -54,6 +55,7 @@ def build_api_router() -> APIRouter:
         providers_router,
         plugins_router,
         chat_router,
+        workspace_files_router,
         remote_chat_router,
         chat_projects_router,
         conversations_router,

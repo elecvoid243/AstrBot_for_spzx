@@ -29,7 +29,7 @@ import { useSpcodeFileWrite } from "@/composables/useSpcodeFileWrite";
 import { useSpcodeFileBrowser } from "@/composables/useSpcodeFileBrowser";
 import { useSpcodeFileSearch } from "@/composables/useSpcodeFileSearch";
 import { copyToClipboard } from "@/utils/clipboard";
-import { pluginExtensionApi } from "@/api/v1";
+import { workspaceFileApi } from "@/api/v1";
 import {
   parseSpcodeFileBrowser,
   FileBrowserParseError,
@@ -185,6 +185,7 @@ const fileBrowser = useSpcodeFileBrowser(
   false,
   0,
   computed(() => props.worktree),
+  computed(() => props.umo),
 );
 // 2026-07-30: save/create route through the generic file-write endpoint
 // (POST /spcode/file-write) instead of the markdown-only POST /spcode/docs,
@@ -838,9 +839,15 @@ async function onPresetClick(p: DocPreset): Promise<void> {
     // Probe the same absolute target the tree would list (the
     // endpoint is stateless and resolves absolute paths).
     const abs = `${props.projectRoot.replace(/[\\/]+$/, "")}/${p.path}`;
-    const resp = await pluginExtensionApi.get<SpcodeFileBrowserRawResponse>(
-      "spcode/file-browser",
-      { params: { path: abs, ...(props.worktree ? {worktree: props.worktree} : {}) } },
+    const resp = await workspaceFileApi.get<SpcodeFileBrowserRawResponse>(
+      "chat/file-browser",
+      {
+        params: {
+          path: abs,
+          ...(props.umo ? { umo: props.umo } : {}),
+          ...(props.worktree ? { worktree: props.worktree } : {}),
+        },
+      },
     );
     const data = resp.data?.data;
     if (!data) {
@@ -1823,6 +1830,7 @@ onBeforeUnmount(() => {
         </div>
         <FileBrowserBreadcrumb
           :worktree="worktree"
+          :umo="umo"
           v-if="projectRoot"
           class="document-manager__breadcrumb"
           :current-path="breadcrumbPath"
@@ -1911,6 +1919,7 @@ onBeforeUnmount(() => {
             />
             <DocumentTreePanel
               :worktree="worktree"
+              :umo="umo"
               ref="treeRef"
               class="document-manager__left"
               :current-dir="docsRoot"

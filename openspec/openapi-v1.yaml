@@ -3090,6 +3090,106 @@ paths:
         "200":
           $ref: "#/components/responses/Ok"
 
+  /api/v1/chat/file-browser:
+    get:
+      tags: [Chat]
+      summary: Read a file, directory or symlink in an owned session workspace
+      operationId: getChatFileBrowser
+      description: Requires current account ownership of the persisted WebChat session or thread. Workspace paths are bounded to the resolved project or active worktree; the host scope is administrator-only.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: umo
+          in: query
+          required: true
+          schema: {type: string}
+        - name: path
+          in: query
+          required: false
+          schema: {type: string, default: ""}
+        - name: worktree
+          in: query
+          required: false
+          schema: {type: string}
+        - name: scope
+          in: query
+          required: false
+          schema: {type: string, default: workspace}
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+        "304":
+          description: Not modified for a matching ETag
+
+  /api/v1/chat/file-binary:
+    get:
+      tags: [Chat]
+      summary: Stream whitelisted file bytes from an owned session workspace
+      operationId: getChatFileBinary
+      description: Requires current account ownership of the persisted WebChat session or thread. Supports an optional historical Git ref and administrator-only host scope.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: umo
+          in: query
+          required: true
+          schema: {type: string}
+        - name: path
+          in: query
+          required: false
+          schema: {type: string, default: ""}
+        - name: worktree
+          in: query
+          required: false
+          schema: {type: string}
+        - name: scope
+          in: query
+          required: false
+          schema: {type: string, default: workspace}
+        - name: ref
+          in: query
+          required: false
+          schema: {type: string}
+      responses:
+        "200":
+          description: Raw bytes with preview headers
+        "304":
+          description: Not modified for a matching ETag
+
+  /api/v1/chat/file-search:
+    post:
+      tags: [Chat]
+      summary: Search file contents inside an owned session workspace
+      operationId: searchChatFiles
+      x-astrbot-scope: chat
+      description: Requires current account ownership of the persisted WebChat session or thread.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatWorkspaceSearchRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/file-name-search:
+    post:
+      tags: [Chat]
+      summary: Match file names inside an owned session workspace
+      operationId: searchChatFileNames
+      x-astrbot-scope: chat
+      description: Requires current account ownership of the persisted WebChat session or thread.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatWorkspaceSearchRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
   /api/v1/chat/file-access-mode:
     get:
       tags: [Chat]
@@ -13196,6 +13296,19 @@ components:
           default: true
           description: Copy the selected project’s uncommitted changes into a newly created checkout.
 
+    ChatWorkspaceSearchRequest:
+      type: object
+      required: [umo, pattern]
+      properties:
+        umo: {type: string}
+        worktree: {type: string, nullable: true}
+        pattern: {type: string}
+        path_filter: {type: string, nullable: true}
+        glob_filter: {type: string, nullable: true}
+        case_sensitive: {type: boolean, default: false}
+        regex: {type: boolean, default: false}
+        max_results: {type: integer, default: 200}
+        context_chars: {type: integer, default: 60}
     ChatProjectRequest:
       type: object
       properties:

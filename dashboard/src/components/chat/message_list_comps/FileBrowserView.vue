@@ -132,6 +132,7 @@ const dirComposable = useSpcodeFileBrowser(
   computed(() => !!props.hostReference),
   computed(() => props.hostReference?.requestId ?? 0),
   computed(() => props.worktree ?? null),
+  computed(() => props.umo ?? null),
 );
 const directoryState = computed(() =>
   props.hostReference && props.hostState?.kind === "directory"
@@ -143,6 +144,7 @@ const previewComposable = useSpcodeFileBrowser(
   false,
   0,
   computed(() => props.worktree ?? null),
+  computed(() => props.umo ?? null),
 );
 const previewState = computed(() =>
   props.hostReference ? props.hostState! : previewComposable.state.value,
@@ -955,6 +957,7 @@ onBeforeUnmount(() => {
           "
           host-browsing
           :root-path="currentPath"
+          :umo="props.umo"
           :preview-path="props.previewPath"
           :is-dark="!!isDark"
           @navigate="onBreadcrumbNavigate"
@@ -1115,6 +1118,7 @@ onBeforeUnmount(() => {
               :state="directoryState"
               :selected-path="previewPath"
               :root-path="rootPath"
+              :umo="props.umo"
               :preview-path="previewPath"
               :is-dark="!!isDark"
               :breadcrumb="false"

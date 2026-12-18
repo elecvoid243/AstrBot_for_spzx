@@ -817,6 +817,18 @@ export type ChatUploadSessionRequest = {
     upload_id: string;
 };
 
+export type ChatWorkspaceSearchRequest = {
+    umo: string;
+    worktree?: (string) | null;
+    pattern: string;
+    path_filter?: (string) | null;
+    glob_filter?: (string) | null;
+    case_sensitive?: boolean;
+    regex?: boolean;
+    max_results?: number;
+    context_chars?: number;
+};
+
 export type CommandPatchRequest = {
     enabled?: boolean;
     alias?: string;
@@ -3826,6 +3838,49 @@ export type ListChatSessionsError = unknown;
 export type ActiveChatRunsResponse = (SuccessEnvelope);
 
 export type ActiveChatRunsError = unknown;
+
+export type GetChatFileBrowserData = {
+    query: {
+        path?: string;
+        scope?: string;
+        umo: string;
+        worktree?: string;
+    };
+};
+
+export type GetChatFileBrowserResponse = (SuccessEnvelope);
+
+export type GetChatFileBrowserError = (unknown);
+
+export type GetChatFileBinaryData = {
+    query: {
+        path?: string;
+        ref?: string;
+        scope?: string;
+        umo: string;
+        worktree?: string;
+    };
+};
+
+export type GetChatFileBinaryResponse = (unknown);
+
+export type GetChatFileBinaryError = (unknown);
+
+export type SearchChatFilesData = {
+    body: ChatWorkspaceSearchRequest;
+};
+
+export type SearchChatFilesResponse = (SuccessEnvelope);
+
+export type SearchChatFilesError = unknown;
+
+export type SearchChatFileNamesData = {
+    body: ChatWorkspaceSearchRequest;
+};
+
+export type SearchChatFileNamesResponse = (SuccessEnvelope);
+
+export type SearchChatFileNamesError = unknown;
 
 export type GetFileAccessModeData = {
     query: {

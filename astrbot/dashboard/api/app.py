@@ -75,6 +75,7 @@ from astrbot.dashboard.services.update_service import (
     call_get_dashboard_version,
     call_pip_install,
 )
+from astrbot.dashboard.services.workspace_files import WorkspaceFileService
 from astrbot.dashboard.static_encoding import DashboardGZipMiddleware
 
 from .agent_collab import legacy_router as legacy_agent_collab_router
@@ -256,6 +257,7 @@ def create_dashboard_asgi_app(
             db, core_lifecycle.astrbot_config, chat, auth.accounts.access_revisions
         ),
         chat_projects=ChatUIProjectService(db),
+        workspace_files=WorkspaceFileService(db),
         commands=CommandService(core_lifecycle.astrbot_config, core_lifecycle),
         conversations=ConversationService(db, core_lifecycle),
         cron=CronService(core_lifecycle),

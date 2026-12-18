@@ -62,6 +62,7 @@ const props = defineProps<{
   currentDir: string;
   rootPath: string | null;
   worktree?: string | null;
+  umo?: string | null;
   isDark: boolean;
   selectedFile: string | null;
 }>();
@@ -93,6 +94,7 @@ const fileBrowser = useSpcodeFileBrowser(
   false,
   0,
   computed(() => props.worktree ?? null),
+  computed(() => props.umo ?? null),
 );
 
 const newName = ref("");
@@ -220,6 +222,7 @@ function onSubmitNew() {
       :selected-path="selectedAbsolutePath"
       :root-path="rootPath"
       :worktree="worktree"
+      :umo="umo"
       :preview-path="null"
       :is-dark="isDark"
       :allowed-extensions="ALLOWED_DOC_EXTENSIONS"

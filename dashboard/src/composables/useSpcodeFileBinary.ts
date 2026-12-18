@@ -23,7 +23,7 @@
 // any in-flight request.
 
 import { ref, toValue, type MaybeRef } from "vue";
-import { pluginExtensionApi } from "@/api/v1";
+import { workspaceFileApi } from "@/api/v1";
 import { useSpcodeSession } from "@/composables/useSpcodeSession";
 
 export interface FileBinaryData {
@@ -206,16 +206,16 @@ export function useSpcodeFileBinary(
     const etag = host ? undefined : etagMap.get(ek);
 
     try {
-      const resp = await pluginExtensionApi.get<unknown>("spcode/file-binary", {
+      const resp = await workspaceFileApi.get<unknown>("chat/file-binary", {
         params: {
+          path,
+          ...(umo ? { umo } : {}),
           ...(host
             ? { scope: "host" }
             : {
-                umo,
                 ...(worktree ? { worktree } : {}),
                 ...(ref ? { ref } : {}),
               }),
-          path,
         },
         headers: etag ? { "If-None-Match": etag } : {},
         // The endpoint returns RAW BYTES (no JSON envelope). 304 must
@@ -243,17 +243,9 @@ export function useSpcodeFileBinary(
       if (contentType.includes("application/json")) {
         const envelope = JSON.parse(await blob.text());
         if (!isMounted || inflight.get(key) !== ctrl) return;
-        const message = String(envelope.message ?? "");
-        const unavailable =
-          envelope.status === "error" ||
-          /plugin route not found|plugin service unavailable|plugin unavailable|未找到该路由|插件.*(?:禁用|不可用|未)/i.test(
-            message,
-          );
         setState(key, {
           kind: "error",
-          reason: unavailable
-            ? "plugin_unavailable"
-            : envelope.reason ?? envelope.data?.reason ?? "server_error",
+          reason: envelope.reason ?? envelope.data?.reason ?? "server_error",
         });
         return;
       }

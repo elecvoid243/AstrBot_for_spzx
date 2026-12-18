@@ -3,7 +3,7 @@ import { mount } from "@vue/test-utils";
 import FileBrowserBreadcrumb from "./FileBrowserBreadcrumb.vue";
 
 const { get } = vi.hoisted(() => ({ get: vi.fn() }));
-vi.mock("@/api/v1", () => ({ pluginExtensionApi: { get } }));
+vi.mock("@/api/v1", () => ({ workspaceFileApi: { get } }));
 
 beforeEach(() => get.mockReset());
 

@@ -16,6 +16,7 @@ const { getMock, postMock, prepareWorkspace } = vi.hoisted(() => ({
 
 vi.mock("@/api/v1", () => ({
   pluginExtensionApi: { get: getMock, post: postMock },
+  workspaceFileApi: { get: getMock, post: postMock },
   chatApi: { prepareWorkspace, getWorktrees: (umo: string) => getMock("chat/worktrees", { params: { umo } }) },
 }));
 
@@ -462,7 +463,7 @@ describe("GitDiffSidebar web preview tab", () => {
               elapsed_ms: 1,
               reason: null,
             });
-          if (path === "spcode/file-browser") {
+          if (path === "chat/file-browser") {
             const target = config?.params?.path ?? "";
             if (target.endsWith(".txt"))
               return okEnvelope({
@@ -576,7 +577,7 @@ describe("explicit project return preserves platform path semantics", () => {
       const getDefault = getMock.getMockImplementation()!;
       getMock.mockImplementation(
         async (route: string, config?: { params?: { path?: string } }) => {
-          if (route !== "spcode/file-browser") return getDefault(route, config);
+          if (route !== "chat/file-browser") return getDefault(route, config);
           const target = config?.params?.path ?? "";
           const resolved = target === linkedFile ? outsideFile : target;
           if (target.endsWith(".py"))
@@ -706,7 +707,7 @@ describe("host citation retry", () => {
       const path = "G:/outside/source.txt";
       getMock.mockImplementation(
         async (route: string, config?: { params?: { path?: string } }) => {
-          if (route !== "spcode/file-browser") return okEnvelope({});
+          if (route !== "chat/file-browser") return okEnvelope({});
           if (config?.params?.path !== path)
             return okEnvelope({
               type: "directory",
@@ -751,10 +752,9 @@ describe("host citation retry", () => {
         },
       });
       await vi.waitFor(() =>
-        expect(wrapper.get(".preview-error-detail").text()).toContain(
-          "请安装或启用 spcode",
-        ),
+        expect(wrapper.get(".preview-error-detail").text()).toContain("加载失败"),
       );
+      expect(wrapper.get(".preview-error-detail").text()).not.toContain("spcode");
       available = true;
       await wrapper
         .get(".file-browser-pane-right .preview-center button")
@@ -801,7 +801,7 @@ it.each(["C:/repo", "D:/review"])("browses only the corresponding project module
         { path: "D:/review", branch:"review", is_main:false },
       ],
     });
-    if (route === "spcode/file-browser") return okEnvelope({type:"directory",path:config?.params?.path,entries:[]});
+    if (route === "chat/file-browser") return okEnvelope({type:"directory",path:config?.params?.path,entries:[]});
     return getDefault(route,config);
   });
   const wrapper = mount(GitDiffSidebar, {
@@ -811,7 +811,7 @@ it.each(["C:/repo", "D:/review"])("browses only the corresponding project module
   try {
     await flushPromises();
     expect(wrapper.get(".git-diff-sidebar-path-text").text()).toBe(root+"/ui");
-    expect(getMock).toHaveBeenCalledWith("spcode/file-browser",expect.objectContaining({
+    expect(getMock).toHaveBeenCalledWith("chat/file-browser",expect.objectContaining({
       params: expect.objectContaining({path:root+"/ui",worktree:root}),
     }));
     expect(getMock).toHaveBeenCalledWith("spcode/git-repo-check",expect.objectContaining({

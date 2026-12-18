@@ -113,7 +113,7 @@ import type {
 } from "@/components/chat/message_list_comps/GitLogView.vue";
 import GitConflictPanel from "@/components/chat/GitConflictPanel.vue";
 import { classifyConflictReason } from "@/composables/parseSpcodeGitConflict";
-import { chatApi, pluginExtensionApi } from "@/api/v1";
+import { chatApi, pluginExtensionApi, workspaceFileApi } from "@/api/v1";
 import { useModuleI18n } from "@/i18n/composables";
 import GitDiffBodyContent from "@/components/chat/message_list_comps/GitDiffBodyContent.vue";
 import FileBrowserView from "@/components/chat/message_list_comps/FileBrowserView.vue";
@@ -455,10 +455,13 @@ const fileBrowserPreviewPath = ref<string | null>(null);
 // Host navigation survives project/worktree refreshes and carries its own identity.
 const hostFileTarget = ref<FileReferenceNavigation | null>(null);
 let hostNavigationId = 0;
+const session = useSpcodeSession();
 const hostFile = useSpcodeFileBrowser(
   computed(() => hostFileTarget.value?.path ?? ""),
   true,
   computed(() => hostFileTarget.value?.requestId ?? 0),
+  null,
+  computed(() => session.umo.value),
 );
 const hostDirectoryPickerOpen = ref(false);
 const hostDirectory = computed(() => {
@@ -521,9 +524,6 @@ if (_persistedWorktree !== null && _persistedWorktree !== "null") {
 
 const worktreesComposable = useSpcodeWorktrees();
 const spcodeStatus = useSpcodeProjectStatus();
-// Session identity for every spcode call below: the sidebar acts on the
-// conversation it belongs to, not on whatever the shared singleton holds.
-const session = useSpcodeSession();
 const projectRoot = session.directory;
 
 const worktreeList = computed(() => {
@@ -975,8 +975,12 @@ const GITIGNORE_I18N_PREFIX =
 async function loadGitIgnore(): Promise<void> {
   gitIgnoreLoadError.value = null;
   try {
-    const resp = await pluginExtensionApi.get<unknown>("spcode/file-browser", {
-      params: { path: gitIgnoreAbsPath.value },
+    const resp = await workspaceFileApi.get<unknown>("chat/file-browser", {
+      params: {
+        path: gitIgnoreAbsPath.value,
+        ...(session.umo.value ? { umo: session.umo.value } : {}),
+        ...(selectedWorktree.value ? { worktree: selectedWorktree.value } : {}),
+      },
     });
     const data = (
       resp.data as {
@@ -2680,7 +2684,9 @@ const newFilePaths = computed<ReadonlySet<string>>(() => {
 // the composable runs before that declaration.
 const lineCounts = useSpcodeNewFileLineCounts(
   newFilePaths,
-  computed(() => selectedWorktree.value ?? mainWorktreePath.value ?? ""),
+  computed(() => currentRoot.value ?? ""),
+  computed(() => session.umo.value),
+  selectedWorktree,
 );
 
 /** Build a SpcodeGitDiffFile-shaped stub for an untracked/intent-to-add
@@ -6240,6 +6246,7 @@ watch(
           v-model="changelogDialogOpen"
           :commits="changelogCommits"
           :worktree="selectedWorktree"
+          :umo="session.umo.value"
           @saved="onChangelogSaved"
           @close="onChangelogDialogClose"
         />

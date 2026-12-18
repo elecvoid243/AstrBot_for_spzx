@@ -4,7 +4,7 @@
 // (file-browser is on-demand: user navigates to a directory or clicks a file).
 
 import { ref, watch, toValue, type Ref, type MaybeRef } from "vue";
-import { pluginExtensionApi } from "@/api/v1";
+import { workspaceFileApi } from "@/api/v1";
 import {
   parseSpcodeFileBrowser,
   FileBrowserParseError,
@@ -57,7 +57,7 @@ function classifyError(err: unknown): string {
 }
 
 /**
- * Composable for /spcode/file-browser.
+ * Composable for the core /chat/file-browser endpoint.
  *
  * Pass the sidebar checkout independently from the absolute path.
  * Unlike useSpcodeGitDiff, this composable does NOT poll — file
@@ -72,6 +72,7 @@ export function useSpcodeFileBrowser(
   hostRead: MaybeRef<boolean> = false,
   requestId: MaybeRef<number> = 0,
   worktree: MaybeRef<string | null> = null,
+  umo: MaybeRef<string | null> = null,
 ): UseSpcodeFileBrowser {
   const state = ref<FileBrowserFetchState>({ kind: "idle" });
   let abortController: AbortController | null = null;
@@ -95,13 +96,18 @@ export function useSpcodeFileBrowser(
       state.value = { kind: "loading" };
     }
     try {
-      const resp = await pluginExtensionApi.get<SpcodeFileBrowserRawResponse>(
-        "spcode/file-browser",
+      const umoValue = toValue(umo);
+      const resp = await workspaceFileApi.get<SpcodeFileBrowserRawResponse>(
+        "chat/file-browser",
         {
           params: {
             path,
-            ...(toValue(hostRead) ? { scope: "host" } :
-              toValue(worktree) ? { worktree: toValue(worktree) } : {}),
+            ...(umoValue ? { umo: umoValue } : {}),
+            ...(toValue(hostRead)
+              ? { scope: "host" }
+              : toValue(worktree)
+                ? { worktree: toValue(worktree) }
+                : {}),
           },
           signal: abortController.signal,
         },
@@ -122,8 +128,12 @@ export function useSpcodeFileBrowser(
       const status = (err as { response?: { status?: number } })?.response?.status;
       state.value = {
         kind: "error",
-        reason: toValue(hostRead) && status !== 401 && status !== 403
-          ? "spcode_unavailable" : classifyError(err),
+        reason:
+          status === 403
+            ? "permission_denied"
+            : status === 404
+              ? "path_not_found"
+              : classifyError(err),
         previousSnapshot: prev,
       };
     }
@@ -143,7 +153,13 @@ export function useSpcodeFileBrowser(
   // load). The watcher will fire again as soon as pathRef becomes
   // non-empty.
   watch(
-    () => [toValue(pathRef), toValue(hostRead), toValue(requestId), toValue(worktree)] as const,
+    () => [
+      toValue(pathRef),
+      toValue(hostRead),
+      toValue(requestId),
+      toValue(worktree),
+      toValue(umo),
+    ] as const,
     ([path]) => {
       if (!isMounted) return;
       if (!path) return;

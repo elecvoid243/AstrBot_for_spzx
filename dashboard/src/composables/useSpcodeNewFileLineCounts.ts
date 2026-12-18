@@ -44,7 +44,7 @@ import {
   type MaybeRefOrGetter,
   type Ref,
 } from "vue";
-import { pluginExtensionApi } from "@/api/v1";
+import { workspaceFileApi } from "@/api/v1";
 
 interface FileBrowserFilePayload {
   type: "file" | "directory" | "symlink" | null;
@@ -103,6 +103,8 @@ function joinPath(directory: string, relative: string): string {
 export function useSpcodeNewFileLineCounts(
   paths: MaybeRefOrGetter<ReadonlySet<string>>,
   directory: MaybeRefOrGetter<string>,
+  umo: MaybeRefOrGetter<string | null> = null,
+  worktree: MaybeRefOrGetter<string | null> = null,
 ): UseSpcodeNewFileLineCounts {
   const counts = shallowRef<Map<string, number>>(new Map());
   const contents = shallowRef<Map<string, string>>(new Map());
@@ -122,10 +124,16 @@ export function useSpcodeNewFileLineCounts(
       // payload type — NOT a `{ data: ... }` wrapper. Passing the wrapper
       // would make `resp.data?.data` resolve to the envelope again,
       // breaking property access on `type` / `is_binary` / `content`.
-      const resp = await pluginExtensionApi.get<FileBrowserFilePayload>(
-        "spcode/file-browser",
+      const umoValue = toValue(umo);
+      const worktreeValue = toValue(worktree);
+      const resp = await workspaceFileApi.get<FileBrowserFilePayload>(
+        "chat/file-browser",
         {
-          params: { path: joinPath(dir, relPath) },
+          params: {
+            path: joinPath(dir, relPath),
+            ...(umoValue ? { umo: umoValue } : {}),
+            ...(worktreeValue ? { worktree: worktreeValue } : {}),
+          },
           signal: ac.signal,
         },
       );
@@ -162,7 +170,7 @@ export function useSpcodeNewFileLineCounts(
   }
 
   watch(
-    [() => toValue(paths), () => toValue(directory)],
+    [() => toValue(paths), () => toValue(directory), () => toValue(umo)],
     ([nextPaths, dir], [, prevDir]) => {
       if (!isMounted) return;
       const dirChanged = dir !== prevDir;

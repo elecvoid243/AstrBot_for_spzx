@@ -88,6 +88,39 @@ PROJECT_THREAD_OPERATIONS = {
         {"session_id", "request_id", "revision", "guidance"},
         set(),
     ),
+    "get_chat_file_browser": (set(), {"umo", "path", "worktree", "scope"}),
+    "get_chat_file_binary": (
+        set(),
+        {"umo", "path", "worktree", "scope", "ref"},
+    ),
+    "search_chat_files": (
+        {
+            "pattern",
+            "case_sensitive",
+            "regex",
+            "max_results",
+            "context_chars",
+            "path_filter",
+            "glob_filter",
+            "umo",
+            "worktree",
+        },
+        set(),
+    ),
+    "search_chat_file_names": (
+        {
+            "pattern",
+            "case_sensitive",
+            "regex",
+            "max_results",
+            "context_chars",
+            "path_filter",
+            "glob_filter",
+            "umo",
+            "worktree",
+        },
+        set(),
+    ),
     "get_chat_workspace": (set(), {"umo"}),
     "change_chat_workspace": ({"umo", "directory"}, set()),
     "list_chat_projects": (set(), set()),
@@ -280,21 +313,25 @@ def require_account_operation(request: Request, account) -> None:
         ApiError: The operation has not been adapted for ordinary accounts.
     """
     route = request.scope.get("route")
+    path_params: dict = {}
     if route is None:
-        route = next(
-            (
-                r
-                for r in request.app.routes
-                if r.matches(request.scope)[0] == Match.FULL
-            ),
-            None,
-        )
+        for candidate_route in request.app.routes:
+            effective = getattr(candidate_route, "effective_route_contexts", None)
+            candidates = effective() if callable(effective) else (candidate_route,)
+            for candidate in candidates:
+                matched, child_scope = candidate.matches(request.scope)
+                if matched == Match.FULL:
+                    route = candidate
+                    path_params = child_scope.get("path_params", {})
+                    break
+            if route is not None:
+                break
+    else:
+        path_params = route.matches(request.scope)[1].get("path_params", {})
     operation = getattr(route, "name", None)
     request.state.dashboard_operation = operation
     # Middleware admission runs before FastAPI populates request.path_params.
-    request.state.dashboard_path_params = (
-        route.matches(request.scope)[1].get("path_params", {}) if route else {}
-    )
+    request.state.dashboard_path_params = path_params
     if account.role != "admin" and operation not in USER_OPERATIONS:
         raise ApiError(
             "This operation is not available for this account", status_code=403

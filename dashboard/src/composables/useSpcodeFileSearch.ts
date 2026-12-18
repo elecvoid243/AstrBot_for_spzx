@@ -33,7 +33,7 @@
 // SearchPanel UI.
 
 import { ref, watch, type Ref } from "vue";
-import { pluginExtensionApi } from "@/api/v1";
+import { workspaceFileApi } from "@/api/v1";
 
 export type SearchMode = "filename" | "content";
 
@@ -285,14 +285,14 @@ async function _search(opts: SearchOptions): Promise<void> {
   _state.value = { kind: "loading", query: opts.pattern };
   const endpoint =
     currentMode === "filename"
-      ? "spcode/file-name-search"
-      : "spcode/file-search";
+      ? "chat/file-name-search"
+      : "chat/file-search";
   try {
     // pluginExtensionApi.post<T> wraps the response in ApiEnvelope<T>
     // (status, data: T), so T is the inner search-result payload — NOT
     // another { status, data } envelope. The brief draft double-nested
     // the wrapper, which produced TS2339 on data.reason / data.results.
-    const res = await pluginExtensionApi.post<SearchResponseCommon>(
+    const res = await workspaceFileApi.post<SearchResponseCommon>(
       endpoint,
       {
         umo: opts.umo,

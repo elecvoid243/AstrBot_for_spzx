@@ -94,6 +94,40 @@ PROJECT_THREAD_OPERATIONS = {
         set(),
         {"umo", "path", "worktree", "scope", "ref"},
     ),
+    "write_chat_file": (
+        {
+            "path",
+            "content",
+            "umo",
+            "worktree",
+            "base_revision",
+            "encoding",
+            "newline",
+        },
+        set(),
+    ),
+    "rename_chat_file": (
+        {"path", "new_name", "umo", "worktree"},
+        set(),
+    ),
+    "remove_chat_file": ({"path", "umo", "worktree"}, set()),
+    "create_chat_doc": (
+        {
+            "path",
+            "content",
+            "umo",
+            "worktree",
+            "base_revision",
+            "encoding",
+            "newline",
+        },
+        set(),
+    ),
+    "rename_chat_doc": (
+        {"path", "new_path", "umo", "worktree"},
+        set(),
+    ),
+    "delete_chat_doc": ({"path", "umo", "worktree"}, set()),
     "search_chat_files": (
         {
             "pattern",

@@ -1,4 +1,4 @@
-"""Read-only workspace file routes for ChatUI."""
+"""Workspace file read and manual edit routes for ChatUI."""
 
 from __future__ import annotations
 
@@ -196,6 +196,296 @@ async def search_chat_file_names(
             role=_role(request),
             umo=umo,
             worktree=body.get("worktree"),
+            body=body,
+        )
+    except WorkspaceFileError as exc:
+        raise ApiError(exc.message, status_code=exc.status_code) from exc
+
+
+@router.post("/chat/file-write")
+async def write_chat_file(
+    request: Request,
+    payload: dict[str, Any] | None = Body(default=None),
+    username: str = Depends(require_dashboard_user),
+    service: WorkspaceFileService = Depends(get_service),
+):
+    """Save editor text into an owned workspace file.
+
+    Args:
+        request: Authenticated Dashboard request.
+        payload: File path, text content and optional revision/format hints.
+        username: Authenticated resource owner.
+        service: Workspace file editor service.
+
+    Returns:
+        The existing file-write envelope including conflict revisions.
+    """
+    body = payload if isinstance(payload, dict) else {}
+    umo = body.get("umo")
+    if not isinstance(umo, str) or not umo:
+        raise ApiError("Permission denied", status_code=403)
+    try:
+        return await service.write_file(
+            owner=username,
+            role=_role(request),
+            umo=umo,
+            path=body.get("path", ""),
+            content=body.get("content", ""),
+            worktree=body.get("worktree"),
+            base_revision=body.get("base_revision"),
+            encoding=body.get("encoding"),
+            newline=body.get("newline"),
+        )
+    except WorkspaceFileError as exc:
+        raise ApiError(exc.message, status_code=exc.status_code) from exc
+
+
+@router.post("/chat/file-rename")
+async def rename_chat_file(
+    request: Request,
+    payload: dict[str, Any] | None = Body(default=None),
+    username: str = Depends(require_dashboard_user),
+    service: WorkspaceFileService = Depends(get_service),
+):
+    """Rename a workspace file in its existing directory.
+
+    Args:
+        request: Authenticated Dashboard request.
+        payload: Source path and pure destination filename.
+        username: Authenticated resource owner.
+        service: Workspace file editor service.
+
+    Returns:
+        The existing file-rename envelope with the actual destination.
+    """
+    body = payload if isinstance(payload, dict) else {}
+    umo = body.get("umo")
+    if not isinstance(umo, str) or not umo:
+        raise ApiError("Permission denied", status_code=403)
+    try:
+        return await service.rename_file(
+            owner=username,
+            role=_role(request),
+            umo=umo,
+            path=body.get("path", ""),
+            new_name=body.get("new_name", ""),
+            worktree=body.get("worktree"),
+        )
+    except WorkspaceFileError as exc:
+        raise ApiError(exc.message, status_code=exc.status_code) from exc
+
+
+@router.post("/chat/file-remove")
+async def remove_chat_file(
+    request: Request,
+    payload: dict[str, Any] | None = Body(default=None),
+    username: str = Depends(require_dashboard_user),
+    service: WorkspaceFileService = Depends(get_service),
+):
+    """Move a workspace file to the system recycle bin.
+
+    Args:
+        request: Authenticated Dashboard request.
+        payload: Workspace file path.
+        username: Authenticated resource owner.
+        service: Workspace file editor service.
+
+    Returns:
+        The existing file-remove envelope; failures preserve the file.
+    """
+    body = payload if isinstance(payload, dict) else {}
+    umo = body.get("umo")
+    if not isinstance(umo, str) or not umo:
+        raise ApiError("Permission denied", status_code=403)
+    try:
+        return await service.remove_file(
+            owner=username,
+            role=_role(request),
+            umo=umo,
+            path=body.get("path", ""),
+            worktree=body.get("worktree"),
+        )
+    except WorkspaceFileError as exc:
+        raise ApiError(exc.message, status_code=exc.status_code) from exc
+
+
+@router.post("/chat/docs")
+async def create_chat_doc(
+    request: Request,
+    payload: dict[str, Any] | None = Body(default=None),
+    username: str = Depends(require_dashboard_user),
+    service: WorkspaceFileService = Depends(get_service),
+):
+    """Create or overwrite a Markdown document in an owned workspace.
+
+    Args:
+        request: Authenticated Dashboard request.
+        payload: Document path, text content and optional revision hints.
+        username: Authenticated resource owner.
+        service: Workspace file editor service.
+
+    Returns:
+        The existing docs create/upsert envelope.
+    """
+    body = payload if isinstance(payload, dict) else {}
+    umo = body.get("umo")
+    if not isinstance(umo, str) or not umo:
+        raise ApiError("Permission denied", status_code=403)
+    try:
+        return await service.write_doc(
+            owner=username,
+            role=_role(request),
+            umo=umo,
+            path=body.get("path", ""),
+            content=body.get("content", ""),
+            worktree=body.get("worktree"),
+            base_revision=body.get("base_revision"),
+            encoding=body.get("encoding"),
+            newline=body.get("newline"),
+        )
+    except WorkspaceFileError as exc:
+        raise ApiError(exc.message, status_code=exc.status_code) from exc
+
+
+@router.patch("/chat/docs")
+async def rename_chat_doc(
+    request: Request,
+    payload: dict[str, Any] | None = Body(default=None),
+    username: str = Depends(require_dashboard_user),
+    service: WorkspaceFileService = Depends(get_service),
+):
+    """Rename or move a Markdown document in an owned workspace.
+
+    Args:
+        request: Authenticated Dashboard request.
+        payload: Existing and destination Markdown paths.
+        username: Authenticated resource owner.
+        service: Workspace file editor service.
+
+    Returns:
+        The existing docs rename envelope.
+    """
+    body = payload if isinstance(payload, dict) else {}
+    umo = body.get("umo")
+    if not isinstance(umo, str) or not umo:
+        raise ApiError("Permission denied", status_code=403)
+    try:
+        return await service.rename_doc(
+            owner=username,
+            role=_role(request),
+            umo=umo,
+            path=body.get("path", ""),
+            new_path=body.get("new_path", ""),
+            worktree=body.get("worktree"),
+        )
+    except WorkspaceFileError as exc:
+        raise ApiError(exc.message, status_code=exc.status_code) from exc
+
+
+@router.delete("/chat/docs")
+async def delete_chat_doc(
+    request: Request,
+    payload: dict[str, Any] | None = Body(default=None),
+    username: str = Depends(require_dashboard_user),
+    service: WorkspaceFileService = Depends(get_service),
+):
+    """Move a Markdown document from an owned workspace to the recycle bin.
+
+    Args:
+        request: Authenticated Dashboard request.
+        payload: Markdown document path.
+        username: Authenticated resource owner.
+        service: Workspace file editor service.
+
+    Returns:
+        The existing docs delete envelope; failures preserve the file.
+    """
+    body = payload if isinstance(payload, dict) else {}
+    umo = body.get("umo")
+    if not isinstance(umo, str) or not umo:
+        raise ApiError("Permission denied", status_code=403)
+    try:
+        return await service.delete_doc(
+            owner=username,
+            role=_role(request),
+            umo=umo,
+            path=body.get("path", ""),
+            worktree=body.get("worktree"),
+        )
+    except WorkspaceFileError as exc:
+        raise ApiError(exc.message, status_code=exc.status_code) from exc
+
+
+@router.post("/chat/host-file-write")
+async def write_host_file(
+    request: Request,
+    payload: dict[str, Any] | None = Body(default=None),
+    username: str = Depends(require_dashboard_user),
+    service: WorkspaceFileService = Depends(get_service),
+):
+    """Replace an administrator-managed host text file by disk revision.
+
+    Args:
+        request: Authenticated Dashboard request.
+        payload: Owned chat origin, absolute path, content and revision.
+        username: Authenticated resource owner.
+        service: Workspace file editor service.
+
+    Returns:
+        The existing host save envelope including conflict revisions.
+    """
+    if _role(request) != "admin":
+        raise ApiError("Permission denied", status_code=403)
+    body = payload if isinstance(payload, dict) else {}
+    umo = body.get("umo")
+    if not isinstance(umo, str) or not umo:
+        raise ApiError("Permission denied", status_code=403)
+    try:
+        return await service.host_file_write(
+            owner=username,
+            role=_role(request),
+            umo=umo,
+            path=body.get("path"),
+            content=body.get("content"),
+            base_revision=body.get("base_revision"),
+            encoding=body.get("encoding"),
+            newline=body.get("newline"),
+            worktree=body.get("worktree"),
+            ref=body.get("ref"),
+        )
+    except WorkspaceFileError as exc:
+        raise ApiError(exc.message, status_code=exc.status_code) from exc
+
+
+@router.post("/chat/host-file-manage")
+async def manage_host_file(
+    request: Request,
+    payload: dict[str, Any] | None = Body(default=None),
+    username: str = Depends(require_dashboard_user),
+    service: WorkspaceFileService = Depends(get_service),
+):
+    """Rename or recycle one administrator-managed host file.
+
+    Args:
+        request: Authenticated Dashboard request.
+        payload: Owned chat origin, absolute path and operation details.
+        username: Authenticated resource owner.
+        service: Workspace file editor service.
+
+    Returns:
+        The existing host management envelope; failures preserve the file.
+    """
+    if _role(request) != "admin":
+        raise ApiError("Permission denied", status_code=403)
+    body = payload if isinstance(payload, dict) else {}
+    umo = body.get("umo")
+    if not isinstance(umo, str) or not umo:
+        raise ApiError("Permission denied", status_code=403)
+    try:
+        return await service.host_file_manage(
+            owner=username,
+            role=_role(request),
+            umo=umo,
             body=body,
         )
     except WorkspaceFileError as exc:

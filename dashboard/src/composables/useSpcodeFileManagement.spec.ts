@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ref } from "vue";
 
 const { post } = vi.hoisted(() => ({ post: vi.fn() }));
-vi.mock("@/api/v1", () => ({ pluginExtensionApi: { post } }));
+vi.mock("@/api/v1", () => ({ workspaceFileApi: { post } }));
 vi.mock("./useSpcodeSession", () => ({
   useSpcodeSession: () => ({ umo: ref("session") }),
 }));
@@ -10,9 +10,8 @@ import { useSpcodeFileRename } from "./useSpcodeFileRename";
 import { useSpcodeFileRemove } from "./useSpcodeFileRemove";
 
 describe("explicit manual file management", () => {
-  it("separates absolute management from project context and consumes the actual destination", async () => {
-    const worktree = ref("G:/A");
-    const rename = useSpcodeFileRename(worktree);
+  it("routes host management to the admin endpoint", async () => {
+    const rename = useSpcodeFileRename("G:/A");
     post.mockResolvedValueOnce({
       data: {
         data: { renamed: true, path: "C:/outside.txt", new_path: "C:/new.txt" },
@@ -26,23 +25,24 @@ describe("explicit manual file management", () => {
       }),
     ).toEqual({ ok: true, path: "C:/outside.txt", newPath: "C:/new.txt" });
     expect(post.mock.calls.at(-1)?.slice(0, 2)).toEqual([
-      "spcode/host-file-manage",
+      "chat/host-file-manage",
       {
         path: "C:/outside.txt",
         operation: "rename",
         new_name: "new.txt",
-        umo: undefined,
-        worktree: undefined,
+        umo: "session",
       },
     ]);
     rename.dispose();
   });
-  it("retains the legacy relative request contract", async () => {
+  it("uses the core workspace rename contract", async () => {
     const rename = useSpcodeFileRename("G:/A");
-    post.mockResolvedValueOnce({ data: { data: { renamed: true } } });
+    post.mockResolvedValueOnce({
+      data: { data: { renamed: true, path: "src/old.txt", new_path: "src/new.txt" } },
+    });
     await rename.rename({ path: "src/old.txt", newName: "new.txt" });
     expect(post.mock.calls.at(-1)?.slice(0, 2)).toEqual([
-      "spcode/file-rename",
+      "chat/file-rename",
       {
         path: "src/old.txt",
         new_name: "new.txt",
@@ -52,7 +52,20 @@ describe("explicit manual file management", () => {
     ]);
     rename.dispose();
   });
-  it("never treats an empty or unavailable-plugin response as deletion success", async () => {
+  it("routes workspace removal to the core endpoint", async () => {
+    const remove = useSpcodeFileRemove("G:/A");
+    post.mockResolvedValueOnce({ data: { data: { deleted: true, path: "a.txt" } } });
+    expect(await remove.remove({ path: "a.txt" })).toEqual({
+      ok: true,
+      path: "a.txt",
+    });
+    expect(post.mock.calls.at(-1)?.slice(0, 2)).toEqual([
+      "chat/file-remove",
+      { path: "a.txt", umo: "session", worktree: "G:/A" },
+    ]);
+    remove.dispose();
+  });
+  it("never treats an empty or unavailable response as deletion success", async () => {
     const remove = useSpcodeFileRemove();
     for (const payload of [
       {},

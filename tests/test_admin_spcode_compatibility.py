@@ -129,7 +129,7 @@ async def test_spcode_follows_native_worktree(ordinary_chat, monkeypatch, tmp_pa
                 "worktree": str(tmp_path),
             },
         )
-        assert stale.status_code == 403, stale.text
+        assert stale.json().get("status") == "error", stale.text
         assert (directory / "example.txt").read_text() == "administrator project"
         assert (linked / "example.txt").read_text() == "linked content"
     current = await client.get(

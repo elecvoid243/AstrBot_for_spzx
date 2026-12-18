@@ -384,6 +384,29 @@ export type ChatCreatedSession = {
     connection_name?: (string) | null;
 };
 
+export type ChatDocDeleteRequest = {
+    umo: string;
+    worktree?: (string) | null;
+    path: string;
+};
+
+export type ChatDocRenameRequest = {
+    umo: string;
+    worktree?: (string) | null;
+    path: string;
+    new_path: string;
+};
+
+export type ChatDocWriteRequest = {
+    umo: string;
+    worktree?: (string) | null;
+    path: string;
+    content: string;
+    base_revision?: string;
+    encoding?: string;
+    newline?: string;
+};
+
 export type ChatFileChangeDiffRequest = {
     /**
      * Owned WebChat conversation identifier, required for account sessions.
@@ -457,6 +480,29 @@ export type ChatFileChangeStatusRequest = {
     files?: Array<ChatFileChangeStatusItem>;
 };
 
+export type ChatFileRemoveRequest = {
+    umo: string;
+    worktree?: (string) | null;
+    path: string;
+};
+
+export type ChatFileRenameRequest = {
+    umo: string;
+    worktree?: (string) | null;
+    path: string;
+    new_name: string;
+};
+
+export type ChatFileWriteRequest = {
+    umo: string;
+    worktree?: (string) | null;
+    path: string;
+    content: string;
+    base_revision?: string;
+    encoding?: string;
+    newline?: string;
+};
+
 /**
  * Per-request ChatUI feature flags. A value here takes priority over its legacy top-level field, followed by the documented default.
  */
@@ -511,6 +557,24 @@ export type ChatHistoryResponse = {
     status: string;
     message?: (string | null);
     data?: (ChatHistoryPage | null);
+};
+
+export type ChatHostFileManageRequest = {
+    umo: string;
+    path: string;
+    operation: 'rename' | 'trash';
+    new_name?: string;
+};
+
+export type operation2 = 'rename' | 'trash';
+
+export type ChatHostFileWriteRequest = {
+    umo: string;
+    path: string;
+    content: string;
+    base_revision: string;
+    encoding?: string;
+    newline?: string;
 };
 
 export type ChatMessageMarker = {
@@ -3922,6 +3986,70 @@ export type SearchChatFileNamesData = {
 export type SearchChatFileNamesResponse = (SuccessEnvelope);
 
 export type SearchChatFileNamesError = unknown;
+
+export type WriteChatFileData = {
+    body: ChatFileWriteRequest;
+};
+
+export type WriteChatFileResponse = (SuccessEnvelope);
+
+export type WriteChatFileError = unknown;
+
+export type RenameChatFileData = {
+    body: ChatFileRenameRequest;
+};
+
+export type RenameChatFileResponse = (SuccessEnvelope);
+
+export type RenameChatFileError = unknown;
+
+export type RemoveChatFileData = {
+    body: ChatFileRemoveRequest;
+};
+
+export type RemoveChatFileResponse = (SuccessEnvelope);
+
+export type RemoveChatFileError = unknown;
+
+export type CreateChatDocData = {
+    body: ChatDocWriteRequest;
+};
+
+export type CreateChatDocResponse = (SuccessEnvelope);
+
+export type CreateChatDocError = unknown;
+
+export type RenameChatDocData = {
+    body: ChatDocRenameRequest;
+};
+
+export type RenameChatDocResponse = (SuccessEnvelope);
+
+export type RenameChatDocError = unknown;
+
+export type DeleteChatDocData = {
+    body: ChatDocDeleteRequest;
+};
+
+export type DeleteChatDocResponse = (SuccessEnvelope);
+
+export type DeleteChatDocError = unknown;
+
+export type WriteHostFileData = {
+    body: ChatHostFileWriteRequest;
+};
+
+export type WriteHostFileResponse = (SuccessEnvelope);
+
+export type WriteHostFileError = unknown;
+
+export type ManageHostFileData = {
+    body: ChatHostFileManageRequest;
+};
+
+export type ManageHostFileResponse = (SuccessEnvelope);
+
+export type ManageHostFileError = unknown;
 
 export type GetChatGitRepoCheckData = {
     query: {

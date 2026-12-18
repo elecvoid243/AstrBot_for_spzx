@@ -456,15 +456,9 @@ def _plugin_extension_legacy_path(plugin_path: str, request: Request) -> str:
 
 
 SPCODE_CHAT_PATHS = {
-    "host-file-write",
-    "host-file-manage",
     "operation-progress",
-    "file-write",
-    "file-rename",
-    "file-remove",
     "file-restore",
     "file-discard-hunk",
-    "docs",
     "code-check",
     "code-format",
     "btw",
@@ -628,32 +622,6 @@ async def _call_plugin_extension(
     request: Request,
     username: str,
 ):
-    account = getattr(request.state, "dashboard_account", None)
-    if account is not None and plugin_path == "spcode/file-remove/restore":
-        # Older bundles use this alias. Keep the action on the core's exact
-        # source-record boundary even when an old plugin is still installed.
-        from astrbot.dashboard.schemas import ChatFileChangeRestoreRemovedRequest
-
-        from .chat import chat_file_change_restore_removed
-
-        try:
-            payload = await request.json()
-            restore = ChatFileChangeRestoreRemovedRequest.model_validate(payload)
-        except ValueError as exc:
-            raise ApiError("Invalid extension payload", status_code=400) from exc
-        if (
-            request.method != "POST"
-            or not isinstance(payload, dict)
-            or set(payload) - {"session_id", "message_id", "run_id", "path"}
-        ):
-            raise ApiError("Unsupported extension fields", status_code=400)
-        return await chat_file_change_restore_removed(
-            restore,
-            AuthContext(
-                username=username, scopes=["chat"], account_id=account.account_id
-            ),
-            request.app.state.services.chat,
-        )
     registered_web_apis = (
         request.app.state.core_lifecycle.star_context.registered_web_apis
     )

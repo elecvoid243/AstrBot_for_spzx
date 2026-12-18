@@ -1228,7 +1228,7 @@ async function onDelete(path?: string) {
   if (!target || fileRemove.isRemoving.value) return;
   deleteError.value = null;
   const generation = managementGeneration;
-  const r = await fileRemove.remove({ path: target, host: true });
+  const r = await fileRemove.remove({ path: target });
   if (generation !== managementGeneration || previewAbsolutePath.value !== target)
     return;
   if (r.ok) {
@@ -1250,7 +1250,7 @@ async function onRename(newPath: string, path?: string) {
   renameError.value = null;
   const generation = managementGeneration;
   const newName = newPath.split(/[/\\]/).pop() ?? newPath;
-  const r = await fileRename.rename({ path: target, newName, host: true });
+  const r = await fileRename.rename({ path: target, newName });
   if (generation !== managementGeneration || previewAbsolutePath.value !== target)
     return;
   if (r.ok) {

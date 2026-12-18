@@ -1170,9 +1170,14 @@ async def test_exact_deleted_object_is_restored_without_consuming_newer_foreign_
         json={**payload, "_recycle_entry": b["_recycle_entry"]},
     )
     assert forged.status_code == 400
-    # Both the official operation and the old plugin alias have the same source check.
-    own = await client.post(
+    # The legacy plugin alias was removed with the hard switch; only the
+    # official exact-record endpoint restores the recorded object.
+    removed_alias = await client.post(
         "/api/plug/spcode/file-remove/restore", headers=headers, json=payload
+    )
+    assert removed_alias.json().get("status") == "error", removed_alias.text
+    own = await client.post(
+        "/api/v1/chat/file-changes/restore-removed", headers=headers, json=payload
     )
     assert own.json()["status"] == "ok", own.text
     actual = (

@@ -1,14 +1,17 @@
-"""Read-only workspace file operations for ChatUI sessions."""
+"""Workspace file read and manual edit operations for ChatUI sessions."""
 
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import errno
 import hashlib
 import os
 import re
 import stat
 import subprocess
+import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -21,6 +24,11 @@ from astrbot.core.workspace import (
     WorkspaceUnavailable,
     parse_webchat_umo,
     resolve_run_workspace,
+)
+from astrbot.core.workspace_file_preview import (
+    DEFAULT_TEXT_FILE_FORMAT,
+    encode_content,
+    resolve_edit_format,
 )
 from astrbot.core.workspace_file_preview import (
     build_error_response as _build_error_response,
@@ -37,6 +45,10 @@ from astrbot.core.workspace_file_preview import (
 
 FILE_BROWSER_MAX_ENTRIES = 1000
 FILE_BINARY_MAX_BYTES = 50 * 1024 * 1024
+FILE_WRITE_MAX_BYTES = 2 * 1024 * 1024
+HOST_FILE_MAX_BYTES = 5 * 1024 * 1024
+MAX_PATH_LENGTH = 512
+MAX_NAME_LENGTH = 255
 SEARCH_TIMEOUT_SECONDS = 5.0
 DEFAULT_MAX_RESULTS = 200
 MAX_MAX_RESULTS = 1000
@@ -112,16 +124,341 @@ def _make_envelope(
     success: bool,
     reason: str | None = None,
     elapsed_ms: int = 0,
+    stderr: str = "",
     **fields: Any,
 ) -> dict[str, Any]:
-    """Build the inner search/binary result fields."""
+    """Build the common inner operation result fields."""
     return {
         "success": success,
         **fields,
         "reason": None if success else reason,
-        "stderr": "",
+        "stderr": stderr,
         "elapsed_ms": elapsed_ms,
     }
+
+
+def _trash_file(target: Path) -> None:
+    """Move one validated file to the system recycle bin without fallback.
+
+    Args:
+        target: Existing regular file inside an authorized boundary.
+
+    Raises:
+        OSError: The recycle bin dependency or platform operation is unavailable.
+    """
+    try:
+        from send2trash import send2trash
+    except ImportError as exc:
+        raise OSError("System recycle bin is unavailable") from exc
+    send2trash(str(target))
+
+
+def _validate_write_path(path: object) -> str | None:
+    """Validate a workspace path field for write, rename and remove requests.
+
+    Args:
+        path: Raw caller-supplied path.
+
+    Returns:
+        None when valid, otherwise the existing business reason code.
+    """
+    if not isinstance(path, str):
+        return "invalid_body"
+    stripped = path.strip()
+    if not stripped or len(stripped) > MAX_PATH_LENGTH:
+        return "invalid_param"
+    if "\n" in stripped or "\r" in stripped or "\x00" in stripped:
+        return "invalid_param"
+    return None
+
+
+def _validate_doc_path(path: object) -> str | None:
+    """Validate a Markdown document path for the docs CRUD endpoints.
+
+    Args:
+        path: Raw caller-supplied document path.
+
+    Returns:
+        None when valid, otherwise the existing business reason code.
+    """
+    if not isinstance(path, str):
+        return "invalid_body"
+    stripped = path.strip()
+    if not stripped or len(stripped) > MAX_PATH_LENGTH:
+        return "invalid_param"
+    if "\n" in stripped or "\r" in stripped or "\x00" in stripped:
+        return "invalid_param"
+    if not stripped.endswith(".md"):
+        return "invalid_param"
+    return None
+
+
+def _validate_new_name(new_name: object) -> str | None:
+    """Validate a pure filename for same-directory rename or host rename.
+
+    Args:
+        new_name: Raw caller-supplied destination name.
+
+    Returns:
+        None when valid, otherwise the existing business reason code.
+    """
+    if not isinstance(new_name, str) or not new_name.strip():
+        return "invalid_param"
+    if new_name != new_name.strip():
+        return "invalid_param"
+    if "/" in new_name or "\\" in new_name or "\n" in new_name or "\x00" in new_name:
+        return "path_unsafe"
+    if new_name in (".", ".."):
+        return "path_unsafe"
+    if len(new_name) > MAX_NAME_LENGTH:
+        return "invalid_param"
+    return None
+
+
+def _git_internal_path(raw_path: str) -> bool:
+    """Return whether a workspace path targets internal Git metadata.
+
+    Args:
+        raw_path: Caller-supplied workspace path.
+
+    Returns:
+        True when any path segment is exactly `.git`.
+    """
+    normalized = raw_path.replace("\\", "/")
+    return any(part == ".git" for part in normalized.split("/"))
+
+
+def _stage_text_file(target: Path, output: bytes, mode: int) -> Path:
+    """Write new bytes to a same-directory staging file and fsync it.
+
+    Args:
+        target: Existing target file being replaced.
+        output: Encoded replacement bytes.
+        mode: Permission bits to preserve.
+
+    Returns:
+        The staged temporary path.
+    """
+    with tempfile.NamedTemporaryFile(
+        dir=target.parent, prefix=".astrbot-save-", delete=False
+    ) as stream:
+        temporary = Path(stream.name)
+        stream.write(output)
+        stream.flush()
+        os.fsync(stream.fileno())
+    temporary.chmod(mode)
+    return temporary
+
+
+def _replace_staged_file(target: Path, temporary: Path) -> None:
+    """Atomically replace an existing target with its staged sibling.
+
+    Args:
+        target: Existing destination file.
+        temporary: Staged replacement in the same directory.
+
+    Raises:
+        OSError: The platform cannot atomically replace the target.
+    """
+    if os.name == "nt":
+        from ctypes import wintypes
+
+        replace = ctypes.WinDLL("kernel32", use_last_error=True).ReplaceFileW
+        replace.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            wintypes.LPVOID,
+            wintypes.LPVOID,
+        ]
+        replace.restype = wintypes.BOOL
+        if not replace(str(target), str(temporary), None, 0, None, None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return
+    os.replace(temporary, target)
+
+
+def _exclusive_rename(source: Path, destination: Path) -> None:
+    """Rename a file without replacing an existing destination.
+
+    Args:
+        source: Existing source path.
+        destination: Non-existing destination path.
+
+    Raises:
+        FileExistsError: The destination already exists.
+        OSError: The platform cannot perform an exclusive rename.
+    """
+    if sys.platform == "win32":
+        source.rename(destination)
+        return
+    native = ctypes.CDLL(None, use_errno=True)
+    if sys.platform.startswith("linux"):
+        rename = getattr(native, "renameat2", None)
+        arguments = (-100, os.fsencode(source), -100, os.fsencode(destination), 1)
+        signature = [
+            ctypes.c_int,
+            ctypes.c_char_p,
+            ctypes.c_int,
+            ctypes.c_char_p,
+            ctypes.c_uint,
+        ]
+    elif sys.platform == "darwin":
+        rename = getattr(native, "renamex_np", None)
+        arguments = (os.fsencode(source), os.fsencode(destination), 4)
+        signature = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+    else:
+        rename = None
+    if rename is None:
+        raise OSError(errno.ENOTSUP, "Exclusive rename is unavailable")
+    rename.argtypes = signature
+    rename.restype = ctypes.c_int
+    if rename(*arguments) != 0:
+        code = ctypes.get_errno()
+        if code == errno.EEXIST:
+            raise FileExistsError(code, os.strerror(code), str(destination))
+        raise OSError(code, os.strerror(code), str(destination))
+
+
+def _write_text_target(
+    target: Path,
+    content: str,
+    *,
+    base_revision: str | None,
+    require_base_revision: bool,
+    encoding_hint: str | None,
+    newline_hint: str | None,
+    max_bytes: int,
+    not_a_file_reason: str,
+    encoding_failure_reason: str,
+) -> dict[str, Any]:
+    """Save editor text while preserving disk format and checking revisions.
+
+    Args:
+        target: Resolved destination file path.
+        content: Editor text to write.
+        base_revision: Optional confirmed SHA256 disk revision.
+        require_base_revision: Whether a missing base revision rejects saves.
+        encoding_hint: Optional editor encoding hint.
+        newline_hint: Optional editor newline hint.
+        max_bytes: Maximum allowed existing or output file size.
+        not_a_file_reason: Reason returned for a non-regular target.
+        encoding_failure_reason: Reason returned when encoding fails.
+
+    Returns:
+        Save outcome fields shared by file-write, docs and host saves.
+    """
+    temporary: Path | None = None
+    created = not target.exists()
+    try:
+        if created:
+            if require_base_revision:
+                return {"saved": False, "created": False, "reason": "path_not_found"}
+            if base_revision is not None:
+                return {"saved": False, "created": False, "reason": "conflict"}
+            file_format = DEFAULT_TEXT_FILE_FORMAT
+            output = encode_content(content, file_format)
+            if len(output) > max_bytes:
+                return {
+                    "saved": False,
+                    "created": False,
+                    "reason": "file_too_large",
+                }
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(output)
+            return {
+                "saved": True,
+                "created": True,
+                "reason": None,
+                "revision": hashlib.sha256(output).hexdigest(),
+                "encoding": file_format.encoding,
+                "newline": file_format.newline,
+                "size": len(output),
+            }
+
+        metadata = target.lstat()
+        if not stat.S_ISREG(metadata.st_mode):
+            return {
+                "saved": False,
+                "created": False,
+                "reason": not_a_file_reason,
+            }
+        with target.open("r+b") as source:
+            raw = source.read(max_bytes + 1)
+        if len(raw) > max_bytes:
+            return {"saved": False, "created": False, "reason": "file_too_large"}
+        revision = hashlib.sha256(raw).hexdigest()
+        if base_revision is not None and revision != base_revision:
+            return {
+                "saved": False,
+                "created": False,
+                "reason": "conflict",
+                "revision": revision,
+            }
+        if b"\x00" in raw[:8192]:
+            return {"saved": False, "created": False, "reason": "binary_file"}
+        file_format = resolve_edit_format(raw, encoding_hint, newline_hint)
+        try:
+            output = encode_content(content, file_format)
+        except (UnicodeEncodeError, LookupError) as exc:
+            return {
+                "saved": False,
+                "created": False,
+                "reason": encoding_failure_reason,
+                "stderr": str(exc),
+            }
+        if len(output) > max_bytes:
+            return {"saved": False, "created": False, "reason": "file_too_large"}
+
+        temporary = _stage_text_file(target, output, stat.S_IMODE(metadata.st_mode))
+        with target.open("rb") as source:
+            current = source.read(max_bytes + 1)
+        current_revision = hashlib.sha256(current).hexdigest()
+        if current_revision != revision:
+            return {
+                "saved": False,
+                "created": False,
+                "reason": "conflict",
+                "revision": current_revision,
+            }
+        if target.stat().st_ino != metadata.st_ino:
+            return {"saved": False, "created": False, "reason": "target_changed"}
+        _replace_staged_file(target, temporary)
+        temporary = None
+        return {
+            "saved": True,
+            "created": False,
+            "reason": None,
+            "revision": hashlib.sha256(output).hexdigest(),
+            "encoding": file_format.encoding,
+            "newline": file_format.newline,
+            "size": len(output),
+        }
+    except PermissionError:
+        return {"saved": False, "created": created, "reason": "permission_denied"}
+    except FileNotFoundError:
+        return {"saved": False, "created": created, "reason": "path_not_found"}
+    except (UnicodeError, LookupError) as exc:
+        return {
+            "saved": False,
+            "created": created,
+            "reason": encoding_failure_reason,
+            "stderr": str(exc),
+        }
+    except (OSError, RuntimeError) as exc:
+        return {
+            "saved": False,
+            "created": created,
+            "reason": "write_failed",
+            "stderr": str(exc),
+        }
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def _classify_entry(path: Path) -> tuple[str, os.stat_result | None]:
@@ -400,7 +737,7 @@ class WorkspaceFileService:
         normalized = raw_path.replace("\\", "/")
         if ".." in normalized.split("/"):
             raise WorkspaceFileError("Path is outside the owned workspace", 403)
-        candidate = Path(raw_path)
+        candidate = Path(normalized)
         target = candidate if candidate.is_absolute() else root / candidate
         try:
             resolved = target.resolve(strict=False)
@@ -1012,6 +1349,1013 @@ class WorkspaceFileService:
                 results=results,
             ),
         }
+
+    async def write_file(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        path: object,
+        content: object,
+        worktree: str | None = None,
+        base_revision: str | None = None,
+        encoding: str | None = None,
+        newline: str | None = None,
+    ) -> dict[str, Any]:
+        """Save editor text into an owned workspace file.
+
+        Args:
+            owner: Authenticated account's stable resource owner.
+            role: Authenticated Dashboard account role.
+            umo: Exact ChatUI session or side-thread origin.
+            path: Workspace-relative or contained absolute path.
+            content: Editor text to upsert.
+            worktree: Optional registered checkout root selected by an admin.
+            base_revision: Optional confirmed SHA256 disk revision.
+            encoding: Optional editor encoding hint.
+            newline: Optional editor newline hint.
+
+        Returns:
+            The existing file-write envelope, including conflict revisions.
+
+        Raises:
+            WorkspaceFileError: Ownership or workspace boundary validation failed.
+        """
+        t0 = time.monotonic()
+
+        def elapsed() -> int:
+            return int((time.monotonic() - t0) * 1000)
+
+        path_error = _validate_write_path(path)
+        if path_error:
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False, reason=path_error, elapsed_ms=elapsed(), saved=False
+                ),
+            }
+        if not isinstance(content, str):
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason="invalid_body",
+                    elapsed_ms=elapsed(),
+                    saved=False,
+                ),
+            }
+        content_bytes = content.encode("utf-8")
+        if len(content_bytes) > FILE_WRITE_MAX_BYTES:
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason="invalid_param",
+                    elapsed_ms=elapsed(),
+                    saved=False,
+                    stderr=(
+                        f"content bytes {len(content_bytes)} > limit "
+                        f"{FILE_WRITE_MAX_BYTES}"
+                    ),
+                ),
+            }
+        if base_revision is not None and not isinstance(base_revision, str):
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason="invalid_body",
+                    elapsed_ms=elapsed(),
+                    saved=False,
+                ),
+            }
+        raw_path = path.strip()
+        if _git_internal_path(raw_path):
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason="path_unsafe",
+                    elapsed_ms=elapsed(),
+                    saved=False,
+                ),
+            }
+        root = await self._workspace_root(owner, role, umo, worktree)
+        target = self._workspace_target(root, raw_path)
+        if target.exists() and not target.is_file():
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason="file_not_found",
+                    elapsed_ms=elapsed(),
+                    saved=False,
+                    created=False,
+                    directory=str(root),
+                    umo=umo,
+                    worktree=str(root),
+                    path=raw_path,
+                ),
+            }
+        outcome = await asyncio.to_thread(
+            _write_text_target,
+            target,
+            content,
+            base_revision=base_revision,
+            require_base_revision=False,
+            encoding_hint=encoding if isinstance(encoding, str) else None,
+            newline_hint=newline if isinstance(newline, str) else None,
+            max_bytes=FILE_WRITE_MAX_BYTES,
+            not_a_file_reason="file_not_found",
+            encoding_failure_reason=(
+                "encoding_error" if base_revision is not None else "invalid_param"
+            ),
+        )
+        fields = dict(outcome)
+        success = bool(fields.pop("saved", False))
+        reason = fields.pop("reason", None)
+        stderr = fields.pop("stderr", "")
+        return {
+            "status": "ok",
+            "data": _make_envelope(
+                success=success,
+                reason=reason or ("unknown" if not success else None),
+                elapsed_ms=elapsed(),
+                stderr=stderr,
+                saved=success,
+                directory=str(root),
+                umo=umo,
+                worktree=str(root),
+                path=raw_path,
+                **fields,
+            ),
+        }
+
+    async def rename_file(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        path: object,
+        new_name: object,
+        worktree: str | None = None,
+    ) -> dict[str, Any]:
+        """Rename a workspace file in its existing directory.
+
+        Args:
+            owner: Authenticated account's stable resource owner.
+            role: Authenticated Dashboard account role.
+            umo: Exact ChatUI session or side-thread origin.
+            path: Workspace-relative or contained absolute source path.
+            new_name: Pure destination filename.
+            worktree: Optional registered checkout root selected by an admin.
+
+        Returns:
+            The existing file-rename envelope with the actual destination.
+
+        Raises:
+            WorkspaceFileError: Ownership or workspace boundary validation failed.
+        """
+        t0 = time.monotonic()
+
+        def elapsed() -> int:
+            return int((time.monotonic() - t0) * 1000)
+
+        path_error = _validate_write_path(path)
+        if path_error:
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason=path_error,
+                    elapsed_ms=elapsed(),
+                    renamed=False,
+                ),
+            }
+        name_error = _validate_new_name(new_name)
+        if name_error:
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason=name_error,
+                    elapsed_ms=elapsed(),
+                    renamed=False,
+                    path=path,
+                ),
+            }
+        normalized = path.strip().replace("\\", "/")
+        is_absolute = Path(normalized).is_absolute()
+        source_name = Path(normalized).name
+        if new_name == source_name:
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason="invalid_param",
+                    elapsed_ms=elapsed(),
+                    renamed=False,
+                    path=normalized,
+                    stderr="new_name equals current name",
+                ),
+            }
+        parent = Path(normalized).parent
+        if str(parent) in ("", "."):
+            destination_input = str(new_name)
+        else:
+            destination_input = f"{parent.as_posix().rstrip('/')}/{new_name}"
+        if is_absolute:
+            destination_input = str(Path(normalized).with_name(str(new_name)))
+        if _git_internal_path(normalized) or _git_internal_path(destination_input):
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason="path_unsafe",
+                    elapsed_ms=elapsed(),
+                    renamed=False,
+                ),
+            }
+        root = await self._workspace_root(owner, role, umo, worktree)
+        old_target = self._workspace_target(root, normalized)
+        new_target = self._workspace_target(root, destination_input)
+        if not old_target.is_file() or old_target.is_symlink():
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason="file_not_found",
+                    elapsed_ms=elapsed(),
+                    renamed=False,
+                    directory=str(root),
+                    umo=umo,
+                    worktree=str(root),
+                    path=normalized,
+                ),
+            }
+        if new_target.exists() or new_target.is_symlink():
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason="file_exists",
+                    elapsed_ms=elapsed(),
+                    renamed=False,
+                    directory=str(root),
+                    umo=umo,
+                    worktree=str(root),
+                    path=destination_input,
+                ),
+            }
+        try:
+            await asyncio.to_thread(_exclusive_rename, old_target, new_target)
+        except FileExistsError:
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason="file_exists",
+                    elapsed_ms=elapsed(),
+                    renamed=False,
+                    directory=str(root),
+                    umo=umo,
+                    worktree=str(root),
+                    path=destination_input,
+                ),
+            }
+        except PermissionError:
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason="permission_denied",
+                    elapsed_ms=elapsed(),
+                    renamed=False,
+                    directory=str(root),
+                    umo=umo,
+                    worktree=str(root),
+                    path=normalized,
+                ),
+            }
+        except OSError as exc:
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason="git_error",
+                    elapsed_ms=elapsed(),
+                    stderr=str(exc),
+                    renamed=False,
+                    directory=str(root),
+                    umo=umo,
+                    worktree=str(root),
+                    path=normalized,
+                ),
+            }
+        return {
+            "status": "ok",
+            "data": _make_envelope(
+                success=True,
+                elapsed_ms=elapsed(),
+                renamed=True,
+                directory=str(root),
+                umo=umo,
+                worktree=str(root),
+                path=normalized,
+                new_path=destination_input,
+            ),
+        }
+
+    async def remove_file(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        path: object,
+        worktree: str | None = None,
+    ) -> dict[str, Any]:
+        """Move one workspace file to the system recycle bin.
+
+        Args:
+            owner: Authenticated account's stable resource owner.
+            role: Authenticated Dashboard account role.
+            umo: Exact ChatUI session or side-thread origin.
+            path: Workspace-relative or contained absolute file path.
+            worktree: Optional registered checkout root selected by an admin.
+
+        Returns:
+            The existing file-remove envelope; failures never unlink the file.
+
+        Raises:
+            WorkspaceFileError: Ownership or workspace boundary validation failed.
+        """
+        t0 = time.monotonic()
+
+        def elapsed() -> int:
+            return int((time.monotonic() - t0) * 1000)
+
+        path_error = _validate_write_path(path)
+        if path_error:
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason=path_error,
+                    elapsed_ms=elapsed(),
+                    deleted=False,
+                ),
+            }
+        raw_path = path.strip()
+        if _git_internal_path(raw_path):
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason="path_unsafe",
+                    elapsed_ms=elapsed(),
+                    deleted=False,
+                ),
+            }
+        root = await self._workspace_root(owner, role, umo, worktree)
+        target = self._workspace_target(root, raw_path)
+        if not target.exists() and not target.is_symlink():
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason="file_not_found",
+                    elapsed_ms=elapsed(),
+                    deleted=False,
+                    directory=str(root),
+                    umo=umo,
+                    worktree=str(root),
+                    path=raw_path,
+                ),
+            }
+        if target.is_symlink():
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason="path_unsafe",
+                    elapsed_ms=elapsed(),
+                    deleted=False,
+                ),
+            }
+        if not target.is_file():
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason="git_error",
+                    elapsed_ms=elapsed(),
+                    stderr=f"path {raw_path} is a directory, not a file",
+                    deleted=False,
+                    directory=str(root),
+                    umo=umo,
+                    worktree=str(root),
+                ),
+            }
+        try:
+            await asyncio.to_thread(_trash_file, target)
+        except Exception:
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason="trash_failed",
+                    elapsed_ms=elapsed(),
+                    deleted=False,
+                    path=raw_path,
+                ),
+            }
+        return {
+            "status": "ok",
+            "data": _make_envelope(
+                success=True,
+                elapsed_ms=elapsed(),
+                deleted=True,
+                directory=str(root),
+                umo=umo,
+                worktree=str(root),
+                path=raw_path,
+            ),
+        }
+
+    async def write_doc(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        path: object,
+        content: object,
+        worktree: str | None = None,
+        base_revision: str | None = None,
+        encoding: str | None = None,
+        newline: str | None = None,
+    ) -> dict[str, Any]:
+        """Create or overwrite a Markdown workspace document.
+
+        Args:
+            owner: Authenticated account's stable resource owner.
+            role: Authenticated Dashboard account role.
+            umo: Exact ChatUI session or side-thread origin.
+            path: Workspace-relative or contained absolute .md path.
+            content: Document text to upsert.
+            worktree: Optional registered checkout root selected by an admin.
+            base_revision: Optional confirmed SHA256 disk revision.
+            encoding: Optional editor encoding hint.
+            newline: Optional editor newline hint.
+
+        Returns:
+            The existing docs POST envelope.
+
+        Raises:
+            WorkspaceFileError: Ownership or workspace boundary validation failed.
+        """
+        t0 = time.monotonic()
+
+        def elapsed() -> int:
+            return int((time.monotonic() - t0) * 1000)
+
+        path_error = _validate_doc_path(path)
+        if path_error:
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False, reason=path_error, elapsed_ms=elapsed(), saved=False
+                ),
+            }
+        if not isinstance(content, str):
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason="invalid_body",
+                    elapsed_ms=elapsed(),
+                    saved=False,
+                ),
+            }
+        content_bytes = content.encode("utf-8")
+        if len(content_bytes) > FILE_WRITE_MAX_BYTES:
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason="invalid_param",
+                    elapsed_ms=elapsed(),
+                    saved=False,
+                    stderr=(
+                        f"content bytes {len(content_bytes)} > limit "
+                        f"{FILE_WRITE_MAX_BYTES}"
+                    ),
+                ),
+            }
+        if base_revision is not None and not isinstance(base_revision, str):
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason="invalid_body",
+                    elapsed_ms=elapsed(),
+                    saved=False,
+                ),
+            }
+        raw_path = path.strip()
+        if _git_internal_path(raw_path):
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason="path_unsafe",
+                    elapsed_ms=elapsed(),
+                    saved=False,
+                ),
+            }
+        root = await self._workspace_root(owner, role, umo, worktree)
+        target = self._workspace_target(root, raw_path)
+        outcome = await asyncio.to_thread(
+            _write_text_target,
+            target,
+            content,
+            base_revision=base_revision,
+            require_base_revision=False,
+            encoding_hint=encoding if isinstance(encoding, str) else None,
+            newline_hint=newline if isinstance(newline, str) else None,
+            max_bytes=FILE_WRITE_MAX_BYTES,
+            not_a_file_reason="git_error",
+            encoding_failure_reason=(
+                "encoding_error" if base_revision is not None else "invalid_param"
+            ),
+        )
+        fields = dict(outcome)
+        success = bool(fields.pop("saved", False))
+        reason = fields.pop("reason", None)
+        stderr = fields.pop("stderr", "")
+        return {
+            "status": "ok",
+            "data": _make_envelope(
+                success=success,
+                reason=reason or ("unknown" if not success else None),
+                elapsed_ms=elapsed(),
+                stderr=stderr,
+                saved=success,
+                directory=str(root),
+                umo=umo,
+                worktree=str(root),
+                path=path.strip(),
+                **fields,
+            ),
+        }
+
+    async def rename_doc(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        path: object,
+        new_path: object,
+        worktree: str | None = None,
+    ) -> dict[str, Any]:
+        """Rename or move a Markdown workspace document.
+
+        Args:
+            owner: Authenticated account's stable resource owner.
+            role: Authenticated Dashboard account role.
+            umo: Exact ChatUI session or side-thread origin.
+            path: Existing document path.
+            new_path: Destination document path.
+            worktree: Optional registered checkout root selected by an admin.
+
+        Returns:
+            The existing docs PATCH envelope.
+
+        Raises:
+            WorkspaceFileError: Ownership or workspace boundary validation failed.
+        """
+        t0 = time.monotonic()
+
+        def elapsed() -> int:
+            return int((time.monotonic() - t0) * 1000)
+
+        for value in (path, new_path):
+            path_error = _validate_doc_path(value)
+            if path_error:
+                return {
+                    "status": "ok",
+                    "data": _make_envelope(
+                        success=False,
+                        reason=path_error,
+                        elapsed_ms=elapsed(),
+                        renamed=False,
+                    ),
+                }
+        old_path = path.strip()
+        destination_input = new_path.strip()
+        if old_path == destination_input:
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason="invalid_param",
+                    elapsed_ms=elapsed(),
+                    renamed=False,
+                    stderr="path and new_path are equal",
+                ),
+            }
+        if _git_internal_path(old_path) or _git_internal_path(destination_input):
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason="path_unsafe",
+                    elapsed_ms=elapsed(),
+                    renamed=False,
+                ),
+            }
+        root = await self._workspace_root(owner, role, umo, worktree)
+        old_target = self._workspace_target(root, old_path)
+        new_target = self._workspace_target(root, destination_input)
+        if not old_target.exists():
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason="file_not_found",
+                    elapsed_ms=elapsed(),
+                    renamed=False,
+                    directory=str(root),
+                    umo=umo,
+                    worktree=str(root),
+                    path=old_path,
+                ),
+            }
+        if new_target.exists() or new_target.is_symlink():
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason="file_exists",
+                    elapsed_ms=elapsed(),
+                    renamed=False,
+                    directory=str(root),
+                    umo=umo,
+                    worktree=str(root),
+                    path=destination_input,
+                ),
+            }
+        if not old_target.is_file() or old_target.is_symlink():
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason="git_error",
+                    elapsed_ms=elapsed(),
+                    renamed=False,
+                    directory=str(root),
+                    umo=umo,
+                    worktree=str(root),
+                    path=old_path,
+                ),
+            }
+        try:
+            await asyncio.to_thread(
+                new_target.parent.mkdir, parents=True, exist_ok=True
+            )
+            await asyncio.to_thread(_exclusive_rename, old_target, new_target)
+        except FileExistsError:
+            reason = "file_exists"
+        except PermissionError:
+            reason = "permission_denied"
+        except OSError as exc:
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason="git_error",
+                    elapsed_ms=elapsed(),
+                    stderr=str(exc),
+                    renamed=False,
+                    directory=str(root),
+                    umo=umo,
+                    worktree=str(root),
+                    path=old_path,
+                ),
+            }
+        else:
+            reason = None
+        if reason is not None:
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason=reason,
+                    elapsed_ms=elapsed(),
+                    renamed=False,
+                    directory=str(root),
+                    umo=umo,
+                    worktree=str(root),
+                    path=old_path,
+                ),
+            }
+        return {
+            "status": "ok",
+            "data": _make_envelope(
+                success=True,
+                elapsed_ms=elapsed(),
+                renamed=True,
+                directory=str(root),
+                umo=umo,
+                worktree=str(root),
+                path=old_path,
+                new_path=destination_input,
+            ),
+        }
+
+    async def delete_doc(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        path: object,
+        worktree: str | None = None,
+    ) -> dict[str, Any]:
+        """Move one Markdown workspace document to the system recycle bin.
+
+        Args:
+            owner: Authenticated account's stable resource owner.
+            role: Authenticated Dashboard account role.
+            umo: Exact ChatUI session or side-thread origin.
+            path: Workspace-relative or contained absolute .md path.
+            worktree: Optional registered checkout root selected by an admin.
+
+        Returns:
+            The existing docs DELETE envelope; failures preserve the file.
+
+        Raises:
+            WorkspaceFileError: Ownership or workspace boundary validation failed.
+        """
+        t0 = time.monotonic()
+
+        def elapsed() -> int:
+            return int((time.monotonic() - t0) * 1000)
+
+        path_error = _validate_doc_path(path)
+        if path_error:
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason=path_error,
+                    elapsed_ms=elapsed(),
+                    deleted=False,
+                ),
+            }
+        raw_path = path.strip()
+        if _git_internal_path(raw_path):
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason="path_unsafe",
+                    elapsed_ms=elapsed(),
+                    deleted=False,
+                ),
+            }
+        root = await self._workspace_root(owner, role, umo, worktree)
+        target = self._workspace_target(root, raw_path)
+        if not target.exists() and not target.is_symlink():
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason="file_not_found",
+                    elapsed_ms=elapsed(),
+                    deleted=False,
+                    directory=str(root),
+                    umo=umo,
+                    worktree=str(root),
+                    path=raw_path,
+                ),
+            }
+        if target.is_symlink():
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason="path_unsafe",
+                    elapsed_ms=elapsed(),
+                    deleted=False,
+                ),
+            }
+        if target.is_dir():
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason="git_error",
+                    elapsed_ms=elapsed(),
+                    stderr=f"path {raw_path} is a directory, not a file",
+                    deleted=False,
+                    directory=str(root),
+                    umo=umo,
+                    worktree=str(root),
+                ),
+            }
+        try:
+            await asyncio.to_thread(_trash_file, target)
+        except Exception:
+            return {
+                "status": "ok",
+                "data": _make_envelope(
+                    success=False,
+                    reason="trash_failed",
+                    elapsed_ms=elapsed(),
+                    deleted=False,
+                    path=raw_path,
+                ),
+            }
+        return {
+            "status": "ok",
+            "data": _make_envelope(
+                success=True,
+                elapsed_ms=elapsed(),
+                deleted=True,
+                directory=str(root),
+                umo=umo,
+                worktree=str(root),
+                path=raw_path,
+            ),
+        }
+
+    async def host_file_write(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        path: object,
+        content: object,
+        base_revision: object,
+        encoding: object = None,
+        newline: object = None,
+        worktree: object = None,
+        ref: object = None,
+    ) -> dict[str, Any]:
+        """Replace an admin-managed host text file against a confirmed revision.
+
+        Args:
+            owner: Authenticated account's stable resource owner.
+            role: Authenticated Dashboard account role.
+            umo: Exact ChatUI session or side-thread origin.
+            path: Absolute host file path.
+            content: Replacement text.
+            base_revision: SHA256 disk revision confirmed by the editor.
+            encoding: Optional editor encoding hint.
+            newline: Optional editor newline hint.
+            worktree: Forbidden project selector field.
+            ref: Forbidden historical ref field.
+
+        Returns:
+            The existing host-file-write envelope with conflict revisions.
+
+        Raises:
+            WorkspaceFileError: The caller is not an admin or does not own umo.
+        """
+        if role != "admin":
+            raise WorkspaceFileError("Permission denied", 403)
+        await self._require_owned_origin(owner, umo)
+        result: dict[str, Any] = {"saved": False}
+        if (
+            not isinstance(path, str)
+            or not isinstance(content, str)
+            or not isinstance(base_revision, str)
+        ):
+            return {"status": "ok", "data": {**result, "reason": "invalid_body"}}
+        candidate = Path(path)
+        if not candidate.is_absolute() or len(base_revision) != 64 or worktree or ref:
+            return {"status": "ok", "data": {**result, "reason": "invalid_param"}}
+        try:
+            target = await asyncio.to_thread(candidate.resolve, strict=True)
+        except FileNotFoundError:
+            return {"status": "ok", "data": {**result, "reason": "path_not_found"}}
+        except OSError:
+            return {"status": "ok", "data": {**result, "reason": "path_not_found"}}
+        result["path"] = str(target)
+        try:
+            metadata = await asyncio.to_thread(target.lstat)
+        except FileNotFoundError:
+            return {"status": "ok", "data": {**result, "reason": "path_not_found"}}
+        except PermissionError:
+            return {
+                "status": "ok",
+                "data": {**result, "reason": "permission_denied"},
+            }
+        except OSError:
+            return {"status": "ok", "data": {**result, "reason": "write_failed"}}
+        if not stat.S_ISREG(metadata.st_mode):
+            return {"status": "ok", "data": {**result, "reason": "not_a_file"}}
+        outcome = await asyncio.to_thread(
+            _write_text_target,
+            target,
+            content,
+            base_revision=base_revision,
+            require_base_revision=True,
+            encoding_hint=encoding if isinstance(encoding, str) else None,
+            newline_hint=newline if isinstance(newline, str) else None,
+            max_bytes=HOST_FILE_MAX_BYTES,
+            not_a_file_reason="not_a_file",
+            encoding_failure_reason="encoding_error",
+        )
+        fields = dict(outcome)
+        success = bool(fields.pop("saved", False))
+        reason = fields.pop("reason", None)
+        fields.pop("stderr", None)
+        fields.pop("created", None)
+        data = {
+            **result,
+            **fields,
+            "saved": success,
+            "reason": reason if not success else None,
+        }
+        return {"status": "ok", "data": data}
+
+    async def host_file_manage(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        body: object,
+    ) -> dict[str, Any]:
+        """Rename or recycle one admin-managed host file.
+
+        Args:
+            owner: Authenticated account's stable resource owner.
+            role: Authenticated Dashboard account role.
+            umo: Exact ChatUI session or side-thread origin.
+            body: Explicit absolute path, operation and optional new name.
+
+        Returns:
+            The existing host-file-manage envelope; trash failures preserve files.
+
+        Raises:
+            WorkspaceFileError: The caller is not an admin or does not own umo.
+        """
+        if role != "admin":
+            raise WorkspaceFileError("Permission denied", 403)
+        await self._require_owned_origin(owner, umo)
+        result: dict[str, Any] = {"renamed": False, "deleted": False}
+        try:
+            if not isinstance(body, dict) or not isinstance(body.get("path"), str):
+                raise ValueError("invalid_body")
+            operation = body.get("operation")
+            target = Path(body["path"])
+            if (
+                not target.is_absolute()
+                or operation not in ("rename", "trash")
+                or body.get("worktree")
+                or body.get("ref")
+            ):
+                raise ValueError("invalid_param")
+            target = await asyncio.to_thread(target.resolve, strict=True)
+            result["path"] = str(target)
+            metadata = await asyncio.to_thread(target.lstat)
+            if not stat.S_ISREG(metadata.st_mode):
+                raise ValueError("not_a_file")
+            if operation == "rename":
+                name = body.get("new_name")
+                error = _validate_new_name(name)
+                if error:
+                    raise ValueError(error)
+                if name == target.name:
+                    raise ValueError("invalid_param")
+                destination = target.with_name(name)
+                if destination.exists() or destination.is_symlink():
+                    raise ValueError("file_exists")
+                await asyncio.to_thread(_exclusive_rename, target, destination)
+                result.update(renamed=True, new_path=str(destination))
+            else:
+                await asyncio.to_thread(_trash_file, target)
+                result.update(deleted=True, trashed=True)
+            result["reason"] = None
+        except FileExistsError:
+            result["reason"] = "file_exists"
+        except PermissionError:
+            result["reason"] = "permission_denied"
+        except FileNotFoundError:
+            result["reason"] = "path_not_found"
+        except ValueError as exc:
+            result["reason"] = str(exc)
+        except Exception:
+            result["reason"] = "operation_failed"
+        return {"status": "ok", "data": result}
 
     def _valid_filter(self, path_filter: str, root: Path) -> bool:
         """Check a relative search filter stays inside the workspace root.

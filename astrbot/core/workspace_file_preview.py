@@ -5,12 +5,24 @@ from __future__ import annotations
 import errno
 import hashlib
 import os
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 FILE_BROWSER_MAX_BYTES = 5 * 1024 * 1024
 FILE_BROWSER_SNIFF_BYTES = 8192
 _TEXT_ENCODING_CANDIDATES = ("utf-8", "cp936", "gbk", "gb18030", "latin-1")
+
+
+@dataclass(frozen=True)
+class TextFileFormat:
+    """Character encoding and dominant line ending for a text file."""
+
+    encoding: str
+    newline: str
+
+
+DEFAULT_TEXT_FILE_FORMAT = TextFileFormat(encoding="utf-8", newline="\n")
 
 
 def decode_text_bytes(raw: bytes) -> tuple[str, str]:
@@ -50,6 +62,68 @@ def detect_newline(text: str) -> str:
     )
     newline, count = max(candidates, key=lambda item: item[1])
     return newline if count else "\n"
+
+
+def detect_text_format(raw: bytes) -> TextFileFormat:
+    """Detect an existing text file's encoding and dominant newline.
+
+    Args:
+        raw: Original file bytes.
+
+    Returns:
+        The encoding and dominant newline to preserve on save.
+    """
+    text, encoding = decode_text_bytes(raw)
+    return TextFileFormat(encoding=encoding, newline=detect_newline(text))
+
+
+def resolve_edit_format(
+    raw: bytes,
+    encoding_hint: str | None = None,
+    newline_hint: str | None = None,
+) -> TextFileFormat:
+    """Resolve the format for a save, honoring valid editor session hints.
+
+    Args:
+        raw: Current file bytes on disk.
+        encoding_hint: Optional session encoding hint from the editor.
+        newline_hint: Optional session newline hint from the editor.
+
+    Returns:
+        The disk format, adjusted only by hints that remain faithful to the
+        decoded source text and present line endings.
+    """
+    file_format = detect_text_format(raw)
+    text, _ = decode_text_bytes(raw)
+    if encoding_hint in _TEXT_ENCODING_CANDIDATES:
+        try:
+            if raw.decode(encoding_hint) == text:
+                file_format = TextFileFormat(
+                    encoding=encoding_hint, newline=file_format.newline
+                )
+        except UnicodeError:
+            pass
+    if "\r" not in text and "\n" not in text and newline_hint in ("\r\n", "\n", "\r"):
+        file_format = TextFileFormat(
+            encoding=file_format.encoding, newline=newline_hint
+        )
+    return file_format
+
+
+def encode_content(content: str, file_format: TextFileFormat) -> bytes:
+    """Encode editor text with the target file's newline and encoding.
+
+    Args:
+        content: Text supplied by the editor.
+        file_format: Encoding and dominant newline to preserve.
+
+    Returns:
+        Encoded bytes ready to write to disk.
+    """
+    normalized = content.replace("\r\n", "\n").replace("\r", "\n")
+    if file_format.newline != "\n":
+        normalized = normalized.replace("\n", file_format.newline)
+    return normalized.encode(file_format.encoding)
 
 
 def build_error_response(path: str | Path, reason: str) -> dict[str, Any]:

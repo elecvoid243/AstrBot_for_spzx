@@ -3190,6 +3190,138 @@ paths:
         "200":
           $ref: "#/components/responses/Ok"
 
+  /api/v1/chat/file-write:
+    post:
+      tags: [Chat]
+      summary: Save editor text into an owned session workspace file
+      operationId: writeChatFile
+      x-astrbot-scope: chat
+      description: Requires current account ownership of the persisted WebChat session or thread. Preserves encoding, BOM and dominant newlines and returns the latest revision on conflict.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatFileWriteRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/file-rename:
+    post:
+      tags: [Chat]
+      summary: Rename a file in an owned session workspace directory
+      operationId: renameChatFile
+      x-astrbot-scope: chat
+      description: Requires current account ownership of the persisted WebChat session or thread.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatFileRenameRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/file-remove:
+    post:
+      tags: [Chat]
+      summary: Move a workspace file to the system recycle bin
+      operationId: removeChatFile
+      x-astrbot-scope: chat
+      description: Requires current account ownership of the persisted WebChat session or thread. Failures never fall back to permanent deletion.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatFileRemoveRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/docs:
+    post:
+      tags: [Chat]
+      summary: Create or overwrite a Markdown document in an owned workspace
+      operationId: createChatDoc
+      x-astrbot-scope: chat
+      description: Requires current account ownership of the persisted WebChat session or thread.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatDocWriteRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+    patch:
+      tags: [Chat]
+      summary: Rename or move a Markdown document in an owned workspace
+      operationId: renameChatDoc
+      x-astrbot-scope: chat
+      description: Requires current account ownership of the persisted WebChat session or thread.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatDocRenameRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+    delete:
+      tags: [Chat]
+      summary: Move a Markdown document to the system recycle bin
+      operationId: deleteChatDoc
+      x-astrbot-scope: chat
+      description: Requires current account ownership of the persisted WebChat session or thread. Failures never fall back to permanent deletion.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatDocDeleteRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/host-file-write:
+    post:
+      tags: [Chat]
+      summary: Save an administrator-managed host text file by disk revision
+      operationId: writeHostFile
+      x-astrbot-scope: chat
+      description: Administrator only. Preserves encoding, BOM and dominant newlines and returns the latest revision on conflict.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatHostFileWriteRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/host-file-manage:
+    post:
+      tags: [Chat]
+      summary: Rename or recycle an administrator-managed host file
+      operationId: manageHostFile
+      x-astrbot-scope: chat
+      description: Administrator only. Trash failures never fall back to permanent deletion.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatHostFileManageRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
   /api/v1/chat/git-repo-check:
     get:
       tags: [Chat]
@@ -13828,6 +13960,84 @@ components:
         regex: {type: boolean, default: false}
         max_results: {type: integer, default: 200}
         context_chars: {type: integer, default: 60}
+
+    ChatFileWriteRequest:
+      type: object
+      required: [umo, path, content]
+      properties:
+        umo: {type: string}
+        worktree: {type: string, nullable: true}
+        path: {type: string}
+        content: {type: string}
+        base_revision: {type: string}
+        encoding: {type: string}
+        newline: {type: string}
+
+    ChatFileRenameRequest:
+      type: object
+      required: [umo, path, new_name]
+      properties:
+        umo: {type: string}
+        worktree: {type: string, nullable: true}
+        path: {type: string}
+        new_name: {type: string}
+
+    ChatFileRemoveRequest:
+      type: object
+      required: [umo, path]
+      properties:
+        umo: {type: string}
+        worktree: {type: string, nullable: true}
+        path: {type: string}
+
+    ChatDocWriteRequest:
+      type: object
+      required: [umo, path, content]
+      properties:
+        umo: {type: string}
+        worktree: {type: string, nullable: true}
+        path: {type: string}
+        content: {type: string}
+        base_revision: {type: string}
+        encoding: {type: string}
+        newline: {type: string}
+
+    ChatDocRenameRequest:
+      type: object
+      required: [umo, path, new_path]
+      properties:
+        umo: {type: string}
+        worktree: {type: string, nullable: true}
+        path: {type: string}
+        new_path: {type: string}
+
+    ChatDocDeleteRequest:
+      type: object
+      required: [umo, path]
+      properties:
+        umo: {type: string}
+        worktree: {type: string, nullable: true}
+        path: {type: string}
+
+    ChatHostFileWriteRequest:
+      type: object
+      required: [umo, path, content, base_revision]
+      properties:
+        umo: {type: string}
+        path: {type: string}
+        content: {type: string}
+        base_revision: {type: string}
+        encoding: {type: string}
+        newline: {type: string}
+
+    ChatHostFileManageRequest:
+      type: object
+      required: [umo, path, operation]
+      properties:
+        umo: {type: string}
+        path: {type: string}
+        operation: {type: string, enum: [rename, trash]}
+        new_name: {type: string}
     ChatTerminalStartRequest:
       type: object
       required: [umo]

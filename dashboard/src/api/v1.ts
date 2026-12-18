@@ -1986,6 +1986,23 @@ export const workspaceFileApi = {
   ) {
     return apiV1Client.post<ApiEnvelope<T>>(`/${path}`, data, config);
   },
+  patch<T = any>(
+    path: string,
+    data?: unknown,
+    config?: AxiosRequestConfig,
+  ) {
+    return apiV1Client.patch<ApiEnvelope<T>>(`/${path}`, data, config);
+  },
+  delete<T = any>(
+    path: string,
+    data?: unknown,
+    config?: AxiosRequestConfig,
+  ) {
+    return apiV1Client.delete<ApiEnvelope<T>>(`/${path}`, {
+      ...config,
+      data,
+    });
+  },
 };
 
 export const chatGitApi = {

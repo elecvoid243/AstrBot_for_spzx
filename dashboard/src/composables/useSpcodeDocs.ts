@@ -1,10 +1,10 @@
 // Author: elecvoid243, 2026-07-12
 // Spec: docs/superpowers/specs/2026-07-11-document-manager-design.md §3.6
 //
-// Vue composable wrapping the 3 docs CRUD endpoints:
-//   POST   /spcode/docs        — create/upsert
-//   PATCH  /spcode/docs        — rename
-//   DELETE /spcode/docs        — delete
+// Vue composable wrapping the 3 core docs CRUD endpoints:
+//   POST   /chat/docs        — create/upsert
+//   PATCH  /chat/docs        — rename
+//   DELETE /chat/docs        — delete
 //
 // All three share the standard envelope (status + data). The
 // composable surfaces an isSaving / isDeleting / isRenaming
@@ -13,7 +13,7 @@
 // refs for clarity). Mirrors useSpcodeFileRestore's lifecycle.
 
 import { ref, toValue, type MaybeRef } from "vue";
-import { pluginExtensionApi } from "@/api/v1";
+import { workspaceFileApi } from "@/api/v1";
 import { useSpcodeSession } from "@/composables/useSpcodeSession";
 
 export type DocsWriteResult =
@@ -85,8 +85,14 @@ function extractFailureReason(
 }
 
 function networkReason(err: unknown): string {
-  const e = err as { name?: string; code?: string; message?: string };
+  const e = err as {
+    name?: string;
+    code?: string;
+    message?: string;
+    response?: { status?: number };
+  };
   if (e?.name === "CanceledError") return "aborted";
+  if (e?.response?.status === 403) return "permission_denied";
   if (e?.code === "ERR_NETWORK" || /network/i.test(e?.message ?? "")) {
     return "network";
   }
@@ -118,8 +124,8 @@ export function useSpcodeDocs(
     saveCtrl = new AbortController();
     isSaving.value = true;
     try {
-      const resp = await pluginExtensionApi.post<unknown>(
-        "spcode/docs",
+      const resp = await workspaceFileApi.post<unknown>(
+        "chat/docs",
         { path: params.path, content: params.content, ...commonParams() },
         { signal: saveCtrl.signal },
       );
@@ -141,13 +147,11 @@ export function useSpcodeDocs(
     deleteCtrl = new AbortController();
     isDeleting.value = true;
     try {
-      // DELETE /spcode/docs accepts only {"path"} per contract §5.3
-      // (umo/worktree are not in the handler signature; passing them
-      // triggers invalid_params).
-      const resp = await pluginExtensionApi.delete<unknown>("spcode/docs", {
-        data: { path },
-        signal: deleteCtrl.signal,
-      });
+      const resp = await workspaceFileApi.delete<unknown>(
+        "chat/docs",
+        { path, ...commonParams() },
+        { signal: deleteCtrl.signal },
+      );
       if (!isMounted) return { ok: false, reason: "aborted" };
       const fail = extractFailureReason(resp.data);
       if (fail) return { ok: false, reason: fail.reason, stderr: fail.stderr };
@@ -166,11 +170,13 @@ export function useSpcodeDocs(
     renameCtrl = new AbortController();
     isRenaming.value = true;
     try {
-      // PATCH /spcode/docs accepts only {"path", "new_path"} per §5.2
-      // (umo/worktree are not in the handler signature).
-      const resp = await pluginExtensionApi.patch<unknown>(
-        "spcode/docs",
-        { path: params.path, new_path: params.newPath },
+      const resp = await workspaceFileApi.patch<unknown>(
+        "chat/docs",
+        {
+          path: params.path,
+          new_path: params.newPath,
+          ...commonParams(),
+        },
         { signal: renameCtrl.signal },
       );
       if (!isMounted) return { ok: false, reason: "aborted" };

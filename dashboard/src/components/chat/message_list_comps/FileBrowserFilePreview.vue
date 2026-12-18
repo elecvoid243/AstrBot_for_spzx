@@ -483,6 +483,16 @@ watch(
 // markdown-only by design). The editor body is <CodeMirrorEditor>
 // (CM6; lazy language packs, dark-aware theme).
 const fileWrite = useSpcodeFileWrite(computed(() => props.worktree ?? null));
+// Explicit host references use the administrator-only host endpoints; ordinary
+// accounts always stay on the owned-workspace endpoints.
+const useHostFileEndpoints = computed<boolean>(() => {
+  if (!props.hostReference) return false;
+  try {
+    return localStorage.getItem("role") === "admin";
+  } catch {
+    return false;
+  }
+});
 const editMode = ref(false);
 // 2026-07-18 latency rework: the per-keystroke buffer lives INSIDE
 // CodeMirrorEditor — this component only holds the session baseline +
@@ -590,6 +600,7 @@ async function onSaveEdit(baseRevision = editRevision.value): Promise<boolean> {
     content: savedContent,
     baseRevision,
     ...editFormat.value,
+    host: useHostFileEndpoints.value,
   });
   if (generation !== editGeneration || !editMode.value) return false;
   if (!r.ok) {
@@ -707,9 +718,10 @@ function onCopyEdit(): void {
   void copyToClipboard(editorRef.value?.getValue() ?? "");
 }
 
-// Manual management always binds the actual disk path, independent of project state.
-const fileRename = useSpcodeFileRename();
-const fileRemove = useSpcodeFileRemove();
+// Manual management binds workspace paths to the owned worktree and host
+// references to the administrator-only host endpoints.
+const fileRename = useSpcodeFileRename(computed(() => props.worktree ?? null));
+const fileRemove = useSpcodeFileRemove(computed(() => props.worktree ?? null));
 const renameOpen = ref(false);
 const renameName = ref("");
 const renameError = ref<string | null>(null);
@@ -759,7 +771,11 @@ async function onConfirmRename(): Promise<void> {
   const newName = renameName.value.trim();
   if (!newName || newName === currentFileName.value) return;
   const generation = editGeneration;
-  const r = await fileRename.rename({ path: target.path, newName, host: true });
+  const r = await fileRename.rename({
+    path: target.path,
+    newName,
+    host: useHostFileEndpoints.value,
+  });
   if (
     target !== actionTarget.value ||
     generation !== editGeneration ||
@@ -806,7 +822,10 @@ async function onConfirmDelete(): Promise<void> {
   const target = actionTarget.value;
   if (!target || !deleteOpen.value || managing.value) return;
   const generation = editGeneration;
-  const r = await fileRemove.remove({ path: target.path, host: true });
+  const r = await fileRemove.remove({
+    path: target.path,
+    host: useHostFileEndpoints.value,
+  });
   if (
     target !== actionTarget.value ||
     generation !== editGeneration ||

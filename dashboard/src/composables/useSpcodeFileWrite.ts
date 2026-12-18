@@ -1,12 +1,11 @@
 // Author: elecvoid243
 // Date: 2026-07-17
-// Vue composable wrapping POST /spcode/file-write — the generic
-// text-file overwrite endpoint backing the workspace file-browser
-// editor (POST /spcode/docs is markdown-only by design, so code files
-// go through this endpoint). Lifecycle mirrors useSpcodeDocs.save.
+// Vue composable wrapping the core workspace/host text save endpoints
+// backing the workspace file-browser editor. Lifecycle mirrors
+// useSpcodeDocs.save.
 
 import { ref, toValue, type MaybeRef } from "vue";
-import { pluginExtensionApi } from "@/api/v1";
+import { workspaceFileApi } from "@/api/v1";
 import { useSpcodeSession } from "@/composables/useSpcodeSession";
 
 export interface SavedFileSnapshot {
@@ -34,6 +33,7 @@ type SaveParams = {
   baseRevision?: string;
   encoding?: string;
   newline?: string;
+  host?: boolean;
 };
 
 export interface UseSpcodeFileWrite {
@@ -58,34 +58,25 @@ export function useSpcodeFileWrite(
     ctrl = new AbortController();
     isSaving.value = true;
     try {
-      const resp = await pluginExtensionApi.post<unknown>(
-        params.baseRevision !== undefined
-          ? "spcode/host-file-write"
-          : "spcode/file-write",
+      const resp = await workspaceFileApi.post<unknown>(
+        params.host ? "chat/host-file-write" : "chat/file-write",
         {
           path: params.path,
           content: params.content,
+          umo: session.umo.value ?? undefined,
+          ...(params.host
+            ? {}
+            : { worktree: toValue(worktreeRef) ?? undefined }),
           ...(params.baseRevision !== undefined
-            ? {
-                base_revision: params.baseRevision,
-                ...(params.encoding ? { encoding: params.encoding } : {}),
-                ...(params.newline ? { newline: params.newline } : {}),
-              }
-            : {
-                umo: session.umo.value ?? undefined,
-                worktree: toValue(worktreeRef) ?? undefined,
-              }),
+            ? { base_revision: params.baseRevision }
+            : {}),
+          ...(params.encoding ? { encoding: params.encoding } : {}),
+          ...(params.newline ? { newline: params.newline } : {}),
         },
         { signal: ctrl.signal },
       );
       if (!isMounted || request !== generation)
         return { ok: false, reason: "aborted" };
-      if (
-        params.baseRevision !== undefined &&
-        (resp.data as { status?: string })?.status === "error"
-      ) {
-        return { ok: false, reason: "spcode_unavailable" };
-      }
       const data = (
         resp.data as {
           data?: {
@@ -118,8 +109,15 @@ export function useSpcodeFileWrite(
     } catch (err) {
       if (!isMounted || request !== generation)
         return { ok: false, reason: "aborted" };
-      const e = err as { name?: string; code?: string; message?: string };
+      const e = err as {
+        name?: string;
+        code?: string;
+        message?: string;
+        response?: { status?: number };
+      };
       if (e?.name === "CanceledError") return { ok: false, reason: "aborted" };
+      if (e?.response?.status === 403)
+        return { ok: false, reason: "permission_denied" };
       if (e?.code === "ERR_NETWORK" || /network/i.test(e?.message ?? "")) {
         return { ok: false, reason: "network" };
       }

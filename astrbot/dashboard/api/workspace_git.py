@@ -1,4 +1,4 @@
-"""Read-only Git routes for ChatUI workbenches."""
+"""Git routes for ChatUI workbenches."""
 
 from __future__ import annotations
 
@@ -48,6 +48,32 @@ def _require_umo(umo: str | None) -> str:
     if not umo:
         raise ApiError("Permission denied", status_code=403)
     return umo
+
+
+def _write_request_target(
+    body: Any, umo: str | None, worktree: str | None
+) -> tuple[str, str | None]:
+    """Extract the owned origin and worktree for a local Git write request.
+
+    Args:
+        body: Parsed JSON body, possibly missing or non-dict.
+        umo: Fallback owned ChatUI origin from the query string.
+        worktree: Fallback worktree from the query string.
+
+    Returns:
+        The effective origin and optional worktree selection.
+
+    Raises:
+        ApiError: The request has no owned origin or an invalid worktree.
+    """
+    body_dict = body if isinstance(body, dict) else {}
+    effective_umo = body_dict.get("umo") or umo
+    if not isinstance(effective_umo, str) or not effective_umo:
+        raise ApiError("Permission denied", status_code=403)
+    effective_worktree = body_dict.get("worktree") or worktree or None
+    if effective_worktree is not None and not isinstance(effective_worktree, str):
+        raise ApiError("Invalid worktree", status_code=403)
+    return effective_umo, effective_worktree
 
 
 @router.get("/chat/git-repo-check")
@@ -370,6 +396,246 @@ async def get_chat_git_file_diff(
             to_ref=to,
             path=path,
             if_none_match=request.headers.get("if-none-match", "") or "",
+        )
+    except WorkspaceGitError as exc:
+        raise ApiError(exc.message, status_code=exc.status_code) from exc
+    return _response(result)
+
+
+@router.post("/chat/git-init")
+async def post_chat_git_init(
+    request: Request,
+    payload: Any = Body(default=None),
+    umo: str | None = None,
+    worktree: str | None = None,
+    username: str = Depends(require_dashboard_user),
+    service: WorkspaceGitService = Depends(get_service),
+):
+    """Initialize a Git repository in an owned plain directory."""
+    effective_umo, effective_worktree = _write_request_target(payload, umo, worktree)
+    try:
+        result = await service.init_repo(
+            owner=username,
+            role=_role(request),
+            umo=effective_umo,
+            worktree=effective_worktree,
+            body=payload,
+        )
+    except WorkspaceGitError as exc:
+        raise ApiError(exc.message, status_code=exc.status_code) from exc
+    return _response(result)
+
+
+@router.post("/chat/git-stage")
+async def post_chat_git_stage(
+    request: Request,
+    payload: Any = Body(default=None),
+    umo: str | None = None,
+    worktree: str | None = None,
+    username: str = Depends(require_dashboard_user),
+    service: WorkspaceGitService = Depends(get_service),
+):
+    """Stage selected files or all changes in an owned workspace."""
+    effective_umo, effective_worktree = _write_request_target(payload, umo, worktree)
+    try:
+        result = await service.stage(
+            owner=username,
+            role=_role(request),
+            umo=effective_umo,
+            worktree=effective_worktree,
+            body=payload,
+        )
+    except WorkspaceGitError as exc:
+        raise ApiError(exc.message, status_code=exc.status_code) from exc
+    return _response(result)
+
+
+@router.post("/chat/git-unstage")
+async def post_chat_git_unstage(
+    request: Request,
+    payload: Any = Body(default=None),
+    umo: str | None = None,
+    worktree: str | None = None,
+    username: str = Depends(require_dashboard_user),
+    service: WorkspaceGitService = Depends(get_service),
+):
+    """Unstage selected files or all staged changes in an owned workspace."""
+    effective_umo, effective_worktree = _write_request_target(payload, umo, worktree)
+    try:
+        result = await service.unstage(
+            owner=username,
+            role=_role(request),
+            umo=effective_umo,
+            worktree=effective_worktree,
+            body=payload,
+        )
+    except WorkspaceGitError as exc:
+        raise ApiError(exc.message, status_code=exc.status_code) from exc
+    return _response(result)
+
+
+@router.post("/chat/git-commit")
+async def post_chat_git_commit(
+    request: Request,
+    payload: Any = Body(default=None),
+    umo: str | None = None,
+    worktree: str | None = None,
+    username: str = Depends(require_dashboard_user),
+    service: WorkspaceGitService = Depends(get_service),
+):
+    """Commit staged changes in an owned workspace."""
+    effective_umo, effective_worktree = _write_request_target(payload, umo, worktree)
+    try:
+        result = await service.commit(
+            owner=username,
+            role=_role(request),
+            umo=effective_umo,
+            worktree=effective_worktree,
+            body=payload,
+        )
+    except WorkspaceGitError as exc:
+        raise ApiError(exc.message, status_code=exc.status_code) from exc
+    return _response(result)
+
+
+@router.post("/chat/git-commit-amend")
+async def post_chat_git_commit_amend(
+    request: Request,
+    payload: Any = Body(default=None),
+    umo: str | None = None,
+    worktree: str | None = None,
+    username: str = Depends(require_dashboard_user),
+    service: WorkspaceGitService = Depends(get_service),
+):
+    """Amend the current HEAD commit message in an owned workspace."""
+    effective_umo, effective_worktree = _write_request_target(payload, umo, worktree)
+    try:
+        result = await service.commit_amend(
+            owner=username,
+            role=_role(request),
+            umo=effective_umo,
+            worktree=effective_worktree,
+            body=payload,
+        )
+    except WorkspaceGitError as exc:
+        raise ApiError(exc.message, status_code=exc.status_code) from exc
+    return _response(result)
+
+
+@router.post("/chat/git-branch-create")
+async def post_chat_git_branch_create(
+    request: Request,
+    payload: Any = Body(default=None),
+    umo: str | None = None,
+    worktree: str | None = None,
+    username: str = Depends(require_dashboard_user),
+    service: WorkspaceGitService = Depends(get_service),
+):
+    """Create a local branch in an owned workspace."""
+    effective_umo, effective_worktree = _write_request_target(payload, umo, worktree)
+    try:
+        result = await service.branch_create(
+            owner=username,
+            role=_role(request),
+            umo=effective_umo,
+            worktree=effective_worktree,
+            body=payload,
+        )
+    except WorkspaceGitError as exc:
+        raise ApiError(exc.message, status_code=exc.status_code) from exc
+    return _response(result)
+
+
+@router.post("/chat/git-branch-switch")
+async def post_chat_git_branch_switch(
+    request: Request,
+    payload: Any = Body(default=None),
+    umo: str | None = None,
+    worktree: str | None = None,
+    username: str = Depends(require_dashboard_user),
+    service: WorkspaceGitService = Depends(get_service),
+):
+    """Switch the current branch in an owned workspace."""
+    effective_umo, effective_worktree = _write_request_target(payload, umo, worktree)
+    try:
+        result = await service.branch_switch(
+            owner=username,
+            role=_role(request),
+            umo=effective_umo,
+            worktree=effective_worktree,
+            body=payload,
+        )
+    except WorkspaceGitError as exc:
+        raise ApiError(exc.message, status_code=exc.status_code) from exc
+    return _response(result)
+
+
+@router.post("/chat/git-branch-delete")
+async def post_chat_git_branch_delete(
+    request: Request,
+    payload: Any = Body(default=None),
+    umo: str | None = None,
+    worktree: str | None = None,
+    username: str = Depends(require_dashboard_user),
+    service: WorkspaceGitService = Depends(get_service),
+):
+    """Delete a local branch in an owned workspace."""
+    effective_umo, effective_worktree = _write_request_target(payload, umo, worktree)
+    try:
+        result = await service.branch_delete(
+            owner=username,
+            role=_role(request),
+            umo=effective_umo,
+            worktree=effective_worktree,
+            body=payload,
+        )
+    except WorkspaceGitError as exc:
+        raise ApiError(exc.message, status_code=exc.status_code) from exc
+    return _response(result)
+
+
+@router.post("/chat/file-restore")
+async def post_chat_file_restore(
+    request: Request,
+    payload: Any = Body(default=None),
+    umo: str | None = None,
+    worktree: str | None = None,
+    username: str = Depends(require_dashboard_user),
+    service: WorkspaceGitService = Depends(get_service),
+):
+    """Restore a workspace file to HEAD or its index entry."""
+    effective_umo, effective_worktree = _write_request_target(payload, umo, worktree)
+    try:
+        result = await service.file_restore(
+            owner=username,
+            role=_role(request),
+            umo=effective_umo,
+            worktree=effective_worktree,
+            body=payload,
+        )
+    except WorkspaceGitError as exc:
+        raise ApiError(exc.message, status_code=exc.status_code) from exc
+    return _response(result)
+
+
+@router.post("/chat/file-discard-hunk")
+async def post_chat_file_discard_hunk(
+    request: Request,
+    payload: Any = Body(default=None),
+    umo: str | None = None,
+    worktree: str | None = None,
+    username: str = Depends(require_dashboard_user),
+    service: WorkspaceGitService = Depends(get_service),
+):
+    """Discard one hunk from a workspace file's diff."""
+    effective_umo, effective_worktree = _write_request_target(payload, umo, worktree)
+    try:
+        result = await service.file_discard_hunk(
+            owner=username,
+            role=_role(request),
+            umo=effective_umo,
+            worktree=effective_worktree,
+            body=payload,
         )
     except WorkspaceGitError as exc:
         raise ApiError(exc.message, status_code=exc.status_code) from exc

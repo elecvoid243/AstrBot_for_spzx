@@ -128,6 +128,46 @@ PROJECT_THREAD_OPERATIONS = {
         set(),
     ),
     "delete_chat_doc": ({"path", "umo", "worktree"}, set()),
+    "post_chat_git_init": (
+        {"path", "initial_branch", "bare", "force", "umo", "worktree"},
+        {"umo", "worktree"},
+    ),
+    "post_chat_git_stage": (
+        {"files", "all", "umo", "worktree"},
+        {"umo", "worktree"},
+    ),
+    "post_chat_git_unstage": (
+        {"files", "all", "umo", "worktree"},
+        {"umo", "worktree"},
+    ),
+    "post_chat_git_commit": (
+        {"message", "umo", "worktree"},
+        {"umo", "worktree"},
+    ),
+    "post_chat_git_commit_amend": (
+        {"message", "umo", "worktree"},
+        {"umo", "worktree"},
+    ),
+    "post_chat_git_branch_create": (
+        {"name", "start_point", "force", "umo", "worktree"},
+        {"umo", "worktree"},
+    ),
+    "post_chat_git_branch_switch": (
+        {"name", "create", "start_point", "force", "detach", "umo", "worktree"},
+        {"umo", "worktree"},
+    ),
+    "post_chat_git_branch_delete": (
+        {"name", "force", "umo", "worktree"},
+        {"umo", "worktree"},
+    ),
+    "post_chat_file_restore": (
+        {"file", "umo", "worktree"},
+        {"umo", "worktree"},
+    ),
+    "post_chat_file_discard_hunk": (
+        {"file", "patch_text", "scope", "umo", "worktree"},
+        {"umo", "worktree"},
+    ),
     "search_chat_files": (
         {
             "pattern",

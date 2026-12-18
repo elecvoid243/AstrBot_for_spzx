@@ -480,6 +480,16 @@ export type ChatFileChangeStatusRequest = {
     files?: Array<ChatFileChangeStatusItem>;
 };
 
+export type ChatFileDiscardHunkRequest = {
+    umo: string;
+    worktree?: (string) | null;
+    file: string;
+    patch_text: string;
+    scope?: 'unstaged' | 'staged' | 'all';
+};
+
+export type scope = 'unstaged' | 'staged' | 'all';
+
 export type ChatFileRemoveRequest = {
     umo: string;
     worktree?: (string) | null;
@@ -491,6 +501,12 @@ export type ChatFileRenameRequest = {
     worktree?: (string) | null;
     path: string;
     new_name: string;
+};
+
+export type ChatFileRestoreRequest = {
+    umo: string;
+    worktree?: (string) | null;
+    file: string;
 };
 
 export type ChatFileWriteRequest = {
@@ -525,11 +541,58 @@ export type ChatFlags = {
     enable_reasoning?: boolean;
 };
 
+export type ChatGitBranchCreateRequest = {
+    umo: string;
+    worktree?: (string) | null;
+    name: string;
+    start_point?: string;
+    force?: boolean;
+};
+
+export type ChatGitBranchDeleteRequest = {
+    umo: string;
+    worktree?: (string) | null;
+    name: string;
+    force?: boolean;
+};
+
+export type ChatGitBranchSwitchRequest = {
+    umo: string;
+    worktree?: (string) | null;
+    name: string;
+    create?: boolean;
+    start_point?: string;
+    force?: boolean;
+    detach?: boolean;
+};
+
+export type ChatGitCommitRequest = {
+    umo: string;
+    worktree?: (string) | null;
+    message: string;
+};
+
 export type ChatGitFileExportRequest = {
     path: string;
     ref: string;
     umo?: string;
     worktree?: (string) | null;
+};
+
+export type ChatGitFilesRequest = {
+    umo: string;
+    worktree?: (string) | null;
+    files?: Array<(string)>;
+    all?: boolean;
+};
+
+export type ChatGitInitRequest = {
+    umo: string;
+    worktree?: (string) | null;
+    path: string;
+    initial_branch?: string;
+    bare?: boolean;
+    force?: boolean;
 };
 
 export type ChatHistoryContent = {
@@ -2100,7 +2163,7 @@ export type UmoListRequest = {
     rule_key?: string;
 };
 
-export type scope = 'all' | 'group' | 'private' | 'custom_group';
+export type scope2 = 'all' | 'group' | 'private' | 'custom_group';
 
 export type UpdateAccountRequest = {
     password: string;
@@ -4225,6 +4288,86 @@ export type ExportChatGitFileData = {
 export type ExportChatGitFileResponse = (unknown);
 
 export type ExportChatGitFileError = unknown;
+
+export type PostChatGitInitData = {
+    body: ChatGitInitRequest;
+};
+
+export type PostChatGitInitResponse = (SuccessEnvelope);
+
+export type PostChatGitInitError = unknown;
+
+export type PostChatGitStageData = {
+    body: ChatGitFilesRequest;
+};
+
+export type PostChatGitStageResponse = (SuccessEnvelope);
+
+export type PostChatGitStageError = unknown;
+
+export type PostChatGitUnstageData = {
+    body: ChatGitFilesRequest;
+};
+
+export type PostChatGitUnstageResponse = (SuccessEnvelope);
+
+export type PostChatGitUnstageError = unknown;
+
+export type PostChatGitCommitData = {
+    body: ChatGitCommitRequest;
+};
+
+export type PostChatGitCommitResponse = (SuccessEnvelope);
+
+export type PostChatGitCommitError = unknown;
+
+export type PostChatGitCommitAmendData = {
+    body: ChatGitCommitRequest;
+};
+
+export type PostChatGitCommitAmendResponse = (SuccessEnvelope);
+
+export type PostChatGitCommitAmendError = unknown;
+
+export type PostChatGitBranchCreateData = {
+    body: ChatGitBranchCreateRequest;
+};
+
+export type PostChatGitBranchCreateResponse = (SuccessEnvelope);
+
+export type PostChatGitBranchCreateError = unknown;
+
+export type PostChatGitBranchSwitchData = {
+    body: ChatGitBranchSwitchRequest;
+};
+
+export type PostChatGitBranchSwitchResponse = (SuccessEnvelope);
+
+export type PostChatGitBranchSwitchError = unknown;
+
+export type PostChatGitBranchDeleteData = {
+    body: ChatGitBranchDeleteRequest;
+};
+
+export type PostChatGitBranchDeleteResponse = (SuccessEnvelope);
+
+export type PostChatGitBranchDeleteError = unknown;
+
+export type PostChatFileRestoreData = {
+    body: ChatFileRestoreRequest;
+};
+
+export type PostChatFileRestoreResponse = (SuccessEnvelope);
+
+export type PostChatFileRestoreError = unknown;
+
+export type PostChatFileDiscardHunkData = {
+    body: ChatFileDiscardHunkRequest;
+};
+
+export type PostChatFileDiscardHunkResponse = (SuccessEnvelope);
+
+export type PostChatFileDiscardHunkError = unknown;
 
 export type StartChatTerminalData = {
     body: ChatTerminalStartRequest;

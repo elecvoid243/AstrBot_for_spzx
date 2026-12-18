@@ -14,7 +14,7 @@
 // so callers' `computed` blocks re-evaluate `set.has(path)`.
 
 import { ref } from "vue";
-import { pluginExtensionApi } from "@/api/v1";
+import { chatGitApi } from "@/api/v1";
 import {
   parseSpcodeGitStage,
   type SpcodeStageSnapshot,
@@ -70,8 +70,8 @@ export function useSpcodeGitStage(): UseSpcodeGitStage {
     bump();
 
     try {
-      const resp = await pluginExtensionApi.post<unknown>(
-        "spcode/git-stage",
+      const resp = await chatGitApi.post<unknown>(
+        "chat/git-stage",
         {
           ...(params.files ? { files: params.files } : {}),
           ...(params.all ? { all: params.all } : {}),

@@ -6,7 +6,7 @@
 // methods (switch / create / delete) are added in Task 4.
 
 import { ref, toValue, watch, type MaybeRef, type Ref } from "vue";
-import { chatGitApi, pluginExtensionApi } from "@/api/v1";
+import { chatGitApi } from "@/api/v1";
 import { useSpcodeSession } from "@/composables/useSpcodeSession";
 import {
   parseSpcodeGitBranches,
@@ -332,10 +332,15 @@ export function useSpcodeGitBranches(
     mutationAbort?.abort();
     mutationAbort = ctrl;
     try {
-      const resp = await pluginExtensionApi.post<unknown>(
+      const worktree = toValue(worktreeRef);
+      const resp = await chatGitApi.post<unknown>(
         endpoint,
-        body,
-        { signal: ctrl.signal, params: { umo, worktree: toValue(worktreeRef) ?? undefined } },
+        {
+          ...body,
+          ...(umo ? { umo } : {}),
+          ...(worktree ? { worktree } : {}),
+        },
+        { signal: ctrl.signal },
       );
       if (!isMounted || ctrl.signal.aborted) {
         return { ok: false, reason: "aborted" };
@@ -404,7 +409,7 @@ export function useSpcodeGitBranches(
     params: BranchSwitchParams,
   ): Promise<BranchMgmtResult> {
     return runMutation(
-      "spcode/git-branch-switch",
+      "chat/git-branch-switch",
       {
         name: params.name,
         force: params.force ?? false,
@@ -418,7 +423,7 @@ export function useSpcodeGitBranches(
     params: BranchCreateParams,
   ): Promise<BranchMgmtResult> {
     return runMutation(
-      "spcode/git-branch-create",
+      "chat/git-branch-create",
       {
         name: params.name,
         start_point: params.startPoint ?? "HEAD",
@@ -432,7 +437,7 @@ export function useSpcodeGitBranches(
     params: BranchDeleteParams,
   ): Promise<BranchMgmtResult> {
     return runMutation(
-      "spcode/git-branch-delete",
+      "chat/git-branch-delete",
       { name: params.name, force: params.force ?? false },
       parseSpcodeBranchDelete,
     );

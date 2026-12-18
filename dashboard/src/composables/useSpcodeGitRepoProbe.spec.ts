@@ -159,15 +159,20 @@ describe("useSpcodeGitRepoProbe", () => {
     unmount();
   });
 
-  it("gitInit({ force: true }) forwards force in the request body (v2.17.1)", async () => {
+  it("gitInit({ force: true }) forwards force and owned target to core", async () => {
     postMock.mockResolvedValueOnce(okEnvelope(GIT_INIT_OK));
     getMock.mockResolvedValueOnce(okEnvelope(GIT_REPO_CHECK_OK));
     const { result, unmount } = withSetup(() => useSpcodeGitRepoProbe("D:/repo", "D:/repo/app"));
     await result.gitInit({ path: "D:/repo/app", force: true });
     expect(postMock).toHaveBeenCalledWith(
-      "spcode/git-init",
-      expect.objectContaining({ path: "D:/repo/app", force: true }),
-      expect.objectContaining({ params: { umo: "session:test", worktree: "D:/repo" } }),
+      "chat/git-init",
+      expect.objectContaining({
+        path: "D:/repo/app",
+        force: true,
+        umo: "session:test",
+        worktree: "D:/repo",
+      }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
     unmount();
   });
@@ -178,8 +183,8 @@ describe("useSpcodeGitRepoProbe", () => {
     const { result, unmount } = withSetup(() => useSpcodeGitRepoProbe());
     await result.gitInit({ path: "D:/tmp" });
     expect(postMock).toHaveBeenCalledWith(
-      "spcode/git-init",
-      expect.objectContaining({ force: false }),
+      "chat/git-init",
+      expect.objectContaining({ force: false, umo: "session:test" }),
       expect.any(Object),
     );
     unmount();

@@ -7,7 +7,7 @@
 // + refreshTick 触发响应式更新)。
 
 import { ref } from "vue";
-import { pluginExtensionApi } from "@/api/v1";
+import { chatGitApi } from "@/api/v1";
 import {
   parseSpcodeGitUnstage,
   type SpcodeStageSnapshot,
@@ -59,8 +59,8 @@ export function useSpcodeGitUnstage(): UseSpcodeGitUnstage {
     bump();
 
     try {
-      const resp = await pluginExtensionApi.post<unknown>(
-        "spcode/git-unstage",
+      const resp = await chatGitApi.post<unknown>(
+        "chat/git-unstage",
         {
           ...(params.files ? { files: params.files } : {}),
           ...(params.all ? { all: params.all } : {}),

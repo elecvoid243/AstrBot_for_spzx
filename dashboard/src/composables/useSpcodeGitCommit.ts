@@ -9,7 +9,7 @@
 // Set<string>.
 
 import { ref } from "vue";
-import { pluginExtensionApi } from "@/api/v1";
+import { chatGitApi } from "@/api/v1";
 import {
   parseSpcodeGitCommit,
   type SpcodeCommitSnapshot,
@@ -42,8 +42,8 @@ export function useSpcodeGitCommit(): UseSpcodeGitCommit {
     abortController = new AbortController();
     isCommitting.value = true;
     try {
-      const resp = await pluginExtensionApi.post<unknown>(
-        "spcode/git-commit",
+      const resp = await chatGitApi.post<unknown>(
+        "chat/git-commit",
         {
           message: params.message,
           ...(params.worktree ? { worktree: params.worktree } : {}),

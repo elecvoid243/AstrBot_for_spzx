@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import shutil
 import subprocess
@@ -144,6 +145,26 @@ async def test_async_git_returns_structured_timeout(monkeypatch, tmp_path: Path)
     assert result["timed_out"] is True
     assert "timed out" in result["error"]
     assert state["killed"] is True
+
+
+@pytest.mark.asyncio
+async def test_async_git_writes_stdin(tmp_path: Path):
+    """Input text reaches Git standard input."""
+    git = _git()
+    result = await git_exec.run_git_async(
+        tmp_path, "hash-object", "--stdin", input_text="hello\n"
+    )
+
+    assert result["ok"] is True
+    expected_result = await asyncio.to_thread(
+        subprocess.run,
+        [git, "-C", str(tmp_path), "hash-object", "--stdin"],
+        input=b"hello\n",
+        capture_output=True,
+        check=True,
+    )
+    expected = expected_result.stdout.decode("utf-8").strip()
+    assert result["stdout"] == expected
 
 
 @pytest.mark.asyncio

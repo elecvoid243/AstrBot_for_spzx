@@ -7,7 +7,7 @@
 // for cancellation, isMounted guard).
 
 import { ref } from "vue";
-import { pluginExtensionApi } from "@/api/v1";
+import { chatGitApi } from "@/api/v1";
 import {
   parseSpcodeFileRestore,
   classifyReason,
@@ -43,8 +43,8 @@ export function useSpcodeFileRestore(): UseSpcodeFileRestore {
     abortController = new AbortController();
     isRestoring.value = true;
     try {
-      const resp = await pluginExtensionApi.post<unknown>(
-        "spcode/file-restore",
+      const resp = await chatGitApi.post<unknown>(
+        "chat/file-restore",
         {
           file: params.file,
           ...(params.worktree ? { worktree: params.worktree } : {}),

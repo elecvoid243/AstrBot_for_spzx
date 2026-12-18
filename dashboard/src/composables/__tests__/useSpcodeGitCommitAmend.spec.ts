@@ -7,7 +7,7 @@ import { mount } from "@vue/test-utils";
 
 const mockPost = vi.fn();
 vi.mock("@/api/v1", () => ({
-  pluginExtensionApi: {
+  chatGitApi: {
     post: (...args: unknown[]) => mockPost(...args),
   },
 }));
@@ -64,7 +64,7 @@ describe("useSpcodeGitCommitAmend", () => {
       expect(r.snapshot.subject).toBe("fix: updated");
     }
     const [endpoint, body] = mockPost.mock.calls[0];
-    expect(endpoint).toBe("spcode/git-commit-amend");
+    expect(endpoint).toBe("chat/git-commit-amend");
     expect(body).toEqual({
       message: "fix: updated\n\nbody",
       worktree: "D:/repo",

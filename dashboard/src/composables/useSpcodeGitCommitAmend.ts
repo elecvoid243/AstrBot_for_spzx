@@ -8,7 +8,7 @@
 // abort-on-reentry, dispose on unmount.
 
 import { ref } from "vue";
-import { pluginExtensionApi } from "@/api/v1";
+import { chatGitApi } from "@/api/v1";
 import {
   parseSpcodeGitCommitAmend,
   type SpcodeAmendSnapshot,
@@ -41,8 +41,8 @@ export function useSpcodeGitCommitAmend(): UseSpcodeGitCommitAmend {
     abortController = new AbortController();
     isAmending.value = true;
     try {
-      const resp = await pluginExtensionApi.post<unknown>(
-        "spcode/git-commit-amend",
+      const resp = await chatGitApi.post<unknown>(
+        "chat/git-commit-amend",
         {
           message: params.message,
           ...(params.worktree ? { worktree: params.worktree } : {}),

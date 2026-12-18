@@ -152,12 +152,13 @@ describe("GitDiffSidebar repo-init prompt", () => {
 
     expect(postMock).toHaveBeenCalledTimes(1);
     const [path, body] = postMock.mock.calls[0];
-    expect(path).toBe("spcode/git-init");
+    expect(path).toBe("chat/git-init");
     expect(body).toEqual({
       path: "F:/github/testproj",
       initial_branch: "main",
       bare: false,
       force: true,
+      umo: "session:test",
     });
     w.unmount();
   });

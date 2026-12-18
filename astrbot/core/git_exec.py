@@ -180,6 +180,7 @@ async def run_git_async(
     timeout: float = GIT_DEFAULT_TIMEOUT_SECONDS,
     encoding: str = "utf-8",
     bytes_stdout: bool = False,
+    input_text: str | None = None,
     config: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run Git asynchronously and return an outcome mapping.
@@ -190,6 +191,7 @@ async def run_git_async(
         timeout: Maximum seconds to allow for this operation.
         encoding: Text encoding for captured stdout and stderr.
         bytes_stdout: Return raw stdout bytes when True.
+        input_text: Optional text written to the child's standard input.
         config: Explicit configuration mapping, or None for the active config.
 
     Returns:
@@ -215,7 +217,11 @@ async def run_git_async(
             "-C",
             str(directory),
             *args,
-            stdin=asyncio.subprocess.DEVNULL,
+            stdin=(
+                asyncio.subprocess.PIPE
+                if input_text is not None
+                else asyncio.subprocess.DEVNULL
+            ),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             env=build_git_env(),
@@ -239,8 +245,14 @@ async def run_git_async(
             "error": str(exc),
         }
     try:
+        stdin_bytes = input_text.encode(encoding) if input_text is not None else None
+        communicate = (
+            proc.communicate()
+            if stdin_bytes is None
+            else proc.communicate(input=stdin_bytes)
+        )
         stdout_bytes, stderr_bytes = await asyncio.wait_for(
-            proc.communicate(), timeout=timeout
+            communicate, timeout=timeout
         )
     except asyncio.TimeoutError:
         try:

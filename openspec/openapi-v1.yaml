@@ -3664,6 +3664,186 @@ paths:
         "200":
           description: Existing export envelope with absolute path and attachment receipt
 
+  /api/v1/chat/git-init:
+    post:
+      tags: [Chat]
+      summary: Initialize a Git repository in an owned plain directory
+      operationId: postChatGitInit
+      description: Requires current account ownership of the persisted WebChat session or thread and its resolved workspace directory.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatGitInitRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/git-stage:
+    post:
+      tags: [Chat]
+      summary: Stage selected files or all changes in an owned workspace
+      operationId: postChatGitStage
+      description: Requires current account ownership of the persisted WebChat session or thread and its resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatGitFilesRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/git-unstage:
+    post:
+      tags: [Chat]
+      summary: Unstage selected files or all staged changes in an owned workspace
+      operationId: postChatGitUnstage
+      description: Requires current account ownership of the persisted WebChat session or thread and its resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatGitFilesRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/git-commit:
+    post:
+      tags: [Chat]
+      summary: Commit staged changes in an owned workspace
+      operationId: postChatGitCommit
+      description: Requires current account ownership of the persisted WebChat session or thread and its resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatGitCommitRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/git-commit-amend:
+    post:
+      tags: [Chat]
+      summary: Amend the current HEAD commit message in an owned workspace
+      operationId: postChatGitCommitAmend
+      description: Requires current account ownership of the persisted WebChat session or thread and its resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatGitCommitRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/git-branch-create:
+    post:
+      tags: [Chat]
+      summary: Create a local branch in an owned workspace
+      operationId: postChatGitBranchCreate
+      description: Requires current account ownership of the persisted WebChat session or thread and its resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatGitBranchCreateRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/git-branch-switch:
+    post:
+      tags: [Chat]
+      summary: Switch the current branch in an owned workspace
+      operationId: postChatGitBranchSwitch
+      description: Requires current account ownership of the persisted WebChat session or thread and its resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatGitBranchSwitchRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/git-branch-delete:
+    post:
+      tags: [Chat]
+      summary: Delete a local branch in an owned workspace
+      operationId: postChatGitBranchDelete
+      description: Requires current account ownership of the persisted WebChat session or thread and its resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatGitBranchDeleteRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/file-restore:
+    post:
+      tags: [Chat]
+      summary: Restore a workspace file to HEAD or its index entry
+      operationId: postChatFileRestore
+      description: Requires current account ownership of the persisted WebChat session or thread and its resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatFileRestoreRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/file-discard-hunk:
+    post:
+      tags: [Chat]
+      summary: Discard one hunk from a workspace file diff
+      operationId: postChatFileDiscardHunk
+      description: Requires current account ownership of the persisted WebChat session or thread and its resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatFileDiscardHunkRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
   /api/v1/chat/terminal/start:
     post:
       tags: [Chat]
@@ -13946,6 +14126,85 @@ components:
         ref: {type: string}
         umo: {type: string}
         worktree: {type: string, nullable: true}
+
+    ChatGitInitRequest:
+      type: object
+      required: [umo, path]
+      properties:
+        umo: {type: string}
+        worktree: {type: string, nullable: true}
+        path: {type: string}
+        initial_branch: {type: string, default: main}
+        bare: {type: boolean, default: false}
+        force: {type: boolean, default: false}
+
+    ChatGitFilesRequest:
+      type: object
+      required: [umo]
+      properties:
+        umo: {type: string}
+        worktree: {type: string, nullable: true}
+        files:
+          type: array
+          items: {type: string}
+        all: {type: boolean}
+
+    ChatGitCommitRequest:
+      type: object
+      required: [umo, message]
+      properties:
+        umo: {type: string}
+        worktree: {type: string, nullable: true}
+        message: {type: string}
+
+    ChatGitBranchCreateRequest:
+      type: object
+      required: [umo, name]
+      properties:
+        umo: {type: string}
+        worktree: {type: string, nullable: true}
+        name: {type: string}
+        start_point: {type: string, default: HEAD}
+        force: {type: boolean, default: false}
+
+    ChatGitBranchSwitchRequest:
+      type: object
+      required: [umo, name]
+      properties:
+        umo: {type: string}
+        worktree: {type: string, nullable: true}
+        name: {type: string}
+        create: {type: boolean, default: false}
+        start_point: {type: string}
+        force: {type: boolean, default: false}
+        detach: {type: boolean, default: false}
+
+    ChatGitBranchDeleteRequest:
+      type: object
+      required: [umo, name]
+      properties:
+        umo: {type: string}
+        worktree: {type: string, nullable: true}
+        name: {type: string}
+        force: {type: boolean, default: false}
+
+    ChatFileRestoreRequest:
+      type: object
+      required: [umo, file]
+      properties:
+        umo: {type: string}
+        worktree: {type: string, nullable: true}
+        file: {type: string}
+
+    ChatFileDiscardHunkRequest:
+      type: object
+      required: [umo, file, patch_text]
+      properties:
+        umo: {type: string}
+        worktree: {type: string, nullable: true}
+        file: {type: string}
+        patch_text: {type: string}
+        scope: {type: string, enum: [unstaged, staged, all]}
 
     ChatWorkspaceSearchRequest:
       type: object

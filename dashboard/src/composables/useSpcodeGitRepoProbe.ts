@@ -7,7 +7,7 @@
 // `ok` / `not_a_git_repo` / `error`.
 //
 import { ref, watch, toValue, type MaybeRef, type Ref } from "vue";
-import { chatGitApi, pluginExtensionApi } from "@/api/v1";
+import { chatGitApi } from "@/api/v1";
 import { useSpcodeSession } from "@/composables/useSpcodeSession";
 import { parseSpcodeGitRepoProbe, type GitRepoProbeParseResult } from "./parseSpcodeGitRepoProbe";
 
@@ -112,15 +112,19 @@ export function useSpcodeGitRepoProbe(
     initAbort = myAbort;
     state.value = { kind: "loading" };
     try {
-      const resp = await pluginExtensionApi.post<unknown>(
-        "spcode/git-init",
+      const umo = session.umo.value;
+      const worktree = toValue(worktreeRef);
+      const resp = await chatGitApi.post<unknown>(
+        "chat/git-init",
         {
           path: params.path,
           initial_branch: "main",
           bare: false,
           force: params.force ?? false,
+          ...(umo ? { umo } : {}),
+          ...(worktree ? { worktree } : {}),
         },
-        { signal: myAbort.signal, params: { umo: session.umo.value, worktree: toValue(worktreeRef) ?? undefined } },
+        { signal: myAbort.signal },
       );
       if (!isMounted || myAbort.signal.aborted) {
         return { ok: false, reason: "aborted" };

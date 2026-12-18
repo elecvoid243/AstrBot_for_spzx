@@ -459,7 +459,6 @@ SPCODE_CHAT_PATHS = {
     "operation-progress",
     "code-check",
     "code-format",
-    "btw",
 }
 
 
@@ -566,13 +565,6 @@ async def _authorize_chat_extension(plugin_path, request, username, handler):
             )
             if origin != umo:
                 raise ChatServiceError("Permission denied")
-            operation = plugin_path[7:]
-            if operation == "btw" and payload.get("provider_id"):
-                if not isinstance(payload["provider_id"], str):
-                    raise ChatServiceError("Chat model is unavailable")
-                await request.app.state.services.chat.validate_chat_selection(
-                    username, session_id, {"selected_provider": payload["provider_id"]}
-                )
         except ChatServiceError as exc:
             raise ApiError("Resource is unavailable", status_code=403) from exc
     config = request.app.state.core_lifecycle.star_context.get_config(umo=origin)

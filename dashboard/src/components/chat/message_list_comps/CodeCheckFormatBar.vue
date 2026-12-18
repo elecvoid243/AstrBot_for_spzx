@@ -15,6 +15,12 @@
   Python files (ruff is the only linter that supports --fix). On any
   write-back the parent is notified via `formatted` so it can re-fetch.
 
+  The whole bar is hidden unless the spcode plugin is enabled: the
+  buttons call plugin-owned endpoints, so offering them without the
+  plugin would only produce failed requests. The plugin state comes from
+  the shared `useSpcodePluginEnabled` singleton; `null` (unknown) counts
+  as "not enabled" until the plugin list resolves.
+
   All user-facing copy is localized under
   `spcodeProjectLoad.fileBrowser.codeTools`.
 
@@ -22,10 +28,11 @@
   Date: 2026-08-13
 -->
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useModuleI18n } from "@/i18n/composables";
 import { useSpcodeCodeCheck } from "@/composables/useSpcodeCodeCheck";
 import { useSpcodeCodeFormat } from "@/composables/useSpcodeCodeFormat";
+import { useSpcodePluginEnabled } from "@/composables/useSpcodePluginEnabled";
 import type { CodeCheckSnapshot } from "@/composables/parseSpcodeCodeCheck";
 import type { CodeFormatSnapshot } from "@/composables/parseSpcodeCodeFormat";
 import CodeCheckResultList from "./spcode_tools/CodeCheckResultList.vue";
@@ -49,6 +56,8 @@ const I18N = "spcodeProjectLoad.fileBrowser.codeTools";
 
 const codeCheck = useSpcodeCodeCheck();
 const codeFormat = useSpcodeCodeFormat();
+const { activated: spcodeEnabled, ensure: ensurePluginState } =
+  useSpcodePluginEnabled();
 
 /** Panel state machine (discriminated union). */
 type PanelState =
@@ -261,6 +270,12 @@ function close(): void {
   state.value = { kind: "idle" };
 }
 
+onMounted(() => {
+  // The bar only exists for plugin-owned tools, so the plugin state has to
+  // be known before the buttons are offered.
+  void ensurePluginState();
+});
+
 onBeforeUnmount(() => {
   codeCheck.dispose();
   codeFormat.dispose();
@@ -268,7 +283,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div v-if="isCodeFile" class="code-check-format-bar">
+  <div v-if="isCodeFile && spcodeEnabled === true" class="code-check-format-bar">
     <!-- 操作工具条 -->
     <div class="cdfb-toolbar">
       <button

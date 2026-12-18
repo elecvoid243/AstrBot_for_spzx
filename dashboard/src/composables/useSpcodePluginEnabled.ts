@@ -71,6 +71,18 @@ async function fetchSpcodePluginState(): Promise<void> {
 }
 
 /**
+ * Resolve the plugin list once, when no lookup has happened yet.
+ *
+ * `activated` alone cannot express "the plugin is absent" because an absent
+ * plugin also reports `null`. `fetchedAt` records that a lookup already
+ * happened, so repeated mounts do not re-request the plugin list.
+ */
+async function ensureSpcodePluginState(): Promise<void> {
+  if (pluginState.value.fetchedAt !== 0) return;
+  await fetchSpcodePluginState();
+}
+
+/**
  * Composable returning the spcode plugin's current enabled state.
  *
  * The state is shared across the dashboard (module-level singleton),
@@ -80,15 +92,18 @@ async function fetchSpcodePluginState(): Promise<void> {
  * Returns:
  *   - ``activated``: ``ComputedRef<boolean | null>`` — three-valued.
  *       Callers should treat ``null`` as "not enabled".
+ *   - ``ensure``: resolve the state once, when it is still unknown.
  *   - ``refresh``: trigger an explicit re-fetch (e.g. after the user
  *       enables/disables the plugin on the extension page).
  */
 export function useSpcodePluginEnabled(): {
   activated: ComputedRef<boolean | null>;
+  ensure: () => Promise<void>;
   refresh: () => Promise<void>;
 } {
   return {
     activated: computed(() => pluginState.value.activated),
+    ensure: ensureSpcodePluginState,
     refresh: fetchSpcodePluginState,
   };
 }

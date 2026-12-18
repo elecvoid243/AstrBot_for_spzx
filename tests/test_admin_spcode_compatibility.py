@@ -2,10 +2,12 @@
 
 import asyncio
 import importlib
+import json
 import os
 import subprocess
 import sys
 import types
+from pathlib import Path
 
 import pytest
 
@@ -159,6 +161,20 @@ async def test_spcode_follows_native_worktree(ordinary_chat, monkeypatch, tmp_pa
         )
         for route, *_ in registered
     )
+    # The plugin keeps only the capabilities that were not migrated to the core.
+    assert {route for route, *_ in registered} == {
+        "/spcode/codegraph-set",
+        "/spcode/codegraph-init",
+        "/spcode/operation-progress",
+        "/spcode/codegraph-status",
+        "/spcode/vivado-status",
+        "/spcode/code-check",
+        "/spcode/code-format",
+    }
+    # The deleted-file restore alias and the deprecated git_path setting are gone.
+    assert not any("/spcode/file-remove/restore" == route for route, *_ in registered)
+    schema = json.loads((Path(root) / "_conf_schema.json").read_text(encoding="utf-8"))
+    assert "git_path" not in schema
     assert not hasattr(plugin, "agentsmd")
     assert not hasattr(plugin, "project")
     cleared = await client.post(

@@ -19,6 +19,12 @@ from astrbot.core.agent.mcp_client import MCPTool
 from astrbot.core.agent.message import TextPart
 from astrbot.core.agent.tool import ToolSet
 from astrbot.core.agent_team_tools import AgentTeamToolRegistry
+from astrbot.core.assistant_file_comments import (
+    GUIDANCE as ASSISTANT_FILE_COMMENTS_GUIDANCE,
+)
+from astrbot.core.assistant_file_comments import (
+    GUIDANCE_MARKER as ASSISTANT_FILE_COMMENTS_MARKER,
+)
 from astrbot.core.astr_agent_context import AgentContextWrapper, AstrAgentContext
 from astrbot.core.astr_agent_hooks import MAIN_AGENT_HOOKS
 from astrbot.core.astr_agent_run_util import AgentRunner
@@ -493,6 +499,14 @@ def _apply_workspace_instructions(
     selected = getattr(event, "run_workspace", None)
     if not isinstance(selected, RunWorkspace):
         return
+
+    set_extra = getattr(event, "set_extra", None)
+    if callable(set_extra):
+        set_extra("_assistant_file_comment_root", str(selected.cwd))
+    prompt = req.system_prompt or ""
+    if ASSISTANT_FILE_COMMENTS_MARKER not in prompt:
+        req.system_prompt = f"{prompt}\n{ASSISTANT_FILE_COMMENTS_GUIDANCE}\n"
+        _record_prompt_provenance(req, "environment", ASSISTANT_FILE_COMMENTS_GUIDANCE)
 
     if runtime == "local" or selected.project_id is not None or selected.platform_bound:
         req.system_prompt = (

@@ -172,16 +172,16 @@ async def test_spcode_follows_native_worktree(ordinary_chat, monkeypatch, tmp_pa
     extras = {}
     event = types.SimpleNamespace(
         run_workspace=RunWorkspace(directory, linked),
-        stage_assistant_file_comments=lambda comments: None,
         set_extra=extras.__setitem__,
     )
     prompt = f"Directory {linked}\nExample AGENTS.md instructions"
     request = ProviderRequest(system_prompt=prompt)
-    await plugin._review_guidance(event, request)
+    await plugin._codegraph_guidance(event, request)
     assert request.system_prompt.count(str(linked)) == 1
     assert request.system_prompt.count("Example AGENTS.md instructions") == 1
-    assert request.system_prompt.count("# Inline file review comments") == 1
-    assert extras["_spcode_assistant_comment_root"] == str(linked)
+    assert "# Inline file review comments" not in request.system_prompt
+    assert "_spcode_assistant_comment_root" not in extras
+    assert not hasattr(plugin, "_collect_assistant_file_comments")
     module_load = await client.post(
         "/api/v1/chat/workspace",
         headers=admin_headers,

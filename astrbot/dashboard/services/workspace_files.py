@@ -22,10 +22,20 @@ from astrbot.core.workspace import (
     parse_webchat_umo,
     resolve_run_workspace,
 )
+from astrbot.core.workspace_file_preview import (
+    build_error_response as _build_error_response,
+)
+from astrbot.core.workspace_file_preview import (
+    build_file_response as _build_file_response,
+)
+from astrbot.core.workspace_file_preview import (
+    classify_oserror as _classify_oserror,
+)
+from astrbot.core.workspace_file_preview import (
+    safe_lstat_mtime as _safe_lstat_mtime,
+)
 
-FILE_BROWSER_MAX_BYTES = 5 * 1024 * 1024
 FILE_BROWSER_MAX_ENTRIES = 1000
-FILE_BROWSER_SNIFF_BYTES = 8192
 FILE_BINARY_MAX_BYTES = 50 * 1024 * 1024
 SEARCH_TIMEOUT_SECONDS = 5.0
 DEFAULT_MAX_RESULTS = 200
@@ -52,7 +62,6 @@ MIME_BY_EXT: dict[str, str] = {
 }
 
 _TYPE_ORDER: dict[str, int] = {"directory": 0, "file": 1, "symlink": 2}
-_TEXT_ENCODING_CANDIDATES = ("utf-8", "cp936", "gbk", "gb18030", "latin-1")
 _RG_LINE_RE = re.compile(r"^(?P<path>.+?):(?P<line>\d+):(?P<content>.*)$")
 
 
@@ -71,31 +80,6 @@ class FileHttpResult:
     status_code: int = 200
     body: bytes | dict | None = None
     headers: dict[str, str] = field(default_factory=dict)
-
-
-def _decode_text_bytes(raw: bytes) -> tuple[str, str]:
-    """Decode text bytes using the preview endpoint's encoding chain."""
-    if raw.startswith(b"\xef\xbb\xbf"):
-        return raw[3:].decode("utf-8"), "utf-8-sig"
-    for encoding in _TEXT_ENCODING_CANDIDATES:
-        try:
-            return raw.decode(encoding), encoding
-        except (UnicodeDecodeError, LookupError):
-            continue
-    return raw.decode("latin-1"), "latin-1"
-
-
-def _detect_newline(text: str) -> str:
-    """Return the dominant line ending, preferring CRLF on ties."""
-    crlf_count = text.count("\r\n")
-    without_crlf = text.replace("\r\n", "")
-    candidates = (
-        ("\r\n", crlf_count),
-        ("\n", without_crlf.count("\n")),
-        ("\r", without_crlf.count("\r")),
-    )
-    newline, count = max(candidates, key=lambda item: item[1])
-    return newline if count else "\n"
 
 
 def _compute_file_etag(path: Path, st: os.stat_result | None = None) -> str | None:
@@ -140,18 +124,6 @@ def _make_envelope(
     }
 
 
-def _build_error_response(path: str | Path, reason: str) -> dict[str, Any]:
-    """Build the three-field file-browser error snapshot."""
-    return {"type": None, "path": str(path), "reason": reason}
-
-
-def _classify_oserror(exc: OSError) -> str:
-    """Map filesystem failures to the existing preview reason names."""
-    if isinstance(exc, PermissionError) or exc.errno == errno.EACCES:
-        return "permission_denied"
-    return "path_not_found"
-
-
 def _classify_entry(path: Path) -> tuple[str, os.stat_result | None]:
     """Classify a path without following its final symbolic link."""
     try:
@@ -166,19 +138,6 @@ def _classify_entry(path: Path) -> tuple[str, os.stat_result | None]:
     if mode == stat.S_IFREG:
         return "file", st
     return "special", None
-
-
-def _safe_lstat_mtime(path: Path, st: os.stat_result | None = None) -> float | None:
-    """Read mtime without failing the response on unusual filesystems."""
-    if st is None:
-        try:
-            st = path.lstat()
-        except OSError:
-            return None
-    try:
-        return float(st.st_mtime)
-    except (OSError, ValueError):
-        return None
 
 
 def _make_entry(path: Path) -> dict[str, Any]:
@@ -244,68 +203,6 @@ def _build_directory_response(
         "entries": entries,
         "etag": _compute_file_etag(path, st=parent_st),
         "reason": "directory_listing_truncated" if truncated else None,
-    }
-
-
-def _build_file_response(
-    path: Path, file_st: os.stat_result | None = None
-) -> dict[str, Any]:
-    """Read bounded current text bytes and describe the file snapshot."""
-    if file_st is None:
-        try:
-            file_st = path.lstat()
-        except OSError as exc:
-            return _build_error_response(path, _classify_oserror(exc))
-    base: dict[str, Any] = {
-        "type": "file",
-        "path": str(path),
-        "name": path.name,
-        "size": file_st.st_size,
-        "mtime": _safe_lstat_mtime(path, st=file_st),
-        "max_bytes": FILE_BROWSER_MAX_BYTES,
-    }
-    if file_st.st_size > FILE_BROWSER_MAX_BYTES:
-        return {
-            **base,
-            "encoding": None,
-            "is_binary": False,
-            "content": None,
-            "reason": "file_too_large",
-        }
-    try:
-        with path.open("rb") as stream:
-            sniff = stream.read(FILE_BROWSER_SNIFF_BYTES)
-            if b"\x00" in sniff:
-                return {
-                    **base,
-                    "encoding": None,
-                    "is_binary": True,
-                    "content": None,
-                    "reason": "binary_file",
-                }
-            stream.seek(0)
-            raw = stream.read(FILE_BROWSER_MAX_BYTES + 1)
-    except OSError as exc:
-        return _build_error_response(path, _classify_oserror(exc))
-    if len(raw) > FILE_BROWSER_MAX_BYTES:
-        return {
-            **base,
-            "encoding": None,
-            "is_binary": False,
-            "content": None,
-            "reason": "file_too_large",
-        }
-    content, encoding = _decode_text_bytes(raw)
-    newline = _detect_newline(content)
-    content = content.replace("\r\n", "\n").replace("\r", "\n")
-    return {
-        **base,
-        "encoding": encoding,
-        "is_binary": False,
-        "content": content,
-        "revision": hashlib.sha256(raw).hexdigest(),
-        "newline": newline,
-        "reason": None,
     }
 
 

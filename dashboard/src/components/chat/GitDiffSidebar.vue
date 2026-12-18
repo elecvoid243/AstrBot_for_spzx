@@ -114,6 +114,7 @@ import type {
 import GitConflictPanel from "@/components/chat/GitConflictPanel.vue";
 import { classifyConflictReason } from "@/composables/parseSpcodeGitConflict";
 import { chatApi, chatGitApi, pluginExtensionApi, workspaceFileApi } from "@/api/v1";
+import { useAuthStore } from "@/stores/auth";
 import { useModuleI18n } from "@/i18n/composables";
 import GitDiffBodyContent from "@/components/chat/message_list_comps/GitDiffBodyContent.vue";
 import FileBrowserView from "@/components/chat/message_list_comps/FileBrowserView.vue";
@@ -3158,6 +3159,10 @@ async function onCherryPickSubmit(params: {
 const pullDialogOpen = ref(false);
 const pushDialogOpen = ref(false);
 const remoteUrlDialogOpen = ref(false);
+// Remote Git operations reach the network with the host's Git credentials,
+// so the core restricts pull, push and remote configuration to
+// administrators. Ordinary accounts get no remote write entry at all.
+const canManageRemote = computed(() => useAuthStore().role === "admin");
 // 2026-08-16: 已配置远端 (name + url) 列表, 供 GitRemoteUrlDialog
 // 展示与删除。打开对话框时加载; 设置/删除成功后重载。
 const remoteList = ref<SpcodeRemote[]>([]);
@@ -5603,7 +5608,7 @@ watch(
                  mirroring the bw-refresh button; the remote-URL gear
                  is the escape hatch for remote_not_found /
                  auth_required failures. -->
-            <span class="git-diff-sidebar-sync">
+            <span v-if="canManageRemote" class="git-diff-sidebar-sync">
               <button
                 type="button"
                 class="git-diff-sidebar-sync-btn"
@@ -6172,11 +6177,13 @@ watch(
              dialogs. 2026-08-13: push gained a confirmation dialog
              (remote / local branch / remote target branch). -->
         <GitPullDialog
+          v-if="canManageRemote"
           v-model="pullDialogOpen"
           :loading="gitRemoteSync.isPulling.value"
           @submit="onPullSubmit"
         />
         <GitPushDialog
+          v-if="canManageRemote"
           v-model="pushDialogOpen"
           :loading="gitRemoteSync.isPushing.value"
           :remotes="remoteNames"
@@ -6186,6 +6193,7 @@ watch(
           @submit="onPushSubmit"
         />
         <GitRemoteUrlDialog
+          v-if="canManageRemote"
           v-model="remoteUrlDialogOpen"
           :loading="gitRemoteSync.isSettingRemote.value"
           :remotes="remoteList"

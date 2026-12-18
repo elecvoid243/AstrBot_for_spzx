@@ -640,6 +640,36 @@ export type ChatGitMergeRequest = {
     squash?: boolean;
 };
 
+export type ChatGitPullRequest = {
+    umo: string;
+    worktree?: (string) | null;
+    remote?: string;
+    branch?: string;
+    ff_only?: boolean;
+    rebase?: boolean;
+};
+
+export type ChatGitPushRequest = {
+    umo: string;
+    worktree?: (string) | null;
+    remote?: string;
+    branch?: string;
+    remote_branch?: string;
+};
+
+export type ChatGitRemoteRemoveRequest = {
+    umo: string;
+    worktree?: (string) | null;
+    remote: string;
+};
+
+export type ChatGitRemoteSetUrlRequest = {
+    umo: string;
+    worktree?: (string) | null;
+    remote?: string;
+    url: string;
+};
+
 export type ChatGitResetRequest = {
     umo: string;
     worktree?: (string) | null;
@@ -4559,6 +4589,38 @@ export type PostChatGitTagCreateData = {
 export type PostChatGitTagCreateResponse = (SuccessEnvelope);
 
 export type PostChatGitTagCreateError = unknown;
+
+export type PostChatGitPullData = {
+    body: ChatGitPullRequest;
+};
+
+export type PostChatGitPullResponse = (SuccessEnvelope);
+
+export type PostChatGitPullError = unknown;
+
+export type PostChatGitPushData = {
+    body: ChatGitPushRequest;
+};
+
+export type PostChatGitPushResponse = (SuccessEnvelope);
+
+export type PostChatGitPushError = unknown;
+
+export type PostChatGitRemoteSetUrlData = {
+    body: ChatGitRemoteSetUrlRequest;
+};
+
+export type PostChatGitRemoteSetUrlResponse = (SuccessEnvelope);
+
+export type PostChatGitRemoteSetUrlError = unknown;
+
+export type PostChatGitRemoteRemoveData = {
+    body: ChatGitRemoteRemoveRequest;
+};
+
+export type PostChatGitRemoteRemoveResponse = (SuccessEnvelope);
+
+export type PostChatGitRemoteRemoveError = unknown;
 
 export type PostChatFileRestoreData = {
     body: ChatFileRestoreRequest;

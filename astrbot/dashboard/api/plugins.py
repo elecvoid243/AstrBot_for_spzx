@@ -460,10 +460,6 @@ SPCODE_CHAT_PATHS = {
     "code-check",
     "code-format",
     "btw",
-    "git-remote-set-url",
-    "git-remote-remove",
-    "git-pull",
-    "git-push",
 }
 
 

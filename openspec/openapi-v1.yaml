@@ -4051,6 +4051,77 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/Ok"
+  /api/v1/chat/git-pull:
+    post:
+      tags: [Chat]
+      summary: Pull a remote into the owned workspace
+      operationId: postChatGitPull
+      description: Administrator only. Requires the current account to own the persisted WebChat session or thread and its resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatGitPullRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/git-push:
+    post:
+      tags: [Chat]
+      summary: Push the current branch to a remote
+      operationId: postChatGitPush
+      description: Administrator only. Requires the current account to own the persisted WebChat session or thread and its resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatGitPushRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/git-remote-set-url:
+    post:
+      tags: [Chat]
+      summary: Add or update a Git remote URL
+      operationId: postChatGitRemoteSetUrl
+      description: Administrator only. Requires the current account to own the persisted WebChat session or thread and its resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatGitRemoteSetUrlRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/git-remote-remove:
+    post:
+      tags: [Chat]
+      summary: Remove a configured Git remote
+      operationId: postChatGitRemoteRemove
+      description: Administrator only. Requires the current account to own the persisted WebChat session or thread and its resolved project or worktree directory.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatGitRemoteRemoveRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
 
   /api/v1/chat/file-restore:
     post:
@@ -14543,6 +14614,43 @@ components:
         worktree: {type: string, nullable: true}
         tag: {type: string}
         rev: {type: string, default: HEAD}
+    ChatGitPullRequest:
+      type: object
+      required: [umo]
+      properties:
+        umo: {type: string}
+        worktree: {type: string, nullable: true}
+        remote: {type: string}
+        branch: {type: string}
+        ff_only: {type: boolean, default: false}
+        rebase: {type: boolean, default: false}
+
+    ChatGitPushRequest:
+      type: object
+      required: [umo]
+      properties:
+        umo: {type: string}
+        worktree: {type: string, nullable: true}
+        remote: {type: string}
+        branch: {type: string}
+        remote_branch: {type: string}
+
+    ChatGitRemoteSetUrlRequest:
+      type: object
+      required: [umo, url]
+      properties:
+        umo: {type: string}
+        worktree: {type: string, nullable: true}
+        remote: {type: string, default: origin}
+        url: {type: string}
+
+    ChatGitRemoteRemoveRequest:
+      type: object
+      required: [umo, remote]
+      properties:
+        umo: {type: string}
+        worktree: {type: string, nullable: true}
+        remote: {type: string}
 
     ChatFileRestoreRequest:
       type: object

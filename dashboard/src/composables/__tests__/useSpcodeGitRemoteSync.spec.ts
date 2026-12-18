@@ -13,13 +13,14 @@ vi.mock("../useSpcodeProjectStatus", () => ({
 
 const mockPost = vi.fn();
 const mockGet = vi.fn();
+const mockPluginPost = vi.fn();
 vi.mock("@/api/v1", () => ({
   chatGitApi: {
     post: (...args: unknown[]) => mockPost(...args),
     get: (...args: unknown[]) => mockGet(...args),
   },
   pluginExtensionApi: {
-    post: (...args: unknown[]) => mockPost(...args),
+    post: (...args: unknown[]) => mockPluginPost(...args),
     get: (...args: unknown[]) => mockGet(...args),
   },
 }));
@@ -41,6 +42,8 @@ function withSetup<T>(fn: () => T): T {
 describe("useSpcodeGitRemoteSync", () => {
   beforeEach(() => {
     mockPost.mockReset();
+    mockGet.mockReset();
+    mockPluginPost.mockReset();
   });
 
   it("pull() posts snake_case body and parses an updated pull", async () => {
@@ -70,7 +73,8 @@ describe("useSpcodeGitRemoteSync", () => {
     expect(isPulling.value).toBe(false);
     expect(r).toMatchObject({ ok: true, updated: true, mode: "rebase" });
     const [endpoint, body] = mockPost.mock.calls[0];
-    expect(endpoint).toBe("spcode/git-pull");
+    expect(endpoint).toBe("chat/git-pull");
+    expect(mockPluginPost).not.toHaveBeenCalled();
     expect(body).toMatchObject({
       umo: "umo-test",
       worktree: "D:/repo",
@@ -103,7 +107,7 @@ describe("useSpcodeGitRemoteSync", () => {
     }
   });
 
-  it("push() posts to git-push and parses set_upstream success", async () => {
+  it("push() posts to the core git-push and parses set_upstream success", async () => {
     mockPost.mockResolvedValueOnce({
       data: {
         status: "ok",
@@ -128,7 +132,8 @@ describe("useSpcodeGitRemoteSync", () => {
     expect(isPushing.value).toBe(false);
     expect(r).toMatchObject({ ok: true, pushed: true, setUpstream: true });
     const [endpoint, body] = mockPost.mock.calls[0];
-    expect(endpoint).toBe("spcode/git-push");
+    expect(endpoint).toBe("chat/git-push");
+    expect(mockPluginPost).not.toHaveBeenCalled();
     expect(body).toEqual({ umo: "umo-test" });
   });
 
@@ -157,7 +162,8 @@ describe("useSpcodeGitRemoteSync", () => {
       remotes: ["origin"],
     });
     const [endpoint, body] = mockPost.mock.calls[0];
-    expect(endpoint).toBe("spcode/git-remote-set-url");
+    expect(endpoint).toBe("chat/git-remote-set-url");
+    expect(mockPluginPost).not.toHaveBeenCalled();
     expect(body).toMatchObject({
       umo: "umo-test",
       url: "https://example.com/o/r.git",
@@ -205,7 +211,7 @@ describe("useSpcodeGitRemoteSync", () => {
     expect(config).toMatchObject({ params: { umo: "umo-test" } });
   });
 
-  it("removeRemote() POSTs spcode/git-remote-remove and parses result", async () => {
+  it("removeRemote() POSTs the core git-remote-remove and parses result", async () => {
     mockPost.mockResolvedValueOnce({
       data: {
         status: "ok",
@@ -223,7 +229,8 @@ describe("useSpcodeGitRemoteSync", () => {
     const r = await removeRemote("upstream");
     expect(r).toMatchObject({ ok: true, remote: "upstream", remotes: ["origin"] });
     const [endpoint, body] = mockPost.mock.calls[0];
-    expect(endpoint).toBe("spcode/git-remote-remove");
+    expect(endpoint).toBe("chat/git-remote-remove");
+    expect(mockPluginPost).not.toHaveBeenCalled();
     expect(body).toEqual({ umo: "umo-test", remote: "upstream" });
   });
 

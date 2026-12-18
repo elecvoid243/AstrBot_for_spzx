@@ -16,8 +16,22 @@ from typing import Any
 from astrbot.core.git_exec import (
     GIT_DEFAULT_TIMEOUT_SECONDS,
     GIT_PROBE_TIMEOUT_SECONDS,
+    GIT_REMOTE_TIMEOUT_SECONDS,
     GIT_STASH_TIMEOUT_SECONDS,
     run_git_async,
+)
+from astrbot.core.git_remote import (
+    classify_remote_error,
+    is_already_up_to_date,
+    is_everything_up_to_date,
+    is_valid_remote_name,
+    is_valid_remote_url,
+    mask_remote_url,
+    parse_upstream,
+    read_current_branch,
+    read_head_sha,
+    read_remote_url,
+    read_upstream,
 )
 from astrbot.core.git_workspace import GitWorkspace
 from astrbot.core.utils.astrbot_path import (
@@ -7514,6 +7528,712 @@ class WorkspaceGitService:
                 tag=tag,
                 rev=rev,
                 sha=sha,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+            )
+        )
+
+    @staticmethod
+    def _require_admin(role: str | None) -> None:
+        """Reject every non-administrator before any Git command runs.
+
+        Args:
+            role: Authenticated Dashboard account role.
+
+        Raises:
+            WorkspaceGitError: The account may not run remote Git operations.
+        """
+        if role != "admin":
+            raise WorkspaceGitError("Permission denied", 403)
+
+    async def pull(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        worktree: str | None = None,
+        body: Any = None,
+    ) -> GitHttpResult:
+        """Pull a remote into the owned workspace (administrator only).
+
+        Args:
+            owner: Authenticated account's stable resource owner.
+            role: Authenticated Dashboard account role.
+            umo: Exact ChatUI origin of the owned session.
+            worktree: Optional active worktree selection.
+            body: Request body with the optional remote, branch, ff_only
+                and rebase fields.
+
+        Returns:
+            The pull envelope describing the applied change.
+        """
+        started = time.monotonic()
+
+        def elapsed() -> int:
+            return int((time.monotonic() - started) * 1000)
+
+        def failure(reason: str, **fields: Any) -> GitHttpResult:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason=reason,
+                    elapsed_ms=elapsed(),
+                    pulled=False,
+                    updated=False,
+                    **fields,
+                )
+            )
+
+        self._require_admin(role)
+        if not isinstance(body, dict):
+            return failure("invalid_body")
+        ff_only = body.get("ff_only", False)
+        rebase = body.get("rebase", False)
+        if (
+            type(ff_only) is not bool
+            or type(rebase) is not bool
+            or (ff_only and rebase)
+        ):
+            return failure("invalid_body")
+        explicit_remote = body.get("remote")
+        explicit_branch = body.get("branch")
+        if explicit_remote is not None and not is_valid_remote_name(explicit_remote):
+            return failure("invalid_remote", remote=str(explicit_remote or ""))
+        if explicit_branch is not None and not _is_valid_ref_name(explicit_branch):
+            return failure("invalid_branch", branch=str(explicit_branch or ""))
+
+        root = await self._workspace_root(owner, role, umo, worktree)
+        directory = str(root)
+        reason, stderr = await self._probe_repo(root)
+        if reason is not None:
+            return failure(
+                reason,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr=stderr,
+            )
+        mode = "ff_only" if ff_only else ("rebase" if rebase else "merge")
+        operation = await self._detect_conflict_operation(root)
+        if operation is not None:
+            return failure(
+                "operation_in_progress",
+                mode=mode,
+                operation=operation,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+            )
+        status_result = await run_git_async(
+            root,
+            "-c",
+            "color.ui=never",
+            "status",
+            "--porcelain",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        if not status_result.get("ok"):
+            stderr_text = str(
+                status_result.get("stderr", "") or status_result.get("error", "")
+            )
+            return failure(
+                "git_error",
+                mode=mode,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr=stderr_text[:COMMIT_STDERR_TRUNCATE_BYTES],
+            )
+        if str(status_result.get("stdout", "")).strip():
+            return failure(
+                "worktree_dirty",
+                mode=mode,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr="working tree has uncommitted changes",
+            )
+
+        upstream = await read_upstream(root, self.config)
+        if explicit_remote is None:
+            if upstream is None:
+                return failure(
+                    "no_upstream",
+                    mode=mode,
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                )
+            remote, branch = parse_upstream(upstream)
+            pull_target_args: list[str] = []
+        else:
+            remote = explicit_remote
+            current_branch = await read_current_branch(root, self.config)
+            branch = explicit_branch or current_branch
+            if branch is None:
+                return failure(
+                    "detached_head",
+                    mode=mode,
+                    remote=remote,
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                )
+            exists, _, probe_error = await read_remote_url(root, remote, self.config)
+            if not exists:
+                return failure(
+                    "remote_not_found",
+                    mode=mode,
+                    remote=remote,
+                    branch=branch,
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                    stderr=probe_error[:COMMIT_STDERR_TRUNCATE_BYTES],
+                )
+            pull_target_args = [remote, branch]
+
+        before_sha = await read_head_sha(root, self.config)
+        args = ["-c", "color.ui=never", "pull", "--no-edit"]
+        if ff_only:
+            args.append("--ff-only")
+        elif rebase:
+            args.append("--rebase")
+        args.extend(pull_target_args)
+        result = await run_git_async(
+            root,
+            *args,
+            timeout=GIT_REMOTE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        stdout = str(result.get("stdout", ""))
+        stderr_text = str(result.get("stderr", "") or result.get("error", ""))
+        if not result.get("ok"):
+            operation = await self._detect_conflict_operation(root)
+            if operation == "rebase":
+                failure_reason = "rebase_conflict"
+            elif operation == "merge":
+                failure_reason = "merge_conflict"
+            else:
+                failure_reason = classify_remote_error(stderr_text, stdout)
+            conflicted_files: list[dict[str, str]] = []
+            if failure_reason in ("merge_conflict", "rebase_conflict"):
+                conflicted_files = await self._list_conflicted_files(root)
+            return failure(
+                failure_reason,
+                mode=mode,
+                remote=remote,
+                branch=branch,
+                before_sha=before_sha,
+                operation=operation,
+                conflicted_files=conflicted_files,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr=stderr_text[:COMMIT_STDERR_TRUNCATE_BYTES],
+            )
+
+        already = is_already_up_to_date(stdout, stderr_text)
+        after_sha = await read_head_sha(root, self.config)
+        files_touched: list[str] = []
+        if before_sha and after_sha and before_sha != after_sha:
+            files_result = await run_git_async(
+                root,
+                "diff",
+                "--name-only",
+                f"{before_sha}..{after_sha}",
+                timeout=GIT_PROBE_TIMEOUT_SECONDS,
+                config=self.config,
+            )
+            if files_result.get("ok"):
+                files_touched = [
+                    line
+                    for line in str(files_result.get("stdout", "")).splitlines()
+                    if line
+                ]
+
+        updated = bool(before_sha and after_sha and before_sha != after_sha)
+        new_upstream = await read_upstream(root, self.config)
+        combined = f"{stdout} {stderr_text}".lower()
+        fast_forward = "fast-forward" in combined
+
+        logger.info(
+            "git-pull: %s/%s (updated=%s, mode=%s, umo=%s)",
+            remote,
+            branch,
+            updated,
+            mode,
+            umo,
+        )
+        return GitHttpResult(
+            body=_make_envelope(
+                success=True,
+                elapsed_ms=elapsed(),
+                pulled=updated,
+                updated=updated,
+                mode=mode,
+                remote=remote,
+                branch=branch,
+                before_sha=before_sha,
+                after_sha=after_sha,
+                fast_forward=fast_forward,
+                files_touched=files_touched,
+                upstream=new_upstream,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr="" if not already else stderr_text,
+            )
+        )
+
+    async def push(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        worktree: str | None = None,
+        body: Any = None,
+    ) -> GitHttpResult:
+        """Push the current branch to a remote (administrator only).
+
+        Args:
+            owner: Authenticated account's stable resource owner.
+            role: Authenticated Dashboard account role.
+            umo: Exact ChatUI origin of the owned session.
+            worktree: Optional active worktree selection.
+            body: Request body with the optional remote, branch and
+                remote_branch fields.
+
+        Returns:
+            The push envelope describing the pushed refs.
+        """
+        started = time.monotonic()
+
+        def elapsed() -> int:
+            return int((time.monotonic() - started) * 1000)
+
+        def failure(reason: str, **fields: Any) -> GitHttpResult:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason=reason,
+                    elapsed_ms=elapsed(),
+                    pushed=False,
+                    **fields,
+                )
+            )
+
+        self._require_admin(role)
+        if not isinstance(body, dict):
+            return failure("invalid_body")
+        explicit_remote = body.get("remote")
+        explicit_branch = body.get("branch")
+        explicit_remote_branch = body.get("remote_branch")
+        if explicit_remote is not None and not is_valid_remote_name(explicit_remote):
+            return failure("invalid_remote", remote=str(explicit_remote or ""))
+        if explicit_branch is not None and not _is_valid_ref_name(explicit_branch):
+            return failure("invalid_branch", branch=str(explicit_branch or ""))
+        if explicit_remote_branch is not None and not _is_valid_ref_name(
+            explicit_remote_branch
+        ):
+            return failure(
+                "invalid_branch",
+                remote=str(explicit_remote or ""),
+                branch=str(explicit_branch or ""),
+            )
+
+        root = await self._workspace_root(owner, role, umo, worktree)
+        directory = str(root)
+        reason, stderr = await self._probe_repo(root)
+        if reason is not None:
+            return failure(
+                reason,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr=stderr,
+            )
+
+        operation = await self._detect_conflict_operation(root)
+        if operation is not None:
+            return failure(
+                "operation_in_progress",
+                operation=operation,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+            )
+
+        current_branch = await read_current_branch(root, self.config)
+        if current_branch is None:
+            return failure(
+                "detached_head",
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+            )
+
+        upstream = await read_upstream(root, self.config)
+        if upstream and explicit_remote is None and explicit_branch is None:
+            remote, branch = parse_upstream(upstream)
+            push_args = ["-c", "color.ui=never", "push"]
+            set_upstream = False
+        else:
+            remote = (
+                explicit_remote
+                if explicit_remote is not None
+                else (parse_upstream(upstream)[0] if upstream else "origin")
+            )
+            branch = explicit_branch or current_branch
+            assert isinstance(remote, str)
+            assert isinstance(branch, str)
+
+            exists, _, probe_error = await read_remote_url(root, remote, self.config)
+            if not exists:
+                return failure(
+                    "remote_not_found",
+                    remote=remote,
+                    branch=branch,
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                    stderr=probe_error[:COMMIT_STDERR_TRUNCATE_BYTES],
+                )
+
+            if explicit_branch is not None:
+                ref_result = await run_git_async(
+                    root,
+                    "rev-parse",
+                    "--verify",
+                    f"{branch}^{{commit}}",
+                    timeout=GIT_PROBE_TIMEOUT_SECONDS,
+                    config=self.config,
+                )
+                if not ref_result.get("ok"):
+                    return failure(
+                        "branch_not_found",
+                        remote=remote,
+                        branch=branch,
+                        directory=directory,
+                        umo=umo,
+                        worktree=directory,
+                        stderr=str(ref_result.get("stderr", ""))[
+                            :COMMIT_STDERR_TRUNCATE_BYTES
+                        ],
+                    )
+
+            push_args = ["-c", "color.ui=never", "push"]
+            set_upstream = upstream is None
+            if set_upstream:
+                push_args.append("-u")
+            if explicit_remote_branch is not None and explicit_remote_branch != branch:
+                push_args.extend([remote, f"{branch}:{explicit_remote_branch}"])
+            else:
+                push_args.extend([remote, branch])
+
+        result = await run_git_async(
+            root,
+            *push_args,
+            timeout=GIT_REMOTE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        stdout = str(result.get("stdout", ""))
+        stderr_text = str(result.get("stderr", "") or result.get("error", ""))
+        if not result.get("ok"):
+            failure_reason = classify_remote_error(stderr_text, stdout)
+            if (
+                "src refspec" in stderr_text.lower()
+                or "does not match any" in stderr_text.lower()
+            ):
+                failure_reason = "branch_not_found"
+            return failure(
+                failure_reason,
+                remote=remote,
+                branch=branch,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr=stderr_text[:COMMIT_STDERR_TRUNCATE_BYTES],
+            )
+
+        pushed = not is_everything_up_to_date(stdout, stderr_text)
+        local_sha = await read_head_sha(root, self.config)
+        new_upstream = await read_upstream(root, self.config)
+        actual_remote_branch = explicit_remote_branch or branch
+        remote_branch_label = f"{remote}/{actual_remote_branch}"
+
+        logger.info(
+            "git-push: %s -> %s (pushed=%s, set_upstream=%s, umo=%s)",
+            branch,
+            remote_branch_label,
+            pushed,
+            set_upstream,
+            umo,
+        )
+        return GitHttpResult(
+            body=_make_envelope(
+                success=True,
+                elapsed_ms=elapsed(),
+                pushed=pushed,
+                set_upstream=set_upstream,
+                remote=remote,
+                branch=branch,
+                remote_branch=remote_branch_label,
+                local_sha=local_sha,
+                upstream=new_upstream,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+            )
+        )
+
+    async def remote_set_url(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        worktree: str | None = None,
+        body: Any = None,
+    ) -> GitHttpResult:
+        """Add or update a remote URL (administrator only).
+
+        Args:
+            owner: Authenticated account's stable resource owner.
+            role: Authenticated Dashboard account role.
+            umo: Exact ChatUI origin of the owned session.
+            worktree: Optional active worktree selection.
+            body: Request body with the remote name and its URL.
+
+        Returns:
+            The remote configuration envelope.
+        """
+        started = time.monotonic()
+
+        def elapsed() -> int:
+            return int((time.monotonic() - started) * 1000)
+
+        def failure(reason: str, **fields: Any) -> GitHttpResult:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason=reason,
+                    elapsed_ms=elapsed(),
+                    configured=False,
+                    **fields,
+                )
+            )
+
+        self._require_admin(role)
+        if not isinstance(body, dict):
+            return failure("invalid_body")
+        remote = body.get("remote", "origin")
+        url = body.get("url")
+        if not is_valid_remote_name(remote):
+            return failure("invalid_remote", remote=str(remote or ""))
+        if not is_valid_remote_url(url):
+            return failure("invalid_url", remote=remote)
+        assert isinstance(remote, str)
+        assert isinstance(url, str)
+
+        root = await self._workspace_root(owner, role, umo, worktree)
+        directory = str(root)
+        reason, stderr = await self._probe_repo(root)
+        if reason is not None:
+            return failure(
+                reason,
+                remote=remote,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr=stderr,
+            )
+
+        exists, current_url, probe_error = await read_remote_url(
+            root, remote, self.config
+        )
+        if exists and current_url == url:
+            action = "unchanged"
+        else:
+            result = await run_git_async(
+                root,
+                "remote",
+                "add" if not exists else "set-url",
+                remote,
+                url,
+                timeout=GIT_DEFAULT_TIMEOUT_SECONDS,
+                config=self.config,
+            )
+            if not result.get("ok"):
+                stderr_text = str(
+                    result.get("stderr", "") or result.get("error", "") or probe_error
+                )
+                return failure(
+                    "git_error",
+                    remote=remote,
+                    url=url,
+                    directory=directory,
+                    umo=umo,
+                    worktree=directory,
+                    stderr=stderr_text[:COMMIT_STDERR_TRUNCATE_BYTES],
+                )
+            action = "added" if not exists else "updated"
+
+        remotes: list[str] = []
+        list_result = await run_git_async(
+            root,
+            "remote",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        if list_result.get("ok"):
+            remotes = [
+                line.strip()
+                for line in str(list_result.get("stdout", "")).splitlines()
+                if line.strip()
+            ]
+
+        logger.info(
+            "git-remote-set-url: %s %s (%s, umo=%s)",
+            remote,
+            mask_remote_url(url),
+            action,
+            umo,
+        )
+        return GitHttpResult(
+            body=_make_envelope(
+                success=True,
+                elapsed_ms=elapsed(),
+                configured=True,
+                action=action,
+                remote=remote,
+                url=url,
+                remotes=remotes,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+            )
+        )
+
+    async def remote_remove(
+        self,
+        *,
+        owner: str,
+        role: str | None,
+        umo: str,
+        worktree: str | None = None,
+        body: Any = None,
+    ) -> GitHttpResult:
+        """Remove a configured remote (administrator only).
+
+        Args:
+            owner: Authenticated account's stable resource owner.
+            role: Authenticated Dashboard account role.
+            umo: Exact ChatUI origin of the owned session.
+            worktree: Optional active worktree selection.
+            body: Request body with the remote name.
+
+        Returns:
+            The remote removal envelope with the remaining remote names.
+        """
+        started = time.monotonic()
+
+        def elapsed() -> int:
+            return int((time.monotonic() - started) * 1000)
+
+        def failure(reason: str, **fields: Any) -> GitHttpResult:
+            return GitHttpResult(
+                body=_make_envelope(
+                    success=False,
+                    reason=reason,
+                    elapsed_ms=elapsed(),
+                    removed=False,
+                    **fields,
+                )
+            )
+
+        self._require_admin(role)
+        if not isinstance(body, dict):
+            return failure("invalid_body")
+        remote = body.get("remote")
+        if not is_valid_remote_name(remote):
+            return failure("invalid_remote", remote=str(remote or ""))
+        assert isinstance(remote, str)
+
+        root = await self._workspace_root(owner, role, umo, worktree)
+        directory = str(root)
+        reason, stderr = await self._probe_repo(root)
+        if reason is not None:
+            return failure(
+                reason,
+                remote=remote,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr=stderr,
+            )
+
+        exists, _, probe_error = await read_remote_url(root, remote, self.config)
+        if not exists:
+            return failure(
+                "remote_not_found",
+                remote=remote,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr=probe_error[:COMMIT_STDERR_TRUNCATE_BYTES],
+            )
+
+        result = await run_git_async(
+            root,
+            "remote",
+            "remove",
+            remote,
+            timeout=GIT_DEFAULT_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        if not result.get("ok"):
+            stderr_text = str(result.get("stderr", "") or result.get("error", ""))
+            return failure(
+                classify_remote_error(stderr_text, str(result.get("stdout", ""))),
+                remote=remote,
+                directory=directory,
+                umo=umo,
+                worktree=directory,
+                stderr=stderr_text[:COMMIT_STDERR_TRUNCATE_BYTES],
+            )
+
+        remotes: list[str] = []
+        list_result = await run_git_async(
+            root,
+            "remote",
+            timeout=GIT_PROBE_TIMEOUT_SECONDS,
+            config=self.config,
+        )
+        if list_result.get("ok"):
+            remotes = [
+                line.strip()
+                for line in str(list_result.get("stdout", "")).splitlines()
+                if line.strip()
+            ]
+
+        logger.info(
+            "git-remote-remove: %s (remaining=%d, umo=%s)",
+            remote,
+            len(remotes),
+            umo,
+        )
+        return GitHttpResult(
+            body=_make_envelope(
+                success=True,
+                elapsed_ms=elapsed(),
+                removed=True,
+                remote=remote,
+                remotes=remotes,
                 directory=directory,
                 umo=umo,
                 worktree=directory,

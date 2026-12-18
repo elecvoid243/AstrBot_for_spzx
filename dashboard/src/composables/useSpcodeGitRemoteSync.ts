@@ -1,14 +1,16 @@
 // Author: elecvoid243 @ 2026-08-12
 // API doc: astrbot_plugin_spcode_toolkit docs/api/webapi-git-pull-push-remote-api.md
 //
-// Vue composable wrapping POST /spcode/git-pull, POST /spcode/git-push
-// and POST /spcode/git-remote-set-url. Stateless-mutation pattern
+// Vue composable wrapping POST /api/v1/chat/git-pull,
+// POST /api/v1/chat/git-push, POST /api/v1/chat/git-remote-set-url and
+// POST /api/v1/chat/git-remote-remove. Stateless-mutation pattern
 // mirroring useSpcodeGitMerge: one in-flight call per operation, a
 // busy ref per operation, reason codes surfaced verbatim for the
-// caller to classify.
+// caller to classify. Remote Git operations are administrator only,
+// so the core rejects them for ordinary accounts.
 
 import { ref, type Ref } from "vue";
-import { chatGitApi, pluginExtensionApi } from "@/api/v1";
+import { chatGitApi } from "@/api/v1";
 import { useSpcodeSession } from "@/composables/useSpcodeSession";
 import {
   parseSpcodeGitPull,
@@ -40,9 +42,9 @@ export interface UseSpcodeGitRemoteSync {
   setRemoteUrl: (
     params: SpcodeRemoteSetUrlParams,
   ) => Promise<SpcodeRemoteSetUrlResult>;
-  /** 2026-08-16: GET /spcode/git-remotes (name + url 列表)。 */
+  /** 2026-08-16: GET /api/v1/chat/git-remotes (name + url 列表)。 */
   listRemotes: () => Promise<SpcodeRemotesResult>;
-  /** 2026-08-16: POST /spcode/git-remote-remove。 */
+  /** 2026-08-16: POST /api/v1/chat/git-remote-remove。 */
   removeRemote: (remote: string) => Promise<SpcodeRemoteRemoveResult>;
   dispose: () => void;
 }
@@ -105,8 +107,8 @@ export function useSpcodeGitRemoteSync(): UseSpcodeGitRemoteSync {
     pullAbort = new AbortController();
     isPulling.value = true;
     try {
-      const resp = await pluginExtensionApi.post<unknown>(
-        "spcode/git-pull",
+      const resp = await chatGitApi.post<unknown>(
+        "chat/git-pull",
         {
           umo,
           ...(params.worktree ? { worktree: params.worktree } : {}),
@@ -137,8 +139,8 @@ export function useSpcodeGitRemoteSync(): UseSpcodeGitRemoteSync {
     pushAbort = new AbortController();
     isPushing.value = true;
     try {
-      const resp = await pluginExtensionApi.post<unknown>(
-        "spcode/git-push",
+      const resp = await chatGitApi.post<unknown>(
+        "chat/git-push",
         {
           umo,
           ...(params.worktree ? { worktree: params.worktree } : {}),
@@ -166,8 +168,8 @@ export function useSpcodeGitRemoteSync(): UseSpcodeGitRemoteSync {
     remoteAbort = new AbortController();
     isSettingRemote.value = true;
     try {
-      const resp = await pluginExtensionApi.post<unknown>(
-        "spcode/git-remote-set-url",
+      const resp = await chatGitApi.post<unknown>(
+        "chat/git-remote-set-url",
         {
           umo,
           ...(params.worktree ? { worktree: params.worktree } : {}),
@@ -215,8 +217,8 @@ export function useSpcodeGitRemoteSync(): UseSpcodeGitRemoteSync {
     removeAbort = new AbortController();
     isRemovingRemote.value = true;
     try {
-      const resp = await pluginExtensionApi.post<unknown>(
-        "spcode/git-remote-remove",
+      const resp = await chatGitApi.post<unknown>(
+        "chat/git-remote-remove",
         { umo, remote },
         { signal: removeAbort.signal },
       );

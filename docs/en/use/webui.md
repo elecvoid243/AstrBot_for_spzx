@@ -492,7 +492,7 @@ Write project rules in `AGENTS.md` at the project root. AstrBot uses the corresp
 
 Built-in file tools load `AGENTS.md` along each target path starting at the selected project root. Parent rules still apply, with the closest rule winning each conflict. Reads return newly discovered instructions alongside the file. A write, edit or deletion pauses when new instructions appear so the agent can review and resubmit. A multi-file patch pauses as a unit. After context compression, missing instructions reload on demand. Changes refresh the instructions and confirmed deletion retires them. A temporary read failure triggers a warning and uses a cached copy if available. Otherwise AstrBot skips that file and retries on next access. Shell and Python skip these subdirectory checks.
 
-If you use SPCode, upgrade AstrBot and SPCode together. SPCode still provides file previews and editing, the terminal, Git commits, merges and remote synchronization. Mixing the old plugin with the new core may cause compatibility problems.
+If you use SPCode, upgrade AstrBot and SPCode together. The workbench backend now runs in AstrBot core, so file, document, terminal and Git operations no longer need the plugin. SPCode keeps the code check and format actions and its LLM tools. Remote Git operations (pull, push and remote addresses) are administrator only. Mixing the old plugin with the new core may cause compatibility problems.
 
 | Previous entry or setting | Current action |
 | --- | --- |

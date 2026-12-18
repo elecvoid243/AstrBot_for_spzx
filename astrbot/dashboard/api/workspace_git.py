@@ -1002,3 +1002,99 @@ async def post_chat_git_tag_create(
     except WorkspaceGitError as exc:
         raise ApiError(exc.message, status_code=exc.status_code) from exc
     return _response(result)
+
+
+@router.post("/chat/git-pull")
+async def post_chat_git_pull(
+    request: Request,
+    payload: Any = Body(default=None),
+    umo: str | None = None,
+    worktree: str | None = None,
+    username: str = Depends(require_dashboard_user),
+    service: WorkspaceGitService = Depends(get_service),
+):
+    """Pull a remote into the owned workspace (administrator only)."""
+    effective_umo, effective_worktree = _write_request_target(payload, umo, worktree)
+    try:
+        result = await service.pull(
+            owner=username,
+            role=_role(request),
+            umo=effective_umo,
+            worktree=effective_worktree,
+            body=payload,
+        )
+    except WorkspaceGitError as exc:
+        raise ApiError(exc.message, status_code=exc.status_code) from exc
+    return _response(result)
+
+
+@router.post("/chat/git-push")
+async def post_chat_git_push(
+    request: Request,
+    payload: Any = Body(default=None),
+    umo: str | None = None,
+    worktree: str | None = None,
+    username: str = Depends(require_dashboard_user),
+    service: WorkspaceGitService = Depends(get_service),
+):
+    """Push the current branch to a remote (administrator only)."""
+    effective_umo, effective_worktree = _write_request_target(payload, umo, worktree)
+    try:
+        result = await service.push(
+            owner=username,
+            role=_role(request),
+            umo=effective_umo,
+            worktree=effective_worktree,
+            body=payload,
+        )
+    except WorkspaceGitError as exc:
+        raise ApiError(exc.message, status_code=exc.status_code) from exc
+    return _response(result)
+
+
+@router.post("/chat/git-remote-set-url")
+async def post_chat_git_remote_set_url(
+    request: Request,
+    payload: Any = Body(default=None),
+    umo: str | None = None,
+    worktree: str | None = None,
+    username: str = Depends(require_dashboard_user),
+    service: WorkspaceGitService = Depends(get_service),
+):
+    """Add or update a remote URL (administrator only)."""
+    effective_umo, effective_worktree = _write_request_target(payload, umo, worktree)
+    try:
+        result = await service.remote_set_url(
+            owner=username,
+            role=_role(request),
+            umo=effective_umo,
+            worktree=effective_worktree,
+            body=payload,
+        )
+    except WorkspaceGitError as exc:
+        raise ApiError(exc.message, status_code=exc.status_code) from exc
+    return _response(result)
+
+
+@router.post("/chat/git-remote-remove")
+async def post_chat_git_remote_remove(
+    request: Request,
+    payload: Any = Body(default=None),
+    umo: str | None = None,
+    worktree: str | None = None,
+    username: str = Depends(require_dashboard_user),
+    service: WorkspaceGitService = Depends(get_service),
+):
+    """Remove a configured remote (administrator only)."""
+    effective_umo, effective_worktree = _write_request_target(payload, umo, worktree)
+    try:
+        result = await service.remote_remove(
+            owner=username,
+            role=_role(request),
+            umo=effective_umo,
+            worktree=effective_worktree,
+            body=payload,
+        )
+    except WorkspaceGitError as exc:
+        raise ApiError(exc.message, status_code=exc.status_code) from exc
+    return _response(result)

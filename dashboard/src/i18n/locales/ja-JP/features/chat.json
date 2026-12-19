@@ -868,7 +868,7 @@
     "streamingHint": "ストリーミングを切り替える",
     "streamingOn": "ストリーミング",
     "streamingOff": "非ストリーミング",
-    "emptyThread": "やりたいことを書いてください。送信できるプロンプトに整えます。",
+    "emptyThread": "思いついたことを気軽に書いてください。プロ品質のプロンプトに整えます。",
     "fillHint": "入力欄に反映（Alt+Enter）",
     "fill": "入力欄に反映",
     "copy": "コピー",
@@ -879,6 +879,11 @@
     "loadFailed": "下書きの読み込みに失敗しました",
     "confirmDelete": "この下書きを削除しますか？この操作は元に戻せません。",
     "deleteFailed": "下書きの削除に失敗しました",
-    "windowBadge": "独立ウィンドウ"
+    "windowBadge": "独立ウィンドウ",
+    "enhancedPrompt": "整えられたプロンプト",
+    "generating": "プロンプトに整えています…",
+    "versionLabel": "第 {version} / {total} 版",
+    "previousVersion": "前の版",
+    "nextVersion": "次の版"
   }
 }

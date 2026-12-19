@@ -266,13 +266,7 @@
         </ul>
       </section>
     </transition>
-    <div v-if="draftMode" class="draft-mode-banner">
-      <span class="draft-mode-banner__label">
-        <v-icon size="14">mdi-auto-fix</v-icon>
-        {{ tm("draft.mode.banner") }}
-      </span>
-      <span class="draft-mode-banner__hint">{{ tm("draft.mode.exitHint") }}</span>
-    </div>
+    <slot name="draft-extension" />
     <div
       class="input-container"
       :class="{
@@ -284,19 +278,9 @@
         width: 'var(--chat-content-width, 80%)',
         maxWidth: 'var(--chat-content-max-width, 960px)',
         margin: '0 auto',
-        border: isDark
-          ? 'none'
-          : draftMode
-            ? '1px solid rgb(var(--v-theme-primary))'
-            : '1px solid #e0e0e0',
-        borderRadius: '24px',
-        boxShadow: isDark
-          ? draftMode
-            ? '0 0 0 2px rgba(var(--v-theme-primary), 0.18)'
-            : 'none'
-          : draftMode
-            ? '0 0 0 3px rgba(var(--v-theme-primary), 0.12), 0px 2px 8px rgba(0, 0, 0, 0.08)'
-            : '0px 2px 2px rgba(0, 0, 0, 0.1)',
+        border: isDark ? 'none' : '1px solid #e0e0e0',
+        borderRadius: draftMode ? '0 0 24px 24px' : '24px',
+        boxShadow: isDark ? 'none' : '0px 2px 2px rgba(0, 0, 0, 0.1)',
         backgroundColor: isDark ? '#2d2d2d' : '#fff',
         position: 'relative',
         transition: 'min-height 0.2s ease, padding 0.2s ease',
@@ -3756,47 +3740,25 @@ defineExpose({
   }
 }
 
-.draft-mode-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  width: var(--chat-content-width, 80%);
-  max-width: var(--chat-content-max-width, 960px);
-  margin: 0 auto 6px;
-  padding: 5px 10px;
-  border: 1px solid rgba(var(--v-theme-primary), 0.28);
-  border-radius: 10px;
-  background: rgba(var(--v-theme-primary), 0.08);
-  color: rgb(var(--v-theme-primary));
-  font-size: 11px;
-  line-height: 1.5;
-}
-
-.draft-mode-banner__label {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-weight: 700;
-}
-
-.draft-mode-banner__hint {
-  color: rgba(var(--v-theme-on-surface), 0.5);
-  white-space: nowrap;
+.input-container.is-draft-mode {
+  border-top: 0 !important;
+  border-top-left-radius: 0 !important;
+  border-top-right-radius: 0 !important;
 }
 
 .draft-mode-pill {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 8px;
+  gap: 5px;
+  height: 30px;
+  padding: 0 9px;
   border: 1px solid rgba(var(--v-theme-on-surface), 0.16);
   border-radius: 8px;
   background: transparent;
   color: rgba(var(--v-theme-on-surface), 0.68);
-  font-size: 10px;
-  line-height: 1;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.2;
   white-space: nowrap;
   cursor: pointer;
   transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;

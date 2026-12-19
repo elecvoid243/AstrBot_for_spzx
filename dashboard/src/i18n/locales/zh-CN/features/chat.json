@@ -2902,7 +2902,7 @@
     "streamingHint": "切换流式输出",
     "streamingOn": "流式",
     "streamingOff": "非流式",
-    "emptyThread": "描述你想完成的任务，我来帮你整理成可直接发送的提示词。",
+    "emptyThread": "随意描述你的想法，我来帮你整理成专业化的提示词",
     "fillHint": "填入输入框（Alt+Enter）",
     "fill": "填入输入框",
     "copy": "复制",
@@ -2913,6 +2913,11 @@
     "loadFailed": "加载草稿失败",
     "confirmDelete": "确定要删除这份草稿吗？此操作无法撤销。",
     "deleteFailed": "删除草稿失败",
-    "windowBadge": "独立浮窗"
+    "windowBadge": "独立浮窗",
+    "enhancedPrompt": "增强后的提示词",
+    "generating": "正在整理为提示词…",
+    "versionLabel": "第 {version} / {total} 版",
+    "previousVersion": "上一版",
+    "nextVersion": "下一版"
   }
 }

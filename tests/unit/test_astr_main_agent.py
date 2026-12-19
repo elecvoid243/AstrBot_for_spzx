@@ -3782,4 +3782,6 @@ async def test_prompt_draft_uses_dedicated_prompt_and_no_tools(
     await ama._ensure_persona_and_skills(req, {}, mock_context, mock_event)
 
     assert req.system_prompt == ama.PROMPT_DRAFT_SYSTEM_PROMPT
+    assert "Never ask the user a clarifying question" in req.system_prompt
+    assert "请提供更多信息，如xxx" in req.system_prompt
     assert req.func_tool is None

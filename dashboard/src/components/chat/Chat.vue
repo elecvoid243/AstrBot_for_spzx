@@ -1098,18 +1098,6 @@
         class="conversation-stack"
         :class="{ 'is-empty': isEmptyChat }"
       >
-        <DraftView
-          v-if="isDraftMode"
-          ref="draftViewRef"
-          :session-id="currSessionId || ''"
-          :is-dark="isDark"
-          :main-session="currentSession"
-          :initial-prompt="draft"
-          @fill="fillDraftPrompt"
-          @input-consumed="draft = ''"
-          @toggle-draft-mode="toggleDraftMode"
-          @busy-change="draftBusy = $event"
-        />
         <SubagentPages
           v-if="currSessionId"
           ref="subagentPagesRef"
@@ -1403,6 +1391,20 @@
               @clear-reply="replyTarget = null"
               @toggle-diff-sidebar="toggleGitDiffSidebar"
             >
+              <template #draft-extension>
+                <DraftView
+                  v-if="isDraftMode"
+                  ref="draftViewRef"
+                  :session-id="currSessionId || ''"
+                  :is-dark="isDark"
+                  :main-session="currentSession"
+                  :initial-prompt="draft"
+                  @fill="fillDraftPrompt"
+                  @input-consumed="draft = ''"
+                  @toggle-draft-mode="toggleDraftMode"
+                  @busy-change="draftBusy = $event"
+                />
+              </template>
               <template #above-status>
                 <GoalBar
                   v-if="currentGoal && !isReadonlySession && currSessionId"
@@ -5076,7 +5078,16 @@ async function handleComposerSend(skillNames: string[] = []) {
   }
   const text = draft.value.trim();
   if (!text) return;
-  const accepted = await draftViewRef.value?.sendPrompt(text);
+  const selection = getSelectedProviderSelection();
+  const configId = await inputRef.value?.prepareConfig();
+  if (!isDraftMode.value) return;
+  const accepted = await draftViewRef.value?.sendPrompt(text, {
+    configId,
+    selectedProvider: selection?.providerId || undefined,
+    selectedModel: selection?.modelName || undefined,
+    thinkingEffort: getCurrentThinkingEffort(),
+    enableStreaming: enableStreaming.value,
+  });
   if (accepted && draft.value.trim() === text) draft.value = "";
 }
 
@@ -5094,7 +5105,16 @@ async function handleComposerSystemCommand(command: string) {
     return;
   }
   if (!command.trim()) return;
-  const accepted = await draftViewRef.value?.sendPrompt(command);
+  const selection = getSelectedProviderSelection();
+  const configId = await inputRef.value?.prepareConfig();
+  if (!isDraftMode.value) return;
+  const accepted = await draftViewRef.value?.sendPrompt(command.trim(), {
+    configId,
+    selectedProvider: selection?.providerId || undefined,
+    selectedModel: selection?.modelName || undefined,
+    thinkingEffort: getCurrentThinkingEffort(),
+    enableStreaming: enableStreaming.value,
+  });
   if (accepted && draft.value.trim() === command.trim()) draft.value = "";
 }
 

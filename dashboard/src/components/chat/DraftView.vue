@@ -1,174 +1,128 @@
 <template>
   <section class="draft-view" :class="{ 'is-dark': isDark }">
-    <div class="draft-view__titlebar">
-      <span class="draft-view__window-title">
-        <v-icon size="16">mdi-auto-fix</v-icon>
-        {{ tm("draft.mode.windowTitle") }}
+    <header class="draft-view__head">
+      <span class="draft-view__title">
+        <span class="draft-view__spark">✦</span>
+        {{ tm("draft.mode.button") }}
       </span>
-      <span class="draft-view__window-badge">{{ tm("draft.windowBadge") }}</span>
+      <span v-if="displayedPrompt" class="draft-view__version">
+        {{ tm("draft.versionLabel", { version: displayedVersionNumber, total: promptVersions.length }) }}
+      </span>
+      <span class="draft-view__meta">{{ tm("draft.enhancedPrompt") }}</span>
       <button
         type="button"
-        class="draft-view__window-close"
+        class="draft-view__close draft-view__delete"
+        :title="tm('draft.delete')"
+        :aria-label="tm('draft.delete')"
+        :disabled="!activeDraftId || deleting || sending"
+        @click="deleteCurrentDraft"
+      >
+        <v-icon size="15">mdi-delete-outline</v-icon>
+      </button>
+      <button
+        type="button"
+        class="draft-view__close"
         :title="tm('draft.mode.exitHint')"
         :aria-label="tm('draft.mode.exitHint')"
         @click="emit('toggle-draft-mode')"
       >
-        <v-icon size="16">mdi-close</v-icon>
+        <v-icon size="15">mdi-close</v-icon>
       </button>
-    </div>
-    <header class="draft-view__header">
-      <div class="draft-view__picker">
-        <label class="draft-view__label" for="draft-thread-select">
-          {{ tm("draft.selectLabel") }}
-        </label>
-        <select
-          id="draft-thread-select"
-          class="draft-view__select"
-          :value="activeDraftId"
-          :disabled="loadingDrafts || creatingDraft"
-          :aria-label="tm('draft.selectLabel')"
-          @change="onDraftSelect"
-        >
-          <option v-if="!drafts.length" value="">
-            {{ tm("draft.empty") }}
-          </option>
-          <option
-            v-for="item in drafts"
-            :key="item.thread_id"
-            :value="item.thread_id"
-          >
-            {{ item.title?.trim() || tm("draft.untitled") }}
-          </option>
-        </select>
-        <button
-          type="button"
-          class="draft-view__action"
-          :disabled="creatingDraft || loadingDrafts"
-          @click="createDraft"
-        >
-          {{ tm("draft.new") }}
-        </button>
-        <button
-          type="button"
-          class="draft-view__action"
-          :disabled="!activeDraftId || deleting || sending"
-          @click="deleteCurrentDraft"
-        >
-          {{ tm("draft.delete") }}
-        </button>
-      </div>
-      <div class="draft-view__controls">
-        <ProviderModelMenu variant="input" />
-        <button
-          type="button"
-          class="draft-view__action draft-view__streaming"
-          :aria-pressed="enableStreaming"
-          :title="tm('draft.streamingHint')"
-          @click="enableStreaming = !enableStreaming"
-        >
-          <v-icon size="16">
-            {{
-              enableStreaming
-                ? "mdi-lightning-bolt"
-                : "mdi-lightning-bolt-outline"
-            }}
-          </v-icon>
-          {{
-            enableStreaming ? tm("draft.streamingOn") : tm("draft.streamingOff")
-          }}
-        </button>
-      </div>
     </header>
 
     <div v-if="loadingDrafts" class="draft-view__state">
-      <v-progress-circular indeterminate size="28" width="3" />
+      <v-progress-circular indeterminate size="24" width="3" />
     </div>
-    <div
-      v-else-if="loadError"
-      class="draft-view__state draft-view__state--error"
-    >
+    <div v-else-if="loadError" class="draft-view__state draft-view__state--error">
       {{ loadError }}
     </div>
-    <div v-else-if="!activeDraftId" class="draft-view__state">
-      {{ tm("draft.empty") }}
+    <div v-else-if="sending" class="draft-view__state draft-view__state--working">
+      {{ tm("draft.generating") }}
     </div>
-    <template v-else>
-      <div ref="messagesEl" class="draft-view__messages">
-        <div class="draft-view__messages-shell">
-          <div v-if="!messages.length" class="draft-view__empty">
-            {{ tm("draft.emptyThread") }}
-          </div>
-          <ChatMessageList
-            :messages="messages"
-            :session-id="activeDraftId"
-            :is-dark="isDark"
-            :is-streaming="sending"
-          />
-        </div>
-      </div>
-
-      <div v-if="latestAssistantPrompt" class="draft-view__result-actions">
+    <div v-else-if="displayedPrompt" class="draft-view__sheet">
+      <p>{{ displayedPrompt }}</p>
+      <div class="draft-view__sheet-foot">
         <button
           type="button"
           class="draft-view__fill"
           :title="tm('draft.fillHint')"
           @click="fillLatest"
         >
-          <v-icon size="16">mdi-keyboard-return</v-icon>
+          <v-icon size="15">mdi-keyboard-return</v-icon>
           {{ tm("draft.fill") }}
           <kbd>Alt+Enter</kbd>
         </button>
         <button type="button" class="draft-view__action" @click="copyLatest">
           {{ copied ? tm("draft.copied") : tm("draft.copy") }}
         </button>
+        <span v-if="promptVersions.length > 1" class="draft-view__versions">
+          <button
+            type="button"
+            :disabled="!hasPreviousPrompt"
+            :aria-label="tm('draft.previousVersion')"
+            @click="stepPrompt(-1)"
+          >
+            <v-icon size="15">mdi-chevron-left</v-icon>
+          </button>
+          <span>{{ displayedVersionNumber }} / {{ promptVersions.length }}</span>
+          <button
+            type="button"
+            :disabled="!hasNextPrompt"
+            :aria-label="tm('draft.nextVersion')"
+            @click="stepPrompt(1)"
+          >
+            <v-icon size="15">mdi-chevron-right</v-icon>
+          </button>
+        </span>
       </div>
+    </div>
+    <div v-else class="draft-view__empty">{{ tm("draft.emptyThread") }}</div>
 
-      <div class="draft-view__composer">
-        <ChatInput
-          :key="activeDraftId"
-          ref="chatInputRef"
-          v-model:prompt="draft"
-          :staged-images-url="stagedImagesUrl"
-          :staged-audio-url="stagedAudioUrl"
-          :staged-files="stagedNonImageFiles"
-          :failed-uploads="failedUploadViews"
-          :active-uploads="activeUploadViews"
-          :disabled="sending || selectionLoading"
-          :enable-streaming="enableStreaming"
-          :is-recording="isRecording"
-          :is-running="sending"
-          :session-id="activeDraftId"
-          :config-session-id="activeDraftId"
-          :persist-config-selection="true"
-          :current-session="mainSession"
-          :show-provider-selector="true"
-          :show-file-comments="false"
-          :show-workspace-chip="false"
-          :workspace-panel-open="false"
-          :minimal="true"
-          send-shortcut="enter"
-          :placeholder="tm('draft.placeholder')"
-          :draft-mode="true"
-          :show-draft-mode="true"
-          @toggle-draft-mode="emit('toggle-draft-mode')"
-          @send="sendFromChatInput"
-          @send-command="sendCommand"
-          @stop="stopDraft"
-          @toggle-streaming="enableStreaming = !enableStreaming"
-          @remove-image="removeImage"
-          @remove-audio="removeAudio"
-          @remove-file="removeFile"
-          @retry-failed-upload="retryFailedUpload"
-          @discard-failed-upload="discardFailedUpload"
-          @cancel-active-upload="cancelActiveUpload"
-          @start-recording="startRecording"
-          @stop-recording="stopRecording"
-          @paste-image="() => {}"
-          @file-select="() => {}"
-          @clear-reply="() => {}"
-        />
-      </div>
-    </template>
+    <div class="draft-view__composer">
+      <ChatInput
+        :key="activeDraftId"
+        ref="chatInputRef"
+        v-model:prompt="draft"
+        :staged-images-url="stagedImagesUrl"
+        :staged-audio-url="stagedAudioUrl"
+        :staged-files="stagedNonImageFiles"
+        :failed-uploads="failedUploadViews"
+        :active-uploads="activeUploadViews"
+        :disabled="sending || selectionLoading"
+        :enable-streaming="enableStreaming"
+        :is-recording="isRecording"
+        :is-running="sending"
+        :session-id="activeDraftId"
+        :config-session-id="activeDraftId"
+        :persist-config-selection="true"
+        :current-session="mainSession"
+        :show-provider-selector="true"
+        :show-file-comments="false"
+        :show-workspace-chip="false"
+        :workspace-panel-open="false"
+        :minimal="true"
+        send-shortcut="enter"
+        :placeholder="tm('draft.placeholder')"
+        :draft-mode="true"
+        :show-draft-mode="true"
+        @toggle-draft-mode="emit('toggle-draft-mode')"
+        @send="sendFromChatInput"
+        @send-command="sendCommand"
+        @stop="stopDraft"
+        @toggle-streaming="enableStreaming = !enableStreaming"
+        @remove-image="removeImage"
+        @remove-audio="removeAudio"
+        @remove-file="removeFile"
+        @retry-failed-upload="retryFailedUpload"
+        @discard-failed-upload="discardFailedUpload"
+        @cancel-active-upload="cancelActiveUpload"
+        @start-recording="startRecording"
+        @stop-recording="stopRecording"
+        @paste-image="() => {}"
+        @file-select="() => {}"
+        @clear-reply="() => {}"
+      />
+    </div>
   </section>
 </template>
 
@@ -207,9 +161,7 @@ import {
   type MessagePart,
 } from "@/composables/useMessages";
 import { useModuleI18n } from "@/i18n/composables";
-import ChatMessageList from "@/components/chat/ChatMessageList.vue";
 import ChatInput from "@/components/chat/ChatInput.vue";
-import ProviderModelMenu from "@/components/chat/ProviderModelMenu.vue";
 import { localProviderModelSelectionKey } from "@/composables/useProviderModelSelection";
 import { useMediaHandling } from "@/composables/useMediaHandling";
 import { useRecording } from "@/composables/useRecording";
@@ -227,6 +179,14 @@ interface DraftState {
   sending: boolean;
   abort: AbortController | null;
   generation: number;
+}
+
+interface DraftSendOptions {
+  configId?: string;
+  selectedProvider?: string;
+  selectedModel?: string;
+  thinkingEffort?: string;
+  enableStreaming?: boolean;
 }
 
 const props = defineProps<{
@@ -269,18 +229,44 @@ const activeState = computed(() =>
 const messages = computed(() => activeState.value?.messages ?? []);
 const sending = computed(() => activeState.value?.sending ?? false);
 watch(sending, (busy) => emit("busy-change", busy));
-const latestAssistantPrompt = computed(() => {
-  for (let index = messages.value.length - 1; index >= 0; index -= 1) {
-    const record = messages.value[index];
+const promptVersions = computed(() => {
+  const versions: string[] = [];
+  for (const record of messages.value) {
     if (record.content.type !== "bot") continue;
-    return record.content.message
+    const text = record.content.message
       .filter((part) => part.type === "plain")
       .map((part) => part.text || "")
       .join("")
       .trim();
+    if (text) versions.push(text);
   }
-  return "";
+  return versions;
 });
+const selectedPromptVersion = ref(-1);
+const displayedVersionIndex = computed(() => {
+  const count = promptVersions.value.length;
+  if (!count) return -1;
+  return selectedPromptVersion.value < 0
+    ? count - 1
+    : Math.min(count - 1, Math.max(0, selectedPromptVersion.value));
+});
+const displayedVersionNumber = computed(() => displayedVersionIndex.value + 1);
+const displayedPrompt = computed(
+  () => promptVersions.value[displayedVersionIndex.value] || "",
+);
+const hasPreviousPrompt = computed(() => displayedVersionIndex.value > 0);
+const hasNextPrompt = computed(
+  () =>
+    displayedVersionIndex.value >= 0 &&
+    displayedVersionIndex.value < promptVersions.value.length - 1,
+);
+
+function stepPrompt(delta: number) {
+  const next = displayedVersionIndex.value + delta;
+  if (next >= 0 && next < promptVersions.value.length) {
+    selectedPromptVersion.value = next;
+  }
+}
 
 // Draft model choices belong to this draft conversation, unlike the global
 // ordinary-chat selection owned by Chat.vue.
@@ -658,6 +644,7 @@ async function chooseDraft(threadId: string) {
   activeDraftId.value = threadId;
   rememberDraft(props.sessionId, threadId);
   draft.value = "";
+  selectedPromptVersion.value = -1;
   copied.value = false;
   selectionGeneration++;
   await Promise.all([loadDraftSelection(threadId), loadThread(threadId)]);
@@ -782,7 +769,7 @@ function buildOutgoingParts(text: string): MessagePart[] {
 async function sendDraftParts(
   parts: MessagePart[],
   threadId: string,
-  configId?: string,
+  options: DraftSendOptions = {},
 ) {
   const state = states.get(threadId);
   if (!state || state.sending || !parts.length) return;
@@ -814,11 +801,17 @@ async function sendDraftParts(
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           message: parts.map(partToPayload),
-          config_id: configId || undefined,
-          flags: buildChatRequestFlags(enableStreaming.value),
-          selected_provider: selectedProviderId.value || undefined,
-          selected_model: selectedModelName.value || undefined,
-          thinking_effort: chatInputRef.value?.getThinkingEffort() || undefined,
+          config_id: options.configId || undefined,
+          flags: buildChatRequestFlags(
+            options.enableStreaming ?? enableStreaming.value,
+          ),
+          selected_provider:
+            options.selectedProvider ?? (selectedProviderId.value || undefined),
+          selected_model:
+            options.selectedModel ?? (selectedModelName.value || undefined),
+          thinking_effort:
+            options.thinkingEffort ??
+            (chatInputRef.value?.getThinkingEffort() || undefined),
         }),
         signal: abort.signal,
       },
@@ -866,14 +859,21 @@ async function sendFromChatInput() {
   draft.value = "";
   emit("input-consumed");
   clearStaged({ revokeUrls: false });
-  await sendDraftParts(parts, threadId, configId);
+  await sendDraftParts(parts, threadId, { configId });
 }
 
-async function sendPrompt(text: string): Promise<boolean> {
+async function sendPrompt(
+  text: string,
+  options: DraftSendOptions = {},
+): Promise<boolean> {
   const threadId = activeDraftId.value;
   if (!threadId || sending.value || !text.trim()) return false;
-  draft.value = text.trim();
-  await sendFromChatInput();
+  selectedPromptVersion.value = -1;
+  await sendDraftParts(
+    [{ type: "plain", text: text.trim() }],
+    threadId,
+    options,
+  );
   return true;
 }
 
@@ -884,7 +884,7 @@ async function sendCommand(command: string) {
   await sendDraftParts(
     [{ type: "plain", text: command }],
     activeDraftId.value,
-    configId,
+    { configId },
   );
 }
 
@@ -905,14 +905,14 @@ async function stopDraft() {
 defineExpose({ sendPrompt, stopDraft });
 
 function fillLatest() {
-  if (!latestAssistantPrompt.value) return;
-  emit("fill", latestAssistantPrompt.value);
+  if (!displayedPrompt.value) return;
+  emit("fill", displayedPrompt.value);
 }
 
 async function copyLatest() {
-  if (!latestAssistantPrompt.value || !navigator.clipboard) return;
+  if (!displayedPrompt.value || !navigator.clipboard) return;
   try {
-    await navigator.clipboard.writeText(latestAssistantPrompt.value);
+    await navigator.clipboard.writeText(displayedPrompt.value);
     copied.value = true;
     window.setTimeout(() => {
       copied.value = false;
@@ -932,7 +932,7 @@ function onWindowKeydown(event: KeyboardEvent) {
   ) {
     return;
   }
-  if (!latestAssistantPrompt.value) return;
+  if (!displayedPrompt.value) return;
   event.preventDefault();
   event.stopPropagation();
   fillLatest();
@@ -1015,266 +1015,234 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+/* Option B: prompt draft is an inline extension attached above ChatInput. */
 .draft-view {
-  display: flex;
-  flex-direction: column;
-  flex: 1 1 auto;
-  min-height: 0;
-  width: 100%;
-  color: rgb(var(--v-theme-on-surface));
-}
-
-.draft-view__header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
+  display: block;
   width: var(--chat-content-width, 80%);
   max-width: var(--chat-content-max-width, 960px);
   margin: 0 auto;
-  padding: 16px 0 10px;
+  border: 1px solid #e0e0e0;
+  border-bottom: 0;
+  border-radius: 24px 24px 0 0;
+  background: #fff;
+  color: rgb(var(--v-theme-on-surface));
+  overflow: hidden;
 }
 
-.draft-view__picker,
-.draft-view__controls {
+.draft-view.is-dark {
+  border-color: rgba(255, 255, 255, 0.12);
+  background: #2d2d2d;
+}
+
+.draft-view__head {
   display: flex;
   align-items: center;
-  gap: 8px;
   flex-wrap: wrap;
+  gap: 7px;
+  padding: 11px 16px 0;
 }
 
-.draft-view__label {
-  font-size: 13px;
-  font-weight: 600;
-  color: rgba(var(--v-theme-on-surface), 0.72);
-}
-
-.draft-view__select {
-  min-width: 180px;
-  max-width: min(360px, 46vw);
-  padding: 5px 28px 5px 10px;
-  border: 1px solid rgba(var(--v-theme-on-surface), 0.16);
-  border-radius: 8px;
-  background: rgb(var(--v-theme-surface));
-  color: inherit;
-  font: inherit;
-}
-
-.draft-view__action,
-.draft-view__fill {
+.draft-view__title {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  border: 1px solid rgba(var(--v-theme-on-surface), 0.14);
-  border-radius: 8px;
-  padding: 5px 10px;
-  background: transparent;
   color: rgba(var(--v-theme-on-surface), 0.78);
-  font-size: 12px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.draft-view__spark {
+  font-size: 14px;
+  opacity: 0.55;
+}
+
+.draft-view__version {
+  color: rgba(var(--v-theme-on-surface), 0.5);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.draft-view__meta {
+  margin-left: auto;
+  color: rgba(var(--v-theme-on-surface), 0.38);
+  font-size: 10px;
+}
+
+.draft-view__close {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: rgba(var(--v-theme-on-surface), 0.56);
   cursor: pointer;
 }
 
-.draft-view__action:hover:not(:disabled),
-.draft-view__fill:hover {
-  border-color: rgba(var(--v-theme-primary), 0.55);
-  color: rgb(var(--v-theme-primary));
+.draft-view__close:hover {
+  background: rgba(var(--v-theme-on-surface), 0.08);
+  color: rgb(var(--v-theme-on-surface));
 }
 
-.draft-view__action:disabled {
-  opacity: 0.45;
+.draft-view__close:disabled {
+  opacity: 0.3;
   cursor: default;
+}
+
+.draft-view__delete:hover:not(:disabled) {
+  color: rgb(var(--v-theme-error));
 }
 
 .draft-view__state {
   display: flex;
   align-items: center;
   justify-content: center;
-  flex: 1 1 auto;
-  min-height: 160px;
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  min-height: 88px;
+  padding: 16px;
+  color: rgba(var(--v-theme-on-surface), 0.56);
+  font-size: 12px;
+}
+
+.draft-view__state--working {
+  color: rgba(var(--v-theme-on-surface), 0.56);
+  font-size: 12px;
 }
 
 .draft-view__state--error {
   color: rgb(var(--v-theme-error));
 }
 
-.draft-view__messages {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 4px 0 12px;
-  scrollbar-gutter: stable;
-}
-
-.draft-view__messages-shell {
-  width: var(--chat-content-width, 80%);
-  max-width: var(--chat-content-max-width, 960px);
-  margin: 0 auto;
-}
-
 .draft-view__empty {
-  padding: 56px 16px;
+  padding: 22px 16px 18px;
   text-align: center;
-  color: rgba(var(--v-theme-on-surface), 0.55);
-  font-size: 13px;
+  color: rgba(var(--v-theme-on-surface), 0.5);
+  font-size: 12px;
 }
 
-.draft-view__result-actions {
+.draft-view__sheet {
+  position: relative;
+  margin: 8px 14px 12px;
+  padding: 14px 15px 12px 26px;
+  border: 1px solid rgba(var(--v-theme-on-surface), 0.08);
+  border-radius: 14px;
+  background: rgba(var(--v-theme-on-surface), 0.025);
+}
+
+.draft-view__sheet:before {
+  content: "“";
+  position: absolute;
+  left: 8px;
+  top: 2px;
+  color: rgba(var(--v-theme-on-surface), 0.14);
+  font-family: Georgia, serif;
+  font-size: 34px;
+  line-height: 1;
+}
+
+.draft-view__sheet p {
+  max-height: 220px;
+  margin: 0;
+  overflow-y: auto;
+  color: rgb(var(--v-theme-on-surface));
+  font-size: 13px;
+  line-height: 1.75;
+  white-space: pre-wrap;
+}
+
+.draft-view__sheet-foot {
   display: flex;
   align-items: center;
   gap: 8px;
-  width: var(--chat-content-width, 80%);
-  max-width: var(--chat-content-max-width, 960px);
-  margin: 0 auto;
-  padding: 0 0 8px;
+  margin-top: 11px;
 }
 
 .draft-view__fill {
-  border-color: rgba(var(--v-theme-primary), 0.4);
-  color: rgb(var(--v-theme-primary));
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid rgba(var(--v-theme-on-surface), 0.14);
+  border-radius: 8px;
+  padding: 5px 10px;
+  background: rgba(var(--v-theme-on-surface), 0.06);
+  color: rgba(var(--v-theme-on-surface), 0.76);
+  font-size: 12px;
   font-weight: 600;
+  cursor: pointer;
+}
+
+.draft-view__fill:hover {
+  background: rgba(var(--v-theme-on-surface), 0.09);
 }
 
 .draft-view__fill kbd {
   border: 1px solid currentColor;
   border-radius: 4px;
   padding: 0 4px;
-  font-size: 10px;
-  line-height: 16px;
-  opacity: 0.75;
+  font-size: 9px;
+  line-height: 15px;
+  opacity: 0.65;
 }
 
-.draft-view__composer {
-  flex: 0 0 auto;
-  padding: 0 0 12px;
-}
-
-.draft-view__composer :deep(.input-area) {
-  border-top: 0;
-}
-
-/* Floating prompt-draft window: sits above the still-visible chat page. */
-.draft-view {
-  position: fixed;
-  top: 72px;
-  right: 24px;
-  z-index: 1400;
-  width: min(520px, calc(100vw - 48px));
-  max-height: min(72vh, 640px);
-  min-height: 180px;
-  border: 1px solid rgba(var(--v-theme-primary), 0.45);
-  border-top: 3px solid rgb(var(--v-theme-primary));
-  border-radius: 16px;
-  background: var(--chat-page-bg, rgb(var(--v-theme-surface)));
-  box-shadow:
-    0 20px 56px rgba(18, 27, 48, 0.22),
-    0 0 0 4px rgba(var(--v-theme-primary), 0.08);
-  overflow: hidden;
-}
-
-.draft-view__titlebar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: 0 0 auto;
-  padding: 10px 14px 2px;
-}
-
-.draft-view__window-title {
+.draft-view__action {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  color: rgb(var(--v-theme-primary));
-  font-size: 13px;
-  font-weight: 800;
-}
-
-.draft-view__window-badge {
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: rgba(var(--v-theme-primary), 0.1);
-  color: rgb(var(--v-theme-primary));
-  font-size: 10px;
-  font-weight: 700;
-}
-
-.draft-view__window-close {
-  display: inline-grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  margin-left: auto;
-  padding: 0;
-  border: 0;
+  gap: 4px;
+  border: 1px solid rgba(var(--v-theme-on-surface), 0.14);
   border-radius: 8px;
+  padding: 5px 10px;
   background: transparent;
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: rgba(var(--v-theme-on-surface), 0.72);
+  font-size: 12px;
   cursor: pointer;
 }
 
-.draft-view__window-close:hover {
-  background: rgba(var(--v-theme-on-surface), 0.08);
+.draft-view__action:hover {
+  background: rgba(var(--v-theme-on-surface), 0.05);
+}
+
+.draft-view__versions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+  color: rgba(var(--v-theme-on-surface), 0.5);
+  font-size: 10px;
+}
+
+.draft-view__versions button {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: rgba(var(--v-theme-on-surface), 0.62);
+  cursor: pointer;
+}
+
+.draft-view__versions button:disabled {
+  opacity: 0.25;
+  cursor: default;
+}
+
+.draft-view__versions button:hover:not(:disabled) {
+  background: rgba(var(--v-theme-on-surface), 0.07);
   color: rgb(var(--v-theme-on-surface));
 }
 
-.draft-view .draft-view__header {
-  width: 100%;
-  max-width: none;
-  margin: 0;
-  padding: 4px 14px 8px;
-  gap: 8px;
-  align-items: center;
-}
-
-.draft-view .draft-view__picker {
-  flex: 1 1 260px;
-  min-width: 0;
-  flex-wrap: nowrap;
-  gap: 5px;
-}
-
-.draft-view .draft-view__label {
-  display: none;
-}
-
-.draft-view .draft-view__select {
-  flex: 1 1 auto;
-  min-width: 0;
-  max-width: none;
-}
-
-.draft-view .draft-view__controls {
-  flex: 0 0 auto;
-  gap: 5px;
-}
-
-.draft-view .draft-view__messages {
-  padding: 2px 14px 8px;
-}
-
-.draft-view .draft-view__messages-shell {
-  width: 100%;
-  max-width: none;
-}
-
-.draft-view .draft-view__result-actions {
-  width: 100%;
-  max-width: none;
-  padding: 0 14px 10px;
-}
-
-/* The shared main composer is the only visible input for draft mode. */
+/* The shared main ChatInput is the only visible input. */
 .draft-view__composer {
   display: none;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 768px) {
   .draft-view {
-    top: 64px;
-    right: 12px;
-    width: calc(100vw - 24px);
-    max-height: 68vh;
+    width: calc(100% - 20px);
+    max-width: none;
   }
 }
 </style>

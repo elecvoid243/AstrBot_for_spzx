@@ -2869,7 +2869,7 @@
     "streamingHint": "Toggle streaming",
     "streamingOn": "Streaming",
     "streamingOff": "Non-streaming",
-    "emptyThread": "Describe the task you want to accomplish and I will turn it into a ready-to-send prompt.",
+    "emptyThread": "Describe your idea freely and I will turn it into a professional prompt.",
     "fillHint": "Fill the input box (Alt+Enter)",
     "fill": "Fill input",
     "copy": "Copy",
@@ -2880,6 +2880,11 @@
     "loadFailed": "Failed to load drafts",
     "confirmDelete": "Delete this draft? This action cannot be undone.",
     "deleteFailed": "Failed to delete draft",
-    "windowBadge": "Floating window"
+    "windowBadge": "Floating window",
+    "enhancedPrompt": "Enhanced prompt",
+    "generating": "Polishing into a prompt…",
+    "versionLabel": "Version {version} of {total}",
+    "previousVersion": "Previous version",
+    "nextVersion": "Next version"
   }
 }

@@ -64,9 +64,13 @@ it("shows a live timer below the newest message while the agent runs", async () 
     expect(wrapper.get(".message-stack").element.lastElementChild).toBe(
       wrapper.get(".run-timer-row").element,
     );
-    // The dot is gone: the label itself carries the heartbeat and an ellipsis.
+    // The dot is gone: the label itself carries the heartbeat and a
+    // three-dot ellipsis that appears from left to right.
     expect(wrapper.find(".run-timer-dot").exists()).toBe(false);
-    expect(wrapper.get(".run-timer-label").text()).toMatch(/(?:……|\.\.\.)$/);
+    expect(wrapper.get(".run-timer-label").text()).toMatch(/\.\.\.$/);
+    expect(
+      wrapper.findAll(".run-timer-ellipsis-dot").map((dot) => dot.text()),
+    ).toEqual([".", ".", "."]);
     await vi.advanceTimersByTimeAsync(1500);
     expect(wrapper.get(".run-timer-duration").text()).toBe("1.5s");
     await wrapper.setProps({ isStreaming: false });
@@ -190,6 +194,9 @@ it("keeps the run timer readout on the chat body font size", () => {
   );
   expect(styles).toMatch(
     /\.run-timer-label\s*\{[^}]*animation:\s*run-timer-flow/,
+  );
+  expect(styles).toMatch(
+    /\.run-timer-ellipsis-dot\s*\{[^}]*animation:\s*run-timer-ellipsis-dot/,
   );
   expect(styles).not.toMatch(/\.run-timer-dot\b/);
 });

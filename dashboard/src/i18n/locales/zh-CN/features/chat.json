@@ -847,7 +847,7 @@
     "userMessageRelayed": "未送达子代理 · 已转达主 Agent"
   },
   "agentWork": {
-    "running": "执行中……",
+    "running": "执行中",
     "worked": "已完成",
     "workedFor": "已完成 {duration}"
   },

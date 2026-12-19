@@ -751,7 +751,7 @@
     "userMessageRelayed": "Не доставлено субагенту · передано основному агенту"
   },
   "agentWork": {
-    "running": "Выполняется...",
+    "running": "Выполняется",
     "worked": "Работал",
     "workedFor": "Работал {duration}"
   },

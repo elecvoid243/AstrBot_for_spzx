@@ -165,7 +165,7 @@
               <details class="context-diagnostics"><summary>{{ tm("progress.contextDiagnostics") }}</summary><p class="text-caption">{{ item.context.invocation_id }} · {{ item.context.receipt_id }}</p></details>
               <p v-if="item.context.observation.truncated" class="text-warning">{{ tm("progress.contextTruncated", { limit: item.context.observation.limit, length: item.context.observation.original_length }) }}</p>
               <details v-for="(message, index) in item.context.observation.value.messages ?? []" :key="index" class="mt-2">
-                <summary>{{ tm(`progress.messageRoles.${message.role}`) }} · {{ index + 1 }}</summary>
+                <summary>{{ tm(`progress.messageRoles.${message.role}`) }} · {{ Number(index) + 1 }}</summary>
                 <MarkdownMessagePart v-if="typeof message.content === 'string'" :content="message.content" :refs="null" :is-dark="isDark" :custom-html-tags="CHAT_MARKDOWN_CUSTOM_TAGS" :is-streaming="false" />
                 <template v-else-if="Array.isArray(message.content)">
                   <template v-for="(part, partIndex) in message.content" :key="partIndex">

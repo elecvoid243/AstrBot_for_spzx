@@ -69,7 +69,7 @@ describe("useSpcodeFileBinary — shell", () => {
 
   it("fetchBinary() emits a GET with responseType=blob and expected params", async () => {
     mockGet.mockResolvedValueOnce(
-      okBlob(new Uint8Array([0x25, 0x50, 0x44, 0x46]), {
+      okBlob(new Uint8Array([0x25, 0x50, 0x44, 0x46]).buffer, {
         "content-type": "application/pdf",
         etag: 'W/"m1"',
         "content-disposition": 'attachment; filename="doc.pdf"',
@@ -96,7 +96,7 @@ describe("useSpcodeFileBinary — shell", () => {
 
   it("detects image kind from content-disposition filename (case-insensitive)", async () => {
     mockGet.mockResolvedValueOnce(
-      okBlob(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+      okBlob(new Uint8Array([0x89, 0x50, 0x4e, 0x47]).buffer, {
         "content-type": "image/png",
         "content-disposition": 'inline; filename="Logo.PNG"',
       }),
@@ -110,7 +110,7 @@ describe("useSpcodeFileBinary — shell", () => {
 
   it("passes ref and worktree params when provided", async () => {
     mockGet.mockResolvedValueOnce(
-      okBlob(new Uint8Array([0x25, 0x50, 0x44, 0x46]), {
+      okBlob(new Uint8Array([0x25, 0x50, 0x44, 0x46]).buffer, {
         "content-type": "application/pdf",
       }),
     );
@@ -132,7 +132,7 @@ describe("useSpcodeFileBinary — shell", () => {
   it("sends If-None-Match on second call and treats 304 as notModified", async () => {
     mockGet
       .mockResolvedValueOnce(
-        okBlob(new Uint8Array([0x25, 0x50, 0x44, 0x46]), {
+        okBlob(new Uint8Array([0x25, 0x50, 0x44, 0x46]).buffer, {
           "content-type": "application/pdf",
           etag: 'W/"m1"',
         }),
@@ -186,7 +186,7 @@ describe("useSpcodeFileBinary — shell", () => {
 
   it("invalidateAll() clears caches and etag map (next call omits If-None-Match)", async () => {
     mockGet.mockResolvedValue(
-      okBlob(new Uint8Array([0x25, 0x50, 0x44, 0x46]), {
+      okBlob(new Uint8Array([0x25, 0x50, 0x44, 0x46]).buffer, {
         "content-type": "application/pdf",
         etag: 'W/"m1"',
       }),

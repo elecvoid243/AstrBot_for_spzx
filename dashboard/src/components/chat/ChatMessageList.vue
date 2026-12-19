@@ -789,7 +789,7 @@
             role="status"
             aria-live="off"
           >
-            <span class="run-timer-label">{{ tm("agentWork.running") }}</span>
+            <span class="run-timer-label">{{ tm("agentWork.running") }}<span class="run-timer-ellipsis" aria-hidden="true"><span v-for="dot in 3" :key="dot" class="run-timer-ellipsis-dot">.</span></span></span>
             <span class="run-timer-duration">{{ runElapsedLabel }}</span>
           </div>
         </div>
@@ -3055,6 +3055,23 @@ function formatDuration(seconds: number) {
   animation: run-timer-flow 1.8s linear infinite;
 }
 
+.run-timer-ellipsis {
+  -webkit-text-fill-color: currentColor;
+}
+
+.run-timer-ellipsis-dot {
+  opacity: 0;
+  animation: run-timer-ellipsis-dot 1.2s linear infinite;
+}
+
+.run-timer-ellipsis-dot:nth-child(2) {
+  animation-delay: 0.4s;
+}
+
+.run-timer-ellipsis-dot:nth-child(3) {
+  animation-delay: 0.8s;
+}
+
 .run-timer-duration {
   flex: 0 0 auto;
   font-weight: 600;
@@ -3070,6 +3087,17 @@ function formatDuration(seconds: number) {
   }
 }
 
+@keyframes run-timer-ellipsis-dot {
+  0%,
+  33.333% {
+    opacity: 1;
+  }
+  33.334%,
+  100% {
+    opacity: 0;
+  }
+}
+
 @media (max-width: 760px) {
   .run-timer-row {
     margin-top: -10px;
@@ -3081,6 +3109,11 @@ function formatDuration(seconds: number) {
     animation: none;
     background-image: none;
     -webkit-text-fill-color: currentColor;
+  }
+
+  .run-timer-ellipsis-dot {
+    animation: none;
+    opacity: 1;
   }
 }
 

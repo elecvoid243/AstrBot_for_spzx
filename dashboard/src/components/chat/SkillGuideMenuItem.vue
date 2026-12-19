@@ -108,7 +108,7 @@
           hide-details
           inset
           data-test="skill-guide-show-all"
-          @update:model-value="guide.setShowAll"
+          @update:model-value="(value) => guide.setShowAll(Boolean(value))"
         />
       </div>
 

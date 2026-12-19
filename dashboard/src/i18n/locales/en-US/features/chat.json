@@ -847,7 +847,7 @@
     "userMessageRelayed": "Not delivered to the subagent · relayed to the main agent"
   },
   "agentWork": {
-    "running": "Working...",
+    "running": "Working",
     "worked": "Worked",
     "workedFor": "Worked for {duration}"
   },

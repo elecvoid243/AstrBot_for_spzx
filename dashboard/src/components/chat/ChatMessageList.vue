@@ -2888,11 +2888,12 @@ function formatDuration(seconds: number) {
 /* 2026-10-08 (elecvoid243): the rail is a fixed 20 px column so rows never
    shift. 2026-10-18: it now holds ONLY the turn-activity mark; the injection
    marker moved to the bubble head, so it can never push the thinking ring
-   onto the next line. The top offset starts the mark on the bubble's first
-   line instead of the row's edge: the bubble's 10 px padding plus optical
-   centring in a 26 px line needs 14 px for an 18 px mark. The first block's
-   own top margin is zeroed below, so the waiting line, a reasoning header,
-   and plain text all start at that same 10 px — one offset keeps the mark on
+   onto the next line. The top offset centres the 18 px mark in the bubble's
+   first line: 10 px top padding + half of its 1.65 line-height − 9 px half
+   the mark = 1 px + 0.825 × the chat body font size. It follows that font
+   size setting rather than a fixed pixel offset. The first block's own top
+   margin is zeroed below, so the waiting line, a reasoning header, and plain
+   text all start at that same 10 px — one offset keeps the mark centred on
    any of them. */
 .message-rail {
   flex: 0 0 20px;
@@ -2900,7 +2901,7 @@ function formatDuration(seconds: number) {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding-top: 14px;
+  padding-top: calc(var(--chat-body-font-size, 0.9375rem) * 0.825 + 1px);
 }
 
 /* A block that opens the bubble needs no top margin: the bubble's 10 px
@@ -3436,6 +3437,10 @@ function formatDuration(seconds: number) {
 
   .message-bubble {
     padding: 9px 12px;
+  }
+
+  .message-rail {
+    padding-top: calc(var(--chat-body-font-size, 0.9375rem) * 0.825);
   }
 
   .message-bubble.user {

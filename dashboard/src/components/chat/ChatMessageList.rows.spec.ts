@@ -64,13 +64,17 @@ it("shows a live timer below the newest message while the agent runs", async () 
     expect(wrapper.get(".message-stack").element.lastElementChild).toBe(
       wrapper.get(".run-timer-row").element,
     );
-    // The dot is gone: the label itself carries the heartbeat and a
-    // three-dot ellipsis that appears from left to right.
+    // The old pulse dot is gone: the label carries the heartbeat and
+    // three independent SVG icons that light up from left to right.
     expect(wrapper.find(".run-timer-dot").exists()).toBe(false);
-    expect(wrapper.get(".run-timer-label").text()).toMatch(/\.\.\.$/);
-    expect(
-      wrapper.findAll(".run-timer-ellipsis-dot").map((dot) => dot.text()),
-    ).toEqual([".", ".", "."]);
+    const ellipsis = wrapper.get(".run-timer-ellipsis");
+    const dots = wrapper.findAll(".run-timer-ellipsis-dot");
+    expect(ellipsis.text()).toBe("");
+    expect(dots).toHaveLength(3);
+    for (const dot of dots) {
+      expect(dot.element.tagName.toLowerCase()).toBe("svg");
+      expect(dot.find("circle").exists()).toBe(true);
+    }
     await vi.advanceTimersByTimeAsync(1500);
     expect(wrapper.get(".run-timer-duration").text()).toBe("1.5s");
     await wrapper.setProps({ isStreaming: false });
@@ -189,14 +193,26 @@ it("keeps the run timer readout on the chat body font size", () => {
   expect(styles).toMatch(
     /\.run-timer-label\s*\{[^}]*color:\s*rgb\(var\(--v-theme-primary\)/,
   );
-  expect(styles).toMatch(
-    /\.run-timer-label\s*\{[^}]*background-clip:\s*text/,
-  );
+  expect(styles).toMatch(/\.run-timer-label\s*\{[^}]*background-clip:\s*text/);
   expect(styles).toMatch(
     /\.run-timer-label\s*\{[^}]*animation:\s*run-timer-flow/,
   );
+  expect(styles).toMatch(/\.run-timer-label\s*\{[^}]*display:\s*inline-flex/);
+  expect(styles).toMatch(/\.run-timer-label\s*\{[^}]*align-items:\s*center/);
   expect(styles).toMatch(
-    /\.run-timer-ellipsis-dot\s*\{[^}]*animation:\s*run-timer-ellipsis-dot/,
+    /\.run-timer-ellipsis\s*\{[^}]*display:\s*inline-flex/,
+  );
+  expect(styles).toMatch(/\.run-timer-ellipsis\s*\{[^}]*align-items:\s*center/);
+  expect(styles).toMatch(/\.run-timer-ellipsis\s*\{[^}]*height:\s*1\.4em/);
+  expect(styles).toMatch(/\.run-timer-ellipsis-dot\s*\{[^}]*width:\s*0\.285em/);
+  expect(styles).toMatch(
+    /\.run-timer-ellipsis-dot\s*\{[^}]*height:\s*0\.285em/,
+  );
+  expect(styles).toMatch(
+    /\.run-timer-ellipsis-dot\s*\{[^}]*fill:\s*currentColor/,
+  );
+  expect(styles).toMatch(
+    /\.run-timer-ellipsis-dot\s*\{[^}]*animation:\s*run-timer-ellipsis-dot\s+1\.2s\s+ease-in-out/,
   );
   expect(styles).not.toMatch(/\.run-timer-dot\b/);
 });

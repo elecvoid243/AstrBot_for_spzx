@@ -789,7 +789,21 @@
             role="status"
             aria-live="off"
           >
-            <span class="run-timer-label">{{ tm("agentWork.running") }}<span class="run-timer-ellipsis" aria-hidden="true"><span v-for="dot in 3" :key="dot" class="run-timer-ellipsis-dot">.</span></span></span>
+            <span class="run-timer-label">
+              <span class="run-timer-label-text">{{
+                tm("agentWork.running")
+              }}</span>
+              <span class="run-timer-ellipsis" aria-hidden="true">
+                <svg
+                  v-for="dot in 3"
+                  :key="dot"
+                  class="run-timer-ellipsis-dot"
+                  viewBox="0 0 4 4"
+                >
+                  <circle cx="2" cy="2" r="2" />
+                </svg>
+              </span>
+            </span>
             <span class="run-timer-duration">{{ runElapsedLabel }}</span>
           </div>
         </div>
@@ -3026,10 +3040,9 @@ function formatDuration(seconds: number) {
 }
 
 .run-timer-label {
+  display: inline-flex;
+  align-items: center;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   /* Blend the active theme's primary toward the text colour, so the
      light palette gets a deeper blue and the dark palette a softer one
      instead of a bright, glaring accent. */
@@ -3056,13 +3069,37 @@ function formatDuration(seconds: number) {
   animation: run-timer-flow 1.8s linear infinite;
 }
 
+.run-timer-label-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Three standalone SVG icons share the label's 1.4 line box, so their
+   centers align with the text instead of sitting on its baseline. */
 .run-timer-ellipsis {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  gap: 0.214em;
+  height: 1.4em;
+  margin-left: 0.42em;
   -webkit-text-fill-color: currentColor;
 }
 
 .run-timer-ellipsis-dot {
-  opacity: 0;
-  animation: run-timer-ellipsis-dot 1.2s linear infinite;
+  display: block;
+  flex: 0 0 auto;
+  width: 0.285em;
+  height: 0.285em;
+  overflow: visible;
+  fill: currentColor;
+  opacity: 0.18;
+  transform: scale(0.78);
+  transform-origin: 50% 50%;
+  animation: run-timer-ellipsis-dot 1.2s ease-in-out infinite;
 }
 
 .run-timer-ellipsis-dot:nth-child(2) {
@@ -3090,12 +3127,19 @@ function formatDuration(seconds: number) {
 
 @keyframes run-timer-ellipsis-dot {
   0%,
-  33.333% {
-    opacity: 1;
-  }
-  33.334%,
   100% {
-    opacity: 0;
+    opacity: 0.18;
+    transform: scale(0.78);
+  }
+  10%,
+  29% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  39%,
+  100% {
+    opacity: 0.18;
+    transform: scale(0.78);
   }
 }
 
@@ -3115,6 +3159,7 @@ function formatDuration(seconds: number) {
   .run-timer-ellipsis-dot {
     animation: none;
     opacity: 1;
+    transform: none;
   }
 }
 

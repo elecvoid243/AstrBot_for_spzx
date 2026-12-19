@@ -890,6 +890,19 @@
     "tooltip": "{used} / {limit} токенов ({percent}%)",
     "tooltipWithCache": "{used} / {limit} токенов ({percent}%)\nпопаданий в кэш {cachePercent}%"
   },
+  "sessionStats": {
+    "title": "Статистика сессии",
+    "roundsAndSteps": "{rounds} ходов · {steps} шагов",
+    "throughput": "{value} tok/s",
+    "totalTokens": "{value} tok",
+    "totalTokensLabel": "Всего токенов",
+    "modelTime": "Время модели",
+    "toolTime": "Время вызова инструментов",
+    "averageTtft": "Среднее время первого токена (TTFT)",
+    "outputSpeed": "Скорость вывода (TPS)",
+    "durationSeconds": "{value} с",
+    "durationMinutes": "{minutes} мин {seconds} с"
+  },
   "refs": {
     "title": "Ссылки",
     "sources": "Источники"

@@ -986,6 +986,19 @@
     "tooltip": "{used} / {limit} tokens ({percent}%)",
     "tooltipWithCache": "{used} / {limit} tokens ({percent}%)\ncache hit {cachePercent}%"
   },
+  "sessionStats": {
+    "title": "Session stats",
+    "roundsAndSteps": "{rounds} turns · {steps} steps",
+    "throughput": "{value} tok/s",
+    "totalTokens": "{value} tok",
+    "totalTokensLabel": "Total token usage",
+    "modelTime": "Model time",
+    "toolTime": "Tool call time",
+    "averageTtft": "Avg. first token (TTFT)",
+    "outputSpeed": "Output speed (TPS)",
+    "durationSeconds": "{value}s",
+    "durationMinutes": "{minutes}m {seconds}s"
+  },
   "refs": {
     "title": "References",
     "sources": "Sources"

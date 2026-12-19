@@ -830,6 +830,13 @@
       </div>
     </div>
 
+    <div
+      v-if="!isSubagent && !props.minimal && props.sessionStats"
+      class="chat-session-stats-row"
+    >
+      <ChatSessionStatsPanel :stats="props.sessionStats" />
+    </div>
+
     <!--
       The project-load dialog. Mounted at the ChatInput level
       (NOT inside the + menu's popover slot) so it survives the
@@ -955,6 +962,8 @@ import GoalMenuItem from "./GoalMenuItem.vue";
 import { useSkillGuide } from "@/composables/useSkillGuide";
 import type { ContextCompressionEntry } from "@/composables/contextCompressionNotice";
 import ChatContextUsage from "./ChatContextUsage.vue";
+import ChatSessionStatsPanel from "./ChatSessionStats.vue";
+import type { ChatSessionStats } from "@/composables/chatSessionStats";
 
 import ImageAnnotationEditor from "./ImageAnnotationEditor.vue";
 import { parseImageComments, type ImageEdits } from "@/utils/imageAnnotations";
@@ -1042,6 +1051,8 @@ interface Props {
   /** Show the chat composer's «draft mode» entry pill. */
   showDraftMode?: boolean;
   tokenUsage?: TokenUsageInfo | null;
+  /** Conversation-level usage summary shown below the composer. */
+  sessionStats?: ChatSessionStats | null;
   /**
    * Last context compression of the session on screen; null after a session
    * switch. Chat.vue owns it because the notice arrives on the stream, this
@@ -1078,6 +1089,7 @@ const props = withDefaults(defineProps<Props>(), {
   draftMode: false,
   showDraftMode: false,
   tokenUsage: null,
+  sessionStats: null,
   compressionNotice: null,
   showFileComments: true,
   showWorkspaceChip: true,
@@ -2744,6 +2756,16 @@ defineExpose({
   position: relative;
   border-top: 1px solid var(--v-theme-border);
   flex-shrink: 0;
+}
+
+.chat-session-stats-row {
+  display: flex;
+  justify-content: flex-end;
+  width: var(--chat-content-width, 80%);
+  max-width: var(--chat-content-max-width, 960px);
+  margin: 2px auto 0;
+  padding: 0 8px;
+  pointer-events: auto;
 }
 
 

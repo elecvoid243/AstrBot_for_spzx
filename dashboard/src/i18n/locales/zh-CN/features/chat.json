@@ -986,6 +986,19 @@
     "tooltip": "{used} / {limit} tokens（{percent}%）",
     "tooltipWithCache": "{used} / {limit} tokens（{percent}%）\n缓存命中率 {cachePercent}%"
   },
+  "sessionStats": {
+    "title": "会话统计",
+    "roundsAndSteps": "{rounds} 轮 {steps} 步",
+    "throughput": "{value} tok/s",
+    "totalTokens": "{value} tok",
+    "totalTokensLabel": "总 token 用量",
+    "modelTime": "模型用时",
+    "toolTime": "工具调用用时",
+    "averageTtft": "首 token 平均（TTFT）",
+    "outputSpeed": "输出速度（TPS）",
+    "durationSeconds": "{value} 秒",
+    "durationMinutes": "{minutes} 分 {seconds} 秒"
+  },
   "refs": {
     "title": "引用",
     "sources": "来源"

@@ -1362,6 +1362,7 @@
                     )
               "
               :token-usage="isOrdinaryUser ? null : tokenUsageIndicator"
+              :session-stats="chatSessionStats"
               :compression-notice="
                 isOrdinaryUser ? null : compressionNoticeEntry
               "
@@ -1793,6 +1794,7 @@ import {
   type ThinkingEffort,
   type TransportMode,
 } from "@/composables/useMessages";
+import { computeChatSessionStats } from "@/composables/chatSessionStats";
 import { formatImageComments, parseImageComments } from "@/utils/imageAnnotations";
 import { useMediaHandling } from "@/composables/useMediaHandling";
 import { useRecording } from "@/composables/useRecording";
@@ -3308,6 +3310,10 @@ const tokenUsageIndicator = computed(() => {
         : tm("tokenUsage.tooltip", tooltipParams),
   };
 });
+
+const chatSessionStats = computed(() =>
+  computeChatSessionStats(activeMessages.value),
+);
 
 function getSelectedProviderSelection() {
   const inputSelection = inputRef.value?.getCurrentSelection();
@@ -9117,7 +9123,7 @@ function toggleTheme() {
 .composer-shell {
   position: relative;
   background: transparent;
-  padding: 0 0 18px;
+  padding: 0 0 14px;
 }
 
 /* 2026-08-13 (elecvoid243): read-only bar replacing the composer while an

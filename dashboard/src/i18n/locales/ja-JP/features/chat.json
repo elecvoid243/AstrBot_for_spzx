@@ -653,6 +653,19 @@
   "tokenUsage": {
     "tooltip": "{used} / {limit} トークン（{percent}%）"
   },
+  "sessionStats": {
+    "title": "セッション統計",
+    "roundsAndSteps": "{rounds} ターン {steps} ステップ",
+    "throughput": "{value} tok/s",
+    "totalTokens": "{value} tok",
+    "totalTokensLabel": "総トークン数",
+    "modelTime": "モデル時間",
+    "toolTime": "ツール呼び出し時間",
+    "averageTtft": "初回トークン平均（TTFT）",
+    "outputSpeed": "出力速度（TPS）",
+    "durationSeconds": "{value} 秒",
+    "durationMinutes": "{minutes} 分 {seconds} 秒"
+  },
   "goal": {
     "sidebarTitle": "ゴール",
     "summary": "ゴール進捗",

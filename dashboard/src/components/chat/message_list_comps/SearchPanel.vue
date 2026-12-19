@@ -295,11 +295,24 @@ function countKey(m: SearchMode): string {
 }
 .search-panel-mode-label {
   white-space: nowrap;
+  font-size: 11px;
 }
-.search-panel-mode-toggle {
+.search-panel-mode-row .search-panel-mode-toggle {
   /* v-btn-toggle is a wrapper that lays out its v-btn children as a
      segmented control. We rely on the divided + mandatory props for
      the visual "selected" state and don't override the colors. */
+  /* 2026-12-19: the mode toggle sat at the btn-group's 36px compact
+     height, louder than the 11px results it filters. Keep it in the
+     same 24px rhythm as the compact topbar. */
+  align-items: center;
+  height: 24px;
+  min-height: 24px;
+}
+.search-panel-mode-toggle :deep(.v-btn) {
+  height: 22px;
+  min-height: 22px;
+  padding: 0 8px;
+  font-size: 11px;
 }
 .search-panel-status {
   display: flex;
@@ -307,6 +320,10 @@ function countKey(m: SearchMode): string {
   gap: 8px;
   min-height: 18px;
   flex-wrap: wrap;
+  font-size: 11px;
+}
+.search-panel-status .text-caption {
+  font-size: 11px;
 }
 .search-panel-results {
   list-style: none;
@@ -330,7 +347,8 @@ function countKey(m: SearchMode): string {
 }
 .search-panel-result-snippet {
   font-family: ui-monospace, SFMono-Regular, monospace;
-  font-size: 12px;
+  font-size: 11px;
+  line-height: 1.5;
   margin: 2px 0 0 0;
   white-space: pre-wrap;
   word-break: break-all;

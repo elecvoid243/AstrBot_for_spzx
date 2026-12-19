@@ -143,6 +143,33 @@ const segments = computed<Segment[]>(() => {
   return buildSegments(props.currentPath, props.rootPath);
 });
 
+interface DisplaySegment extends Segment {
+  isEllipsis?: boolean;
+  hiddenLabel?: string;
+}
+
+// 2026-12-19: once the path is deeper than four segments, keep the root
+// and the two deepest segments and fold everything in between behind a
+// single ellipsis. The full hidden chain is exposed as the title so
+// hovering the ellipsis still shows where the gap points. Short paths
+// (including host breadcrumbs) render unchanged.
+const displaySegments = computed<DisplaySegment[]>(() => {
+  const all = segments.value;
+  if (all.length <= 4) return all;
+  const hidden = all.slice(1, -2);
+  return [
+    all[0],
+    {
+      name: "…",
+      path: "",
+      isRoot: false,
+      isEllipsis: true,
+      hiddenLabel: hidden.map((segment) => segment.name).join(" / "),
+    },
+    ...all.slice(-2),
+  ];
+});
+
 // ── Inline path-edit (2026-07-20, elecvoid243) ────────────────────
 // Click the leaf (the "you are here" segment) to replace the
 // breadcrumb with a single text input. The user can then type any
@@ -470,40 +497,29 @@ async function commitEdit(): Promise<void> {
       >{{ inputError }}</span
     >
     <template v-else>
-      <template v-for="(seg, i) in segments" :key="seg.path">
-        <!--
-          2026-07-09 redesign — macOS Finder Path Bar style:
-          - parents are real <button>s (clickable, focusable, keyboard
-            accessible); their icon disambiguates "this is a folder you
-            can navigate into"
-          - the leaf is a plain <span> (no button affordance; it is
-            the user's "current location" and clicking it would be a
-            no-op, so we don't pretend it can be clicked)
-          - the chevron `›` separates segments; rotated 0deg (already
-            points right in the chosen glyph) and styled muted
-          - when there is only one segment and it IS the root, the
-            leaf still gets the file-vs-folder icon distinction via
-            previewPath; the breadcrumb simply renders the root alone
-        -->
+      <template
+        v-for="(item, i) in displaySegments"
+        :key="item.isEllipsis ? 'ellipsis' : item.path"
+      >
+        <!-- 2026-12-19: deep paths fold their middle levels into one "…"
+             (the full chain is in its title). Parent segments are compact
+             text buttons with a slash separator; the leaf keeps its icon
+             and still opens the inline path editor on click. -->
+        <span
+          v-if="item.isEllipsis"
+          class="breadcrumb-ellipsis"
+          :title="item.hiddenLabel"
+          >…</span
+        >
         <button
-          v-if="i < segments.length - 1"
+          v-else-if="i < displaySegments.length - 1"
           type="button"
           class="breadcrumb-segment"
-          :title="seg.path"
-          @click="emit('navigate', { dirPath: seg.path, previewPath: null })"
+          :title="item.path"
+          @click="emit('navigate', { dirPath: item.path, previewPath: null })"
         >
-          <v-icon :size="13" class="breadcrumb-segment-icon">{{
-            seg.isRoot ? "mdi-folder" : "mdi-folder-outline"
-          }}</v-icon>
-          <span class="breadcrumb-segment-name">{{ seg.name }}</span>
+          <span class="breadcrumb-segment-name">{{ item.name }}</span>
         </button>
-        <!-- 2026-07-20: leaf is now a <button> so it is keyboard-
-             focusable and announces itself as interactive. The
-             button's only action is to swap into edit mode — the
-             same affordance the previous plain <span> had, just
-             with a real role so screen readers + Tab navigation
-             pick it up. The visual styling is identical to the
-             old span (color/weight/padding). -->
         <button
           v-else
           type="button"
@@ -515,24 +531,24 @@ async function commitEdit(): Promise<void> {
                 : 'spcodeProjectLoad.fileBrowser.pathInputTooltip',
             ) +
             ' — ' +
-            seg.path
+            item.path
           "
           @click="startEdit"
         >
-          <v-icon :size="13" class="breadcrumb-leaf-icon">{{
+          <v-icon :size="12" class="breadcrumb-leaf-icon">{{
             leafIsFile
               ? "mdi-file-document-outline"
-              : seg.isRoot
+              : item.isRoot
               ? "mdi-folder"
               : "mdi-folder-outline"
           }}</v-icon>
-          <span class="breadcrumb-leaf-name">{{ seg.name }}</span>
+          <span class="breadcrumb-leaf-name">{{ item.name }}</span>
         </button>
         <span
-          v-if="i < segments.length - 1"
+          v-if="i < displaySegments.length - 1"
           class="breadcrumb-sep"
           aria-hidden="true"
-          >›</span
+          >/</span
         >
       </template>
     </template>
@@ -540,48 +556,47 @@ async function commitEdit(): Promise<void> {
 </template>
 
 <style scoped>
-/* ── 2026-07-09 redesign — macOS Finder Path Bar ──────────────────
-   Three prior iterations (background wash, primary bottom-border,
-   then 3px left-accent + 8% wash) all left the leaf feeling
-   visually heavy in this sidebar. This rewrite drops the chrome
-   entirely: the bar is just a hairline divider with system-font
-   text, folder/file icons, and a muted chevron. The leaf is
-   emphasized purely through color + medium weight — no background
-   fill, no border, no shadow. The result reads as a flat
-   navigation strip rather than a card or banner. */
+/* 2026-12-19: compact breadcrumb for the single-row file-browser topbar.
+   The path is secondary information: 11px type, tight hit-padding and
+   no per-segment folder icons. The leaf keeps the only accent colour and
+   still opens the inline path editor on click. */
 .file-browser-breadcrumb {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 1px;
-  padding: 9px 12px;
-  font-size: 12.5px;
+  padding: 0 8px;
+  font-size: 11px;
   font-family: inherit;
-  line-height: 1.4;
+  line-height: 1.2;
+  overflow: hidden;
   /* No background. A single 1px hairline below separates the
      bar from the file tree beneath; using the same chat-border
      token as the sidebar chrome keeps the visual rhythm aligned. */
   border-bottom: 1px solid
     var(--chat-border, rgba(var(--v-theme-on-surface), 0.08));
-  /* The bar can wrap on narrow widths (420px sidebar + deep path);
-     align the wrapped rows consistently. */
+  /* Editing mode may wrap the path input + its error line. */
   row-gap: 2px;
 }
+.file-browser-breadcrumb.is-editing {
+  flex-wrap: wrap;
+}
 
-/* Clickable parent: a quiet button that becomes obvious on hover
-   through a primary-tinted 8% wash. The icon inherits the text
-   color so the entire row tints together on hover (not just the
-   text). max-width + ellipsis prevents a single deep folder name
-   from blowing out the layout. */
+/* Clickable parent: a quiet text button that becomes obvious on hover
+   through a primary-tinted wash. max-width + ellipsis prevents a
+   single deep folder name from blowing out the layout. */
 .breadcrumb-segment {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  max-width: 200px;
-  padding: 3px 8px;
+  gap: 3px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 160px;
+  height: 24px;
+  padding: 0 3px;
   background: transparent;
   border: 0;
-  border-radius: 6px;
+  border-radius: 4px;
   cursor: pointer;
   font-family: inherit;
   font-size: inherit;
@@ -591,6 +606,7 @@ async function commitEdit(): Promise<void> {
     background 0.12s ease,
     color 0.12s ease;
   overflow: hidden;
+  white-space: nowrap;
 }
 .breadcrumb-segment:hover {
   background: rgba(var(--v-theme-primary), 0.1);
@@ -600,14 +616,6 @@ async function commitEdit(): Promise<void> {
   outline: 2px solid rgba(var(--v-theme-primary), 0.45);
   outline-offset: 1px;
 }
-.breadcrumb-segment-icon {
-  color: rgba(var(--v-theme-on-surface), 0.45);
-  flex-shrink: 0;
-  transition: color 0.12s ease;
-}
-.breadcrumb-segment:hover .breadcrumb-segment-icon {
-  color: rgb(var(--v-theme-primary));
-}
 .breadcrumb-segment-name {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -615,21 +623,37 @@ async function commitEdit(): Promise<void> {
   min-width: 0;
 }
 
+/* 2026-12-19: the folded middle of a deep path. Its title carries the
+   complete hidden chain (hover to see where the gap points). */
+.breadcrumb-ellipsis {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  min-width: 16px;
+  padding: 0 3px;
+  color: rgba(var(--v-theme-on-surface), 0.42);
+  letter-spacing: 0.06em;
+  cursor: default;
+  flex: 0 0 auto;
+}
+
 /* Leaf ("you are here"): button so it is keyboard-focusable and
-   announces itself as interactive. Visual emphasis stays the same
-   as the previous <span> (primary color + medium weight, no fill /
-   border / shadow). The hover wash + cursor: text tells the user
-   clicking will let them edit the path. user-select stays "text"
-   so the leaf is still drag-selectable for copy. */
+   announces itself as interactive. The hover wash + cursor: text tells
+   the user clicking will let them edit the path. user-select stays
+   "text" so the leaf is still drag-selectable for copy. */
 .breadcrumb-leaf {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
+  flex: 0 1 auto;
+  min-width: 0;
   max-width: 240px;
-  padding: 3px 6px;
+  height: 24px;
+  padding: 0 4px;
   background: transparent;
   border: 0;
-  border-radius: 6px;
+  border-radius: 4px;
   cursor: text;
   font-family: inherit;
   font-size: inherit;
@@ -638,6 +662,7 @@ async function commitEdit(): Promise<void> {
   color: rgb(var(--v-theme-primary));
   user-select: text;
   overflow: hidden;
+  white-space: nowrap;
   transition: background 0.12s ease;
 }
 .breadcrumb-leaf:hover {
@@ -649,23 +674,19 @@ async function commitEdit(): Promise<void> {
 }
 
 /* 2026-07-20: inline path-edit input. Replaces the whole segment
-   row when active. Sized to match the bar's vertical rhythm
-   (padding 9px 12px on .file-browser-breadcrumb + ~22px content
-   height) so the bar does not jump on mode swap. The 1px primary
-   outline on focus is a deliberate departure from the segment
-   focus ring — the input is the primary interactive element while
-   it is mounted, so a slightly stronger ring (vs the segments'
-   2px outline) helps signal that. */
+   row when active. Sized to match the compact bar's vertical rhythm
+   so the bar does not jump on mode swap. */
 .breadcrumb-path-input {
   flex: 1 1 100%;
   min-width: 0;
-  padding: 4px 8px;
+  height: 24px;
+  padding: 2px 6px;
   background: var(--chat-input-bg, rgb(var(--v-theme-surface)));
   border: 1px solid var(--chat-border, rgba(var(--v-theme-on-surface), 0.16));
   border-radius: 6px;
   font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
     "Liberation Mono", monospace;
-  font-size: 12.5px;
+  font-size: 11px;
   line-height: 1.4;
   color: rgb(var(--v-theme-on-surface));
   outline: none;
@@ -683,44 +704,24 @@ async function commitEdit(): Promise<void> {
   font-style: italic;
 }
 /* 2026-07-20: in-flight state while we ask the file-browser
-   endpoint whether the typed path is a file or directory.
-   cursor: wait is the universal "I'm doing something" signal;
-   the slight primary-tinted background is subtle enough not to
-   fight the focus ring but unmistakable on the bar. We use
-   `readonly` (not `disabled`) on the input so the user can
-   still press Escape to cancel, or click outside to blur, while
-   the request is in flight — `disabled` would suppress those
-   keyboard / blur events entirely. */
+   endpoint whether the typed path is a file or directory. */
 .breadcrumb-path-input.is-resolving {
   cursor: wait;
   background: rgba(var(--v-theme-primary), 0.05);
   border-color: rgba(var(--v-theme-primary), 0.4);
   color: rgba(var(--v-theme-on-surface), 0.7);
 }
-/* 2026-07-20 path-relative-only: validation failure state. The
-   red border + small helper line below tells the user the
-   value was rejected; the input stays in edit mode so they
-   can fix the typo without clicking the leaf again. Border
-   colour uses the theme's error token so it reads correctly
-   in both light and dark modes without a separate override. */
+/* 2026-07-20 path-relative-only: validation failure state. */
 .breadcrumb-path-input.is-error {
   border-color: rgb(var(--v-theme-error));
 }
 .breadcrumb-path-input.is-error:focus {
-  /* Slightly thicker focus ring so the error state is still
-     visible when the input is focused (the focus halo can
-     otherwise drown out a 1px red border). */
   box-shadow: 0 0 0 2px rgba(var(--v-theme-error), 0.18);
 }
 .breadcrumb-path-input-error {
-  /* Single-line helper text below the input. The font size
-     matches the rest of the breadcrumb label so the bar's
-     vertical rhythm doesn't shift by a noticeable amount.
-     `flex-basis: 100%` makes the span drop to a new line in
-     the breadcrumb's flex row (the input is a flex item that
-     already claims the rest of the width). */
+  /* Single-line helper text below the input. */
   flex-basis: 100%;
-  font-size: 11px;
+  font-size: 10.5px;
   line-height: 1.3;
   color: rgb(var(--v-theme-error));
   padding: 2px 4px 0;
@@ -729,8 +730,6 @@ async function commitEdit(): Promise<void> {
 .breadcrumb-leaf-icon {
   color: rgb(var(--v-theme-primary));
   flex-shrink: 0;
-  /* Slight opacity dip on the icon (vs. the text) so the
-     filename is the most prominent thing in the leaf. */
   opacity: 0.85;
 }
 .breadcrumb-leaf-name {
@@ -740,28 +739,19 @@ async function commitEdit(): Promise<void> {
   min-width: 0;
 }
 
-/* Chevron separator. `›` is a single glyph that already points
-   right, so no transform needed. Color stays low-contrast so
-   the user's eye flows past the separators to the segments. */
+/* Slash separator. Low-contrast so the eye flows past it to the
+   breadcrumb text. */
 .breadcrumb-sep {
   color: rgba(var(--v-theme-on-surface), 0.28);
-  font-size: 14px;
+  font-size: 10px;
   line-height: 1;
-  padding: 0 2px;
+  padding: 0 1px;
   user-select: none;
   flex-shrink: 0;
-  /* Visual baseline alignment with the icon-cap of the segments.
-     13px icons sit slightly above the text baseline; nudge the
-     chevron down 1px to match. */
-  position: relative;
-  top: 1px;
+  opacity: 0.65;
 }
 
-/* ── Dark mode ────────────────────────────────────────────────────
-   The base colors (text and hairline) already inherit correctly
-   from the v-theme variables, so dark mode only needs to bump
-   the segment-icon alpha and the hover wash a touch lighter so
-   the affordance reads on the dark surface. */
+/* ── Dark mode ──────────────────────────────────────────────────── */
 .file-browser-breadcrumb.dark .breadcrumb-segment {
   color: rgba(var(--v-theme-on-surface), 0.7);
 }
@@ -769,23 +759,12 @@ async function commitEdit(): Promise<void> {
   background: rgba(var(--v-theme-primary), 0.16);
   color: rgb(var(--v-theme-primary));
 }
-.file-browser-breadcrumb.dark .breadcrumb-segment-icon {
+.file-browser-breadcrumb.dark .breadcrumb-ellipsis {
   color: rgba(var(--v-theme-on-surface), 0.5);
-}
-.file-browser-breadcrumb.dark
-  .breadcrumb-segment:hover
-  .breadcrumb-segment-icon {
-  color: rgb(var(--v-theme-primary));
 }
 .file-browser-breadcrumb.dark .breadcrumb-sep {
   color: rgba(var(--v-theme-on-surface), 0.35);
 }
-/* 2026-07-20 dark-mode affordances for the new interactive leaf
-   + path input. Hover wash is bumped to 0.16 (vs 0.10 in light
-   mode) so the affordance reads on the dark surface, matching
-   the segment-hover treatment above. The input's surface is
-   pushed slightly lighter than the bar so the focused field
-   still feels raised on dark. */
 .file-browser-breadcrumb.dark .breadcrumb-leaf:hover {
   background: rgba(var(--v-theme-primary), 0.16);
 }

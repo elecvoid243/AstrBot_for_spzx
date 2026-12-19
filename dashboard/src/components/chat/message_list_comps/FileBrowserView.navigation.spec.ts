@@ -278,3 +278,42 @@ describe("FileBrowserView directory shortcuts", () => {
     ).toHaveProperty("disabled");
   });
 });
+
+describe("FileBrowserView compact topbar search", () => {
+  it("keeps search collapsed to a topbar icon and expands it in place", async () => {
+    const wrapper = mountBrowser();
+    await flushPromises();
+
+    const topbar = wrapper.get(".file-browser-topbar");
+    expect(topbar.find(".file-browser-search-controls").exists()).toBe(true);
+    expect(wrapper.find(".file-browser-search-toolbar").exists()).toBe(false);
+    expect(topbar.find(".file-browser-search-input").exists()).toBe(false);
+
+    await topbar.get(".file-browser-search-trigger").trigger("click");
+    await flushPromises();
+
+    expect(topbar.find(".file-browser-search-input").exists()).toBe(true);
+    const input = topbar.get(".file-browser-search-input");
+    expect(input.attributes("type")).toBe("text");
+
+    await input.trigger("keydown.escape");
+    await flushPromises();
+    expect(topbar.find(".file-browser-search-input").exists()).toBe(false);
+  });
+
+  it("opens the workspace search with Ctrl/Cmd+F", async () => {
+    const wrapper = mountBrowser();
+    await flushPromises();
+
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "f",
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    await flushPromises();
+    expect(wrapper.find(".file-browser-search-input").exists()).toBe(true);
+  });
+});

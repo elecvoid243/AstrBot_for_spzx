@@ -207,6 +207,8 @@ DEFAULT_CONFIG = {
             "mcp_vivado__stop_session",
         ],
         "file_remove_blacklist": [],
+        "todo_subagent_isolation": True,
+        "todo_subagent_ttl_days": 30,
         "enable_default_workspace_path": True,
         "sandbox": {
             "booter": "shipyard_neo",
@@ -283,6 +285,7 @@ DEFAULT_CONFIG = {
                 "astrbot_apply_patch",
                 "astrbot_grep_tool",
                 "astrbot_file_remove",
+                "todo_manage",
             ],
         },
         "time_prompt_enabled": True,
@@ -4099,6 +4102,16 @@ CONFIG_METADATA_3 = {
                             "type": "string",
                         },
                         "hint": "禁止 astrbot_file_remove 工具删除的绝对路径前缀列表，与内置系统目录黑名单叠加生效；命中前缀（含其子路径）即拒绝删除。",
+                    },
+                    "provider_settings.todo_subagent_isolation": {
+                        "description": "subagent 使用独立的 todo 列表",
+                        "type": "bool",
+                        "hint": "开启后每个 subagent 的 todo 与主 agent 完全隔离（独立 .md 文件），避免并发写冲突。关闭则回到共享列表，并发下可能丢数据。",
+                    },
+                    "provider_settings.todo_subagent_ttl_days": {
+                        "description": "subagent todo 文件保留天数",
+                        "type": "int",
+                        "hint": "惰性清理：每次 todo 工具调用时最多每小时清理一次超过该天数的 sub__*.md。0 = 不清理。主 agent 的文件永不被清理。",
                     },
                     "provider_settings.enable_default_workspace_path": {
                         "description": "启用默认工作路径",

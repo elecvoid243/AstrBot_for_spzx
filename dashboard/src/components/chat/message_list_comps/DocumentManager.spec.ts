@@ -359,3 +359,72 @@ describe("DocumentManager range compare wiring", () => {
     expect(vm.compareRange).toBeNull();
   });
 });
+
+
+describe("DocumentManager open on disk menu", () => {
+  const menuStubs = {
+    ...stubs,
+    "v-menu": {
+      template:
+        '<div class="v-menu-stub"><slot name="activator" :props="{}" /><slot /></div>',
+    },
+    "v-list": { template: "<div><slot /></div>" },
+    "v-list-item": {
+      template: "<button><slot name='prepend' /><slot /></button>",
+    },
+    "v-list-item-title": { template: "<span><slot /></span>" },
+    "v-btn": { template: "<button><slot /></button>" },
+  };
+
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  it("offers both opening the file and opening its containing folder", async () => {
+    const wrapper = mount(DocumentManager as any, {
+      props: {
+        umo: "test",
+        worktree: null,
+        projectRoot: null,
+        gitLog: {
+          state: ref({ kind: "idle" }),
+          filter: ref({}),
+          refresh: () => Promise.resolve(),
+        },
+        gitShow: { cached: ref(new Set()), getState: () => ({ kind: "idle" }) },
+      },
+      global: { stubs: menuStubs },
+    });
+    const vm = wrapper.vm as any;
+    vm.selectedDoc = "a.md";
+    await nextTick();
+    vm.fileBrowser.state.value = {
+      kind: "file",
+      snapshot: {
+        meta: {
+          path: "/repo/docs/a.md",
+          name: "a.md",
+          size: 8,
+          mtime: null,
+          maxBytes: 1024,
+          encoding: "utf-8",
+          isBinary: false,
+          reason: null,
+          elapsedMs: 1,
+          fetchedAt: 1,
+          revision: "base",
+        },
+        content: "hello",
+      },
+    };
+    await nextTick();
+    const activator = wrapper
+      .findAll("button")
+      .find((button) => button.attributes("title") === "在磁盘中打开");
+    expect(activator).toBeDefined();
+    expect(activator!.text()).toBe("");
+    expect(wrapper.text()).toContain("打开文件");
+    expect(wrapper.text()).toContain("打开文件夹");
+    wrapper.unmount();
+  });
+});

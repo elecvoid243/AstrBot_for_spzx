@@ -87,8 +87,10 @@ describe("workspace file editor core API", () => {
     });
     const edit = wrapper
       .findAll("button")
-      .find((button) => button.text().includes("编辑"));
+      .find((button) => button.attributes("aria-label") === "编辑");
     expect(edit).toBeDefined();
+    expect(edit!.text()).toBe("");
+    expect(edit!.attributes("title")).toBe("编辑");
     await edit!.trigger("click");
     await wrapper.vm.$nextTick();
     const editor = wrapper.findComponent(CodeMirrorEditor);

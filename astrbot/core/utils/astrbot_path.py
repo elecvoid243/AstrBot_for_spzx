@@ -115,3 +115,8 @@ def get_astrbot_agent_history_path() -> str:
 def get_astrbot_agent_notes_path() -> str:
     """Return the per-umo private notes root."""
     return os.path.realpath(os.path.join(get_astrbot_data_path(), "agent_notes"))
+
+
+def get_astrbot_agent_todos_path() -> str:
+    """Return the per-conversation todo lists root."""
+    return os.path.realpath(os.path.join(get_astrbot_data_path(), "agent_todos"))

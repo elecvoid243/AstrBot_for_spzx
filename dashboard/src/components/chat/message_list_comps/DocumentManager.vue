@@ -123,6 +123,14 @@ const storageOk = ref<boolean>(true);
 // Per-file state
 const selectedDoc = ref<string | null>(null);
 const viewMode = ref<"raw" | "rendered" | "diff">("rendered");
+// 2026-12-19: icon-only view toggle keeps its label in title / aria-label.
+const viewModeLabel = computed<string>(() =>
+  tm(
+    viewMode.value === "rendered"
+      ? "spcodeProjectLoad.documentManager.viewMode.rendered"
+      : "spcodeProjectLoad.documentManager.viewMode.raw",
+  ),
+);
 const selectedRevision = ref<string | null>(null);
 const editMode = ref<boolean>(false);
 const editBuffer = ref<string>("");
@@ -286,13 +294,18 @@ const docMeta = computed(() =>
 // doc with the OS default application. docMeta.path is the absolute
 // path echoed back by the file-browser endpoint, so no client-side
 // path math is needed. Mirrors the workspace preview's button.
-const { opening: openingOnDisk, openOnDisk } = useOpenOnDisk(
+const { opening: openingOnDisk, openOnDisk, openFolder } = useOpenOnDisk(
   "spcodeProjectLoad.fileBrowser.preview",
 );
 
 function openSelectedDocOnDisk(): void {
   if (!docMeta.value) return;
   void openOnDisk(docMeta.value.path, docMeta.value.name);
+}
+
+function openSelectedDocFolder(): void {
+  if (!docMeta.value) return;
+  void openFolder(docMeta.value.path, docMeta.value.name);
 }
 
 function formatBytes(bytes: number): string {
@@ -2100,27 +2113,22 @@ onBeforeUnmount(() => {
                        still surface the toggle. -->
                   <v-btn
                     v-if="viewMode !== 'diff' && !binaryActive"
+                    class="document-manager__view-action"
                     size="x-small"
                     variant="text"
                     color="primary"
-                    :prepend-icon="
+                    :icon="
                       viewMode === 'rendered'
                         ? 'mdi-language-markdown-outline'
                         : 'mdi-code-tags'
                     "
+                    :title="viewModeLabel"
+                    :aria-label="viewModeLabel"
                     :aria-pressed="viewMode === 'rendered'"
                     @click="
                       viewMode = viewMode === 'rendered' ? 'raw' : 'rendered'
                     "
-                  >
-                    {{
-                      tm(
-                        viewMode === "rendered"
-                          ? "spcodeProjectLoad.documentManager.viewMode.rendered"
-                          : "spcodeProjectLoad.documentManager.viewMode.raw",
-                      )
-                    }}
-                  </v-btn>
+                  />
                   <!-- 2026-07-22 binary-preview: editing is not
                        supported for binary files (PDF / DOCX / XLSX
                        / CSV), so the edit button only appears for
@@ -2128,42 +2136,80 @@ onBeforeUnmount(() => {
                        actually save meaningful changes. -->
                   <v-btn
                     v-if="!binaryActive"
+                    class="document-manager__view-action"
                     size="x-small"
                     variant="text"
                     color="primary"
-                    prepend-icon="mdi-pencil-outline"
+                    icon="mdi-pencil-outline"
+                    :title="
+                      tm('spcodeProjectLoad.fileBrowser.editor.edit')
+                    "
+                    :aria-label="
+                      tm('spcodeProjectLoad.fileBrowser.editor.edit')
+                    "
                     @click="onStartEdit"
-                  >
-                    {{ tm("spcodeProjectLoad.fileBrowser.editor.edit") }}
-                  </v-btn>
+                  />
                   <v-btn
                     v-if="canCopyContent"
+                    class="document-manager__view-action"
                     size="x-small"
                     variant="text"
                     :color="copyButtonColor"
-                    prepend-icon="mdi-content-copy"
+                    icon="mdi-content-copy"
+                    :title="copyButtonText"
+                    :aria-label="copyButtonText"
                     @click="onCopyContent"
-                  >
-                    {{ copyButtonText }}
-                  </v-btn>
+                  />
                   <!-- 2026-08-14 open-on-disk: open the selected doc on
                        the AstrBot host with the OS default application.
                        Shown for binary files too (PDF / DOCX / XLSX) —
                        opening them externally is the primary way to view
                        them natively. Mirrors the workspace preview. -->
-                  <v-btn
+                  <v-menu
                     v-if="docMeta"
-                    size="x-small"
-                    variant="text"
-                    color="primary"
-                    prepend-icon="mdi-open-in-new"
-                    :disabled="openingOnDisk"
-                    @click="openSelectedDocOnDisk"
+                    location="bottom end"
                   >
-                    {{
-                      tm("spcodeProjectLoad.fileBrowser.preview.openOnDisk")
-                    }}
-                  </v-btn>
+                    <template #activator="{ props: menuProps }">
+                      <v-btn
+                        v-bind="menuProps"
+                        class="document-manager__view-action document-manager__view-action--menu"
+                        size="x-small"
+                        variant="text"
+                        color="primary"
+                        prepend-icon="mdi-open-in-new"
+                        append-icon="mdi-chevron-down"
+                        :title="
+                          tm('spcodeProjectLoad.fileBrowser.preview.openOnDisk')
+                        "
+                        :aria-label="
+                          tm('spcodeProjectLoad.fileBrowser.preview.openOnDisk')
+                        "
+                        :disabled="openingOnDisk"
+                      />
+                    </template>
+                    <v-list density="compact">
+                      <v-list-item @click="openSelectedDocOnDisk">
+                        <template #prepend>
+                          <v-icon :size="12">mdi-open-in-new</v-icon>
+                        </template>
+                        <v-list-item-title class="open-on-disk-menu__title">
+                          {{
+                            tm("spcodeProjectLoad.fileBrowser.preview.openFile")
+                          }}
+                        </v-list-item-title>
+                      </v-list-item>
+                      <v-list-item @click="openSelectedDocFolder">
+                        <template #prepend>
+                          <v-icon :size="12">mdi-folder-open-outline</v-icon>
+                        </template>
+                        <v-list-item-title class="open-on-disk-menu__title">
+                          {{
+                            tm("spcodeProjectLoad.fileBrowser.preview.openFolder")
+                          }}
+                        </v-list-item-title>
+                      </v-list-item>
+                    </v-list>
+                  </v-menu>
                 </div>
               </div>
               <!-- 2026-07-22 binary-preview: take precedence over
@@ -2775,6 +2821,24 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
+}
+/* 2026-12-19: workspace-parity icon-only toolbar actions. */
+.document-manager__view-toolbar-actions .document-manager__view-action {
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  padding: 0;
+  border-radius: 6px;
+}
+.document-manager__view-toolbar-actions
+  .document-manager__view-action--menu {
+  width: 36px;
+  padding: 0 4px;
+  justify-content: center;
+}
+.open-on-disk-menu__title {
+  font-size: 0.625rem;
+  line-height: 1.5;
 }
 /* 2026-07-17 docs-search: search toolbar. Visual spec mirrors
    .file-browser-search-toolbar (and git-diff-sidebar-files-toolbar

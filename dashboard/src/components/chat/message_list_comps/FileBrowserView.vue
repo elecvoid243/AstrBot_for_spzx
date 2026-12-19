@@ -659,14 +659,15 @@ function onPreviewDeleted(): void {
 }
 
 // ── Workspace search (2026-07-18 workspace-search-parity) ────────
-// The search toolbar (toggle + inline input) moved IN from
-// GitDiffSidebar so it travels with the file-area fullscreen
-// Teleport — previously the toolbar stayed behind in the sidebar
-// and the fullscreen overlay had no search affordance. Structure
-// mirrors DocumentManager's docs search: the shared `query` ref
-// from the singleton composable is bound to the input via :value +
-// @input (the composable owns the 300ms debounce), and SearchPanel
-// reads the same ref for its results UI.
+// The search controls live in the file-browser topbar so they travel
+// with the file-area fullscreen Teleport — previously they stayed
+// behind in the sidebar and the fullscreen overlay had no search
+// affordance. 2026-12-19: the old full-width search row now collapses
+// into a 24px icon in that same topbar; clicking (or Ctrl/Cmd+F)
+// swaps it for a slim input in place. The shared `query` ref from the
+// singleton composable is bound to the input via :value + @input (the
+// composable owns the 300ms debounce), and SearchPanel reads the same
+// ref for its results UI.
 //
 // searchOpen is still persisted to localStorage under the same key
 // the sidebar used, so existing users keep their panel state across
@@ -745,13 +746,10 @@ function onSearchClose(e: KeyboardEvent): void {
   searchOpen.value = false;
 }
 
-/** 2026-07-20 search-toggle-button: the explicit magnifier button
- *  on the right of the toolbar. Toggles the panel — opens when
- *  closed, closes when open. Same role as the fake search bar's
- *  click (which is hard-coded to `searchOpen = true` because the
- *  fake bar is only mounted when the panel is closed). The watcher
- *  above already handles focus + query reset on every transition,
- *  so this just flips the ref. */
+/** Toggle the search panel from the topbar's single search button.
+ *  The button is the only entry point when closed and becomes the
+ *  close button when open. The watcher above already handles focus
+ *  and query reset on every transition, so this just flips the ref. */
 async function toggleSearch(): Promise<void> {
   if (!searchOpen.value && !(await confirmLeaveEditing())) return;
   searchOpen.value = !searchOpen.value;
@@ -772,7 +770,8 @@ function toggleFullscreen(): void {
 }
 
 /** Capture-phase document keydown handler (registered on mount).
- *  Owns two Esc behaviors, mirroring DocumentManager's onKeyDown:
+ *  Owns two Esc behaviors, mirroring DocumentManager's onKeyDown, plus
+ *  the workspace-search shortcut:
  *
  *  1. Esc exits the file-area fullscreen. Registered in the CAPTURE
  *     phase so it runs before GitDiffSidebar's global-fullscreen
@@ -783,8 +782,23 @@ function toggleFullscreen(): void {
  *     outside the panel and the toolbar input — SearchPanel and the
  *     input each have their own Esc handlers that run first (the
  *     input's uses .stop), so this branch only fires when focus has
- *     drifted elsewhere (e.g. the breadcrumb after a result click). */
+ *     drifted elsewhere (e.g. the breadcrumb after a result click).
+ *  3. Ctrl/Cmd+F opens the workspace search from anywhere in the view
+ *     (the search button's tooltip advertises this shortcut). */
 function onKeyDown(e: KeyboardEvent): void {
+  if (
+    !e.defaultPrevented &&
+    e.key.toLowerCase() === "f" &&
+    (e.ctrlKey || e.metaKey) &&
+    !e.altKey &&
+    spcodeStatus.status.value.loaded &&
+    !props.hostReference
+  ) {
+    e.preventDefault();
+    if (searchOpen.value) searchInputRef.value?.focus();
+    else void toggleSearch();
+    return;
+  }
   if (e.key === "Escape" && isFullscreen.value) {
     e.stopPropagation();
     isFullscreen.value = false;
@@ -853,81 +867,6 @@ onBeforeUnmount(() => {
   -->
   <Teleport to="body" :disabled="!isFullscreen">
     <div class="file-browser-view" :class="{ 'is-fullscreen': isFullscreen }">
-      <!-- 2026-07-18 workspace-search-parity: search toolbar (toggle +
-           inline input) moved IN from GitDiffSidebar so it travels
-           with the fullscreen Teleport — the sidebar's own toolbar
-           used to stay behind, leaving the overlay with no search
-           affordance. Sits ABOVE the breadcrumb topbar (same order
-           the sidebar had, and the same layout DocumentManager uses).
-           The input binds the shared `fileSearchQuery` ref via :value
-           + @input; the composable owns the 300ms debounce. Esc on
-           the input closes the panel (stopPropagation prevents the
-           capture-phase fallback from also firing). Gated on the
-           project being loaded, same as the topbar below.
-
-           2026-07-20 search-trigger: the idle state is a
-           full-width "fake" search bar: same border, radius,
-           padding, and font as the active input, with a placeholder
-           string in the middle. Clicking it swaps in the real <input>
-           and the existing watcher auto-focuses it. The two elements
-           share every visual property that matters, so the
-           transition is a no-op for layout — no jump, no
-           reflow flicker, no width recompute.
-
-           2026-07-20 search-toggle-button: re-added the explicit
-           magnifier button (right of the input) so users have a
-           way to close the panel from the toolbar — previously the
-           only way out was Esc, which is keyboard-only.
-           The button toggles searchOpen, same as the trigger
-           button on the left: it opens the panel when closed and
-           closes it when open. Stays mounted in both states so the
-           user always sees a mouse-friendly exit when the input
-           has focus. -->
-      <div
-        v-if="spcodeStatus.status.value.loaded && !hostReference"
-        class="file-browser-search-toolbar"
-        data-testid="file-browser-search-toolbar"
-      >
-        <button
-          v-if="!searchOpen"
-          type="button"
-          class="file-browser-search-trigger"
-          :title="tm('spcodeProjectLoad.diffSidebar.search.button')"
-          :aria-label="tm('spcodeProjectLoad.diffSidebar.search.button')"
-          @click="toggleSearch"
-        >
-          <v-icon size="16" class="file-browser-search-trigger__icon"
-            >mdi-magnify</v-icon
-          >
-          <span class="file-browser-search-trigger__placeholder">
-            {{ tm("spcodeProjectLoad.diffSidebar.search.placeholder") }}
-          </span>
-        </button>
-        <input
-          v-else
-          ref="searchInputRef"
-          :value="fileSearchQuery"
-          type="text"
-          class="file-browser-search-input"
-          :placeholder="tm('spcodeProjectLoad.diffSidebar.search.placeholder')"
-          spellcheck="false"
-          autocomplete="off"
-          @input="onSearchInput"
-          @keydown.escape.stop="onSearchClose"
-        />
-        <v-btn
-          icon
-          size="small"
-          variant="text"
-          :class="['file-browser-search-toggle', { 'is-active': searchOpen }]"
-          :title="tm('spcodeProjectLoad.diffSidebar.search.button')"
-          :aria-label="tm('spcodeProjectLoad.diffSidebar.search.button')"
-          :aria-pressed="searchOpen"
-          @click="toggleSearch"
-        >
-          <v-icon size="16">mdi-magnify</v-icon>
-        </v-btn>
-      </div>
       <!-- 2026-07-18: topbar = breadcrumb (flex 1) + the file-area
            fullscreen toggle pinned to the right edge. The bar's own
            bottom hairline replaces the breadcrumb's (overridden below)
@@ -1003,6 +942,44 @@ onBeforeUnmount(() => {
           :aria-label="tm('spcodeProjectLoad.fileBrowser.host.browse')"
           @click="browseHost"
         />
+        <div
+          v-if="spcodeStatus.status.value.loaded && !hostReference"
+          class="file-browser-search-controls"
+          data-testid="file-browser-search-controls"
+        >
+          <input
+            v-if="searchOpen"
+            ref="searchInputRef"
+            :value="fileSearchQuery"
+            type="text"
+            class="file-browser-search-input"
+            :placeholder="
+              tm('spcodeProjectLoad.diffSidebar.search.placeholder')
+            "
+            spellcheck="false"
+            autocomplete="off"
+            @input="onSearchInput"
+            @keydown.escape.stop="onSearchClose"
+          />
+          <button
+            type="button"
+            :class="[
+              'file-browser-search-toggle',
+              {
+                'is-active': searchOpen,
+                'file-browser-search-trigger': !searchOpen,
+              },
+            ]"
+            :title="tm('spcodeProjectLoad.diffSidebar.search.button')"
+            :aria-label="tm('spcodeProjectLoad.diffSidebar.search.button')"
+            :aria-pressed="searchOpen"
+            @click="toggleSearch"
+          >
+            <v-icon :size="15">{{
+              searchOpen ? "mdi-close" : "mdi-magnify"
+            }}</v-icon>
+          </button>
+        </div>
         <!-- File-area fullscreen toggle (2026-07-18). Icon-only v-btn
              matching the sidebar header chrome; the icon swaps between
              mdi-fullscreen / mdi-fullscreen-exit with the state. -->
@@ -1297,14 +1274,14 @@ onBeforeUnmount(() => {
   height: 100%;
   min-height: 0;
 }
-/* 2026-07-18 file-area fullscreen: topbar = breadcrumb (flex 1) +
-   the fullscreen toggle pinned to the right edge. The hairline that
-   used to sit on the breadcrumb itself moves up to the bar so the
-   divider also runs under the button. */
+/* 2026-12-19: one compact navigation row. Breadcrumb, directory
+   shortcuts and workspace search share this 30px topbar so the file
+   list gets the space back. The hairline runs under the whole row. */
 .file-browser-topbar {
   display: flex;
   align-items: center;
   flex: 0 0 auto;
+  min-height: 30px;
   border-bottom: 1px solid
     var(--chat-border, rgba(var(--v-theme-on-surface), 0.08));
 }
@@ -1316,132 +1293,78 @@ onBeforeUnmount(() => {
      stylesheet injection order. */
   border-bottom: none;
 }
+.file-browser-topbar :deep(.v-btn) {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+}
 .file-browser-fullscreen-btn {
   flex: 0 0 auto;
   margin-right: 4px;
 }
-/* 2026-07-18 workspace-search-parity: search toolbar (toggle + input).
-   Visual spec mirrors DocumentManager's __search-toolbar (which itself
-   mirrors the sidebar's old files-toolbar) so all three search UIs
-   read identically.
-
-   2026-07-20 search-trigger: the toolbar now hosts a single
-   full-width element — either the "fake" search bar (idle, looks
-   like an input) or the real <input> (active). The two share
-   every visual property that matters (border, radius, padding,
-   background, font) so the swap is a no-op for layout. The
-   container's own padding is reduced to 0 vertically because the
-   inner element carries the border, so adding container padding
-   on top would make the bar taller when active than when idle
-   (or vice versa). */
-.file-browser-search-toolbar {
+/* Workspace search (2026-07-18 workspace-search-parity), compacted
+   2026-12-19: the full-width search field is gone. Search is a 24px
+   icon at the end of the breadcrumb row; clicking it (or Ctrl/Cmd+F)
+   swaps in a slim 24px-high input in the same row. Nothing moves
+   vertically because no new row is created. */
+.file-browser-search-controls {
   display: flex;
   align-items: center;
-  /* 2026-07-20 search-toggle-button: gap between the input and
-     the toggle button on the right. The input itself uses
-     flex:1 to claim the rest, and the toggle button is a
-     fixed-width Vuetify icon button (size=small). 6px matches
-     the rhythm of the rest of the toolbar / breadcrumb row. */
-  gap: 6px;
-  padding: 4px 8px;
-  border-bottom: 1px solid rgba(var(--v-theme-on-surface), 0.08);
-  flex-shrink: 0;
+  flex: 0 0 auto;
+  gap: 2px;
+  margin-left: 2px;
 }
-/* 2026-07-20 search-toggle-button: active state for the
-   right-side magnifier. When search is open the button
-   takes a primary tint so the user can see at a glance that
-   clicking it will close the panel. Matches the pre-trigger
-   v-btn design (round button, primary-tinted background,
-   primary text colour). */
+.file-browser-search-toggle {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--chat-section-label, rgba(var(--v-theme-on-surface), 0.48));
+  cursor: pointer;
+  transition:
+    background 0.14s ease,
+    color 0.14s ease;
+}
+.file-browser-search-toggle:hover {
+  background: rgba(var(--v-theme-primary), 0.08);
+  color: rgb(var(--v-theme-primary));
+}
 .file-browser-search-toggle.is-active {
   background: rgba(var(--v-theme-primary), 0.12);
   color: rgb(var(--v-theme-primary));
 }
-/* Shared "looks like an input" baseline. Both the idle trigger
-   button and the active <input> use these properties so the
-   click-to-activate transition doesn't shift the layout. The
-   flex:1 block is the load-bearing part — without it the
-   trigger collapses to its content width and the bar looks
-   tiny, defeating the affordance. Note: <input> is a
-   replaced element, so we do NOT put `display: flex` in the
-   shared block — flex layout is added separately on the
-   trigger-only rule below. */
-.file-browser-search-trigger,
+.file-browser-search-toggle:focus-visible {
+  outline: 2px solid rgba(var(--v-theme-primary), 0.45);
+  outline-offset: 1px;
+}
 .file-browser-search-input {
-  flex: 1;
+  width: 132px;
+  height: 24px;
   min-width: 0;
+  padding: 0 8px;
   border: 1px solid var(--chat-border, rgba(var(--v-theme-on-surface), 0.2));
-  border-radius: 8px;
+  border-radius: 6px;
   outline: none;
   background: rgb(var(--v-theme-surface));
-  padding: 5px 10px;
-  font-size: 13px;
   color: rgb(var(--v-theme-on-surface));
   font-family: inherit;
-  /* Triggers a "this is clickable" hover without changing the
-     shape — only the border + a subtle background shift, so the
-     swap to the real <input> (which keeps the same border)
-     stays visually consistent. */
+  font-size: 11px;
+  line-height: 1.4;
   transition:
     border-color 0.14s ease,
-    box-shadow 0.14s ease,
-    background 0.14s ease;
+    box-shadow 0.14s ease;
 }
-/* Trigger-only flex layout for the icon + placeholder row,
-   plus button resets so the browser's default button
-   styles (font, line-height, padding) don't leak in and
-   offset the alignment relative to the active <input>. The
-   text-align: left + appearance: none are required to get
-   the iOS Safari / Firefox default-button reset; otherwise the
-   placeholder text starts centered. */
-.file-browser-search-trigger {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  cursor: pointer;
-  text-align: left;
-  -webkit-appearance: none;
-  appearance: none;
-}
-.file-browser-search-trigger:hover {
-  border-color: rgb(var(--v-theme-primary));
-  background: rgba(var(--v-theme-primary), 0.04);
-}
-.file-browser-search-trigger:focus-visible {
-  /* Same focus ring as the active input so keyboard users get a
-     consistent focus indicator. :focus-visible (not :focus) so
-     mouse clicks don't paint the ring. */
-  border-color: rgb(var(--v-theme-primary));
-  box-shadow: 0 0 0 3px rgba(var(--v-theme-primary), 0.16);
-}
-.file-browser-search-trigger__icon {
-  /* Slightly muted to read as decoration, not as a primary
-     affordance — the bar itself is the affordance. */
-  color: var(--chat-section-label, rgba(var(--v-theme-on-surface), 0.48));
-  flex-shrink: 0;
-}
-.file-browser-search-trigger__placeholder {
-  /* Placeholder-style muted text, but rendered as a real <span>
-     so the search bar still has visible content (pure CSS
-     placeholders disappear on focus, and there's no focus
-     state here). The flex:1 + overflow:ellipsis combo lets the
-     placeholder shrink gracefully on narrow viewports. */
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--chat-section-label, rgba(var(--v-theme-on-surface), 0.48));
-}
-/* Inline search input. The shared block above handles flex /
-   border / padding; this rule adds the focus ring on top so
-   clicking the trigger -> focusing the input looks seamless. */
 .file-browser-search-input::placeholder {
   color: var(--chat-section-label, rgba(var(--v-theme-on-surface), 0.48));
 }
 .file-browser-search-input:focus {
   border-color: rgb(var(--v-theme-primary));
-  box-shadow: 0 0 0 3px rgba(var(--v-theme-primary), 0.16);
+  box-shadow: 0 0 0 2px rgba(var(--v-theme-primary), 0.16);
 }
 /* True viewport fullscreen (2026-07-18). The Teleport wrapper in
    <template> moves this element to <body> while fullscreen is on;

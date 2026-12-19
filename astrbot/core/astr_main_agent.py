@@ -34,9 +34,13 @@ from astrbot.core.astr_main_agent_resources import (
     CHATUI_INLINE_GENUI_SYSTEM_PROMPT,
     CHATUI_SPECIAL_DEFAULT_PERSONA_PROMPT,
     CONTEXT_TOOLS_SYSTEM_PROMPT,
+    FILE_REMOVE_GUIDANCE,
+    FILE_REMOVE_GUIDANCE_MARKER,
     LIVE_MODE_SYSTEM_PROMPT,
     LLM_SAFETY_MODE_SYSTEM_PROMPT,
     SANDBOX_MODE_PROMPT,
+    TODO_GUIDANCE,
+    TODO_GUIDANCE_MARKER,
     TOOL_CALL_PROMPT,
     TOOL_CALL_PROMPT_SKILLS_LIKE_MODE,
 )
@@ -134,6 +138,7 @@ from astrbot.core.tools.notes_tools import (
     NotesSearchTool,
     NotesWriteTool,
 )
+from astrbot.core.tools.todo_tools import TodoManageTool
 from astrbot.core.tools.web_search_tools import (
     AnySearchWebSearchTool,
     BaiduWebSearchTool,
@@ -1784,6 +1789,27 @@ def _apply_context_tools(req: ProviderRequest, plugin_context: Context) -> None:
     _record_prompt_provenance(req, "context_tools", CONTEXT_TOOLS_SYSTEM_PROMPT)
 
 
+def _apply_todo_tools(req: ProviderRequest, plugin_context: Context) -> None:
+    """Expose the builtin todo tool and the file-removal guidance.
+
+    Args:
+        req: The request being assembled.
+        plugin_context: Plugin context owning the builtin tool manager.
+    """
+    if req.func_tool is None:
+        req.func_tool = ToolSet()
+    tool_mgr = plugin_context.get_llm_tool_manager()
+    req.func_tool.add_tool(tool_mgr.get_builtin_tool(TodoManageTool))
+    if TODO_GUIDANCE_MARKER not in (req.system_prompt or ""):
+        req.system_prompt = f"{req.system_prompt or ''}{TODO_GUIDANCE}"
+        _record_prompt_provenance(req, "tool_guidance", TODO_GUIDANCE)
+    if req.func_tool.get_tool("astrbot_file_remove") is not None and (
+        FILE_REMOVE_GUIDANCE_MARKER not in (req.system_prompt or "")
+    ):
+        req.system_prompt = f"{req.system_prompt or ''}{FILE_REMOVE_GUIDANCE}"
+        _record_prompt_provenance(req, "tool_guidance", FILE_REMOVE_GUIDANCE)
+
+
 async def _apply_web_search_tools(
     event: AstrMessageEvent,
     req: ProviderRequest,
@@ -2453,6 +2479,8 @@ async def build_main_agent(
 
     if config.context_limit_reached_strategy == "token_budget":
         _apply_context_tools(req, plugin_context)
+
+    _apply_todo_tools(req, plugin_context)
 
     agent_runner = AgentRunner()
     astr_agent_ctx = AstrAgentContext(

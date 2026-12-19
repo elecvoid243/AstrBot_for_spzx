@@ -1668,7 +1668,10 @@ class TestEnsurePersonaAndSkills:
         assert result is not None
         try:
             assert result.provider_request.func_tool is not None
-            assert result.provider_request.func_tool.names() == ["web_search_baidu"]
+            assert result.provider_request.func_tool.names() == [
+                "web_search_baidu",
+                "todo_manage",
+            ]
         finally:
             if result.reset_coro:
                 result.reset_coro.close()

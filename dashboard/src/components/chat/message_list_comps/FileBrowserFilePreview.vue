@@ -482,6 +482,16 @@ const canToggleMdView = computed<boolean>(
   () => isMarkdownFile.value && !editMode.value && !isHistoricalDiff.value && !props.scrollToLine,
 );
 
+/** The hidden label is still the hover title / accessible name after
+ *  the button becomes icon-only. */
+const mdViewLabel = computed<string>(() =>
+  tm(
+    mdViewMode.value === "rendered"
+      ? "spcodeProjectLoad.documentManager.viewMode.rendered"
+      : "spcodeProjectLoad.documentManager.viewMode.raw",
+  ),
+);
+
 watch(
   () => (props.state.kind === "file" ? props.state.snapshot.meta.path : null),
   () => {
@@ -1595,64 +1605,66 @@ onBeforeUnmount(() => {
                  view tabs; reuses its i18n keys. -->
         <v-btn
           v-if="canToggleMdView"
+          class="preview-file-action"
           size="x-small"
           variant="text"
           color="primary"
-          :prepend-icon="
+          :icon="
             mdViewMode === 'rendered'
               ? 'mdi-language-markdown-outline'
               : 'mdi-code-tags'
           "
+          :title="mdViewLabel"
+          :aria-label="mdViewLabel"
           :aria-pressed="mdViewMode === 'rendered'"
           @click="mdViewMode = mdViewMode === 'rendered' ? 'raw' : 'rendered'"
-        >
-          {{
-            tm(
-              mdViewMode === "rendered"
-                ? "spcodeProjectLoad.documentManager.viewMode.rendered"
-                : "spcodeProjectLoad.documentManager.viewMode.raw",
-            )
-          }}
-        </v-btn>
+        />
         <!-- 2026-07-17 workspace file editor: enters edit mode
                  (body swaps to <CodeMirrorEditor>). Hidden while editing,
                  for history views, binaries, oversized files, and
                  when no repo-relative path is available. -->
             <v-btn
               v-if="canEdit && !editMode"
+              class="preview-file-action"
               size="x-small"
               variant="text"
               color="primary"
-              prepend-icon="mdi-pencil-outline"
+              icon="mdi-pencil-outline"
+              :title="tm('spcodeProjectLoad.fileBrowser.editor.edit')"
+              :aria-label="
+                tm('spcodeProjectLoad.fileBrowser.editor.edit')
+              "
               @click="onStartEdit"
-            >
-              {{ tm("spcodeProjectLoad.fileBrowser.editor.edit") }}
-            </v-btn>
+            />
             <v-btn
               v-if="
                 !editMode &&
                 ((state.snapshot.content && !isHistoricalDiff) ||
                   (isHistoricalRaw && (props.historicalContent ?? '')))
               "
+              class="preview-file-action"
               size="x-small"
               variant="text"
               :color="copyButtonColor"
-              prepend-icon="mdi-content-copy"
+              icon="mdi-content-copy"
+              :title="copyButtonText"
+              :aria-label="copyButtonText"
               @click="copyContent"
-            >
-              {{ copyButtonText }}
-            </v-btn>
+            />
             <v-btn
               v-if="canManage && !editMode"
+              class="preview-file-action"
               size="x-small"
               variant="text"
               color="error"
-              prepend-icon="mdi-delete-outline"
+              icon="mdi-delete-outline"
+              :title="tm('spcodeProjectLoad.fileBrowser.editor.delete')"
+              :aria-label="
+                tm('spcodeProjectLoad.fileBrowser.editor.delete')
+              "
               :disabled="managing"
               @click="onDeleteClick"
-            >
-              {{ tm("spcodeProjectLoad.fileBrowser.editor.delete") }}
-            </v-btn>
+            />
             <!-- 2026-08-14 open-on-disk: open the previewed file on
                  the AstrBot host with the OS default application.
                  Available for the current file and historical views
@@ -1669,15 +1681,20 @@ onBeforeUnmount(() => {
               <template #activator="{ props: menuProps }">
                 <v-btn
                   v-bind="menuProps"
+                  class="preview-file-action preview-file-action--menu"
                   size="x-small"
                   variant="text"
                   color="primary"
                   prepend-icon="mdi-open-in-new"
                   append-icon="mdi-chevron-down"
+                  :title="
+                    tm('spcodeProjectLoad.fileBrowser.preview.openOnDisk')
+                  "
+                  :aria-label="
+                    tm('spcodeProjectLoad.fileBrowser.preview.openOnDisk')
+                  "
                   :disabled="openingOnDisk"
-                >
-                  {{ tm("spcodeProjectLoad.fileBrowser.preview.openOnDisk") }}
-                </v-btn>
+                />
               </template>
               <v-list density="compact">
                 <v-list-item @click="openPreviewOnDisk">
@@ -2230,6 +2247,22 @@ onBeforeUnmount(() => {
   color: rgba(var(--v-theme-on-surface), 0.6);
   border-bottom: 1px solid rgba(var(--v-theme-on-surface), 0.08);
   background: rgba(var(--v-theme-surface), 0.4);
+}
+
+/* 2026-12-19: toolbar actions are icon-only so the meta row stays
+   readable on narrow panes; their names live in :title / :aria-label
+   and show on hover. */
+.preview-file-meta .preview-file-action {
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  padding: 0;
+  border-radius: 6px;
+}
+.preview-file-meta .preview-file-action--menu {
+  width: 36px;
+  padding: 0 4px;
+  justify-content: center;
 }
 .preview-file-path {
   flex: 1;

@@ -16,6 +16,7 @@ _BUILTIN_TOOL_MODULES = (
     "astrbot.core.tools.knowledge_base_tools",
     "astrbot.core.tools.message_tools",
     "astrbot.core.tools.notes_tools",
+    "astrbot.core.tools.todo_tools",
     "astrbot.core.tools.web_search_tools",
 )
 

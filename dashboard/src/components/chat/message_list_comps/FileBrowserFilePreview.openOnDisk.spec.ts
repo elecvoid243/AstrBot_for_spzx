@@ -68,8 +68,10 @@ describe("file preview open on disk", () => {
     });
     const activator = wrapper
       .findAll("button")
-      .find((item) => item.text() === "在磁盘中打开");
+      .find((item) => item.attributes("title") === "在磁盘中打开");
     expect(activator).toBeDefined();
+    expect(activator!.text()).toBe("");
+    expect(activator!.attributes("aria-label")).toBe("在磁盘中打开");
 
     // Both entries carry the shared type scale, so they stay as small as
     // the compact button that opens them. The scoped rule only reaches

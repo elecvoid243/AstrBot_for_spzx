@@ -789,7 +789,6 @@
             role="status"
             aria-live="off"
           >
-            <span class="run-timer-dot" aria-hidden="true"></span>
             <span class="run-timer-label">{{ tm("agentWork.running") }}</span>
             <span class="run-timer-duration">{{ runElapsedLabel }}</span>
           </div>
@@ -820,6 +819,12 @@
     </v-overlay>
   </div>
 </template>
+
+<script lang="ts">
+// Module scope so switching sessions (and remounting the list) does not
+// restart the live run clock; each session keeps its own start timestamp.
+const runStartedAtBySession = new Map<string, number>();
+</script>
 
 <script setup lang="ts">
 import {
@@ -1629,14 +1634,21 @@ function stopRunClock() {
 
 watch(
   () => [props.sessionId, props.isStreaming] as const,
-  ([, streaming]) => {
+  ([sessionId, streaming]) => {
     stopRunClock();
     if (!streaming) {
+      if (sessionId) runStartedAtBySession.delete(sessionId);
       runStartedAt.value = null;
       return;
     }
-    runStartedAt.value = Date.now();
-    runClockNow.value = Date.now();
+    const now = Date.now();
+    let startedAt = now;
+    if (sessionId) {
+      startedAt = runStartedAtBySession.get(sessionId) ?? now;
+      runStartedAtBySession.set(sessionId, startedAt);
+    }
+    runStartedAt.value = startedAt;
+    runClockNow.value = now;
     runClockTimer = setInterval(() => {
       runClockNow.value = Date.now();
     }, 100);
@@ -2985,17 +2997,14 @@ function formatDuration(seconds: number) {
   }
 }
 
-/* Live run timer: a quiet status line, not a floating chip. It borrows
-   the completed-work capsule's anatomy — a pulsing dot plus tabular
-   text, no border and no fill — so it reads as part of the reply
-   instead of a control hovering over it.
+/* Live run timer: a quiet status line, not a floating chip. The label
+   carries the turn heartbeat as a left-to-right shimmer across its own
+   glyphs, so no extra dot competes with the reply.
 
    The row is a child of the message stack, directly after the reply,
-   so the marker starts exactly on the body text column and the
-   readout follows the last paragraph without the 22 px gap between
-   message rows. The old capsule rounded its own left edge and inset
-   the dot behind 10 px of padding, which pushed the whole readout
-   right of the text it reports on and made the two look unrelated.
+   so the readout starts exactly on the body text column and follows
+   the last paragraph without the 22 px gap between message rows. Its
+   top margin is tuned to leave equal breathing room above and below.
 
    The readout rides the chat body font size, so it never reads as a
    different size than the reply. */
@@ -3004,7 +3013,7 @@ function formatDuration(seconds: number) {
   align-items: center;
   gap: 8px;
   min-width: 0;
-  margin-top: -6px;
+  margin-top: -11px;
   color: rgba(var(--v-theme-on-surface), 0.62);
   /* Same variable as the message body: the readout follows the
      adjustable chat text size instead of a fixed rem size. */
@@ -3013,16 +3022,6 @@ function formatDuration(seconds: number) {
   line-height: 1.4;
   letter-spacing: 0.01em;
   font-variant-numeric: tabular-nums;
-}
-
-.run-timer-dot {
-  flex: 0 0 auto;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: rgb(var(--v-theme-primary));
-  box-shadow: 0 0 0 3px rgba(var(--v-theme-primary), 0.14);
-  animation: run-timer-pulse 1.4s ease-in-out infinite;
 }
 
 .run-timer-label {
@@ -3039,6 +3038,21 @@ function formatDuration(seconds: number) {
     rgb(var(--v-theme-primary)) 75%,
     rgb(var(--v-theme-on-surface))
   );
+  background-image: linear-gradient(
+    90deg,
+    currentColor 0%,
+    currentColor 38%,
+    rgb(var(--v-theme-primary)) 50%,
+    currentColor 62%,
+    currentColor 100%
+  );
+  background-repeat: no-repeat;
+  background-position: 100% 0;
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: run-timer-flow 1.8s linear infinite;
 }
 
 .run-timer-duration {
@@ -3047,15 +3061,12 @@ function formatDuration(seconds: number) {
   color: rgba(var(--v-theme-on-surface), 0.85);
 }
 
-@keyframes run-timer-pulse {
-  0%,
-  100% {
-    opacity: 0.45;
-    transform: scale(0.85);
+@keyframes run-timer-flow {
+  from {
+    background-position: 100% 0;
   }
-  50% {
-    opacity: 1;
-    transform: scale(1);
+  to {
+    background-position: 0% 0;
   }
 }
 
@@ -3066,8 +3077,10 @@ function formatDuration(seconds: number) {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .run-timer-dot {
+  .run-timer-label {
     animation: none;
+    background-image: none;
+    -webkit-text-fill-color: currentColor;
   }
 }
 

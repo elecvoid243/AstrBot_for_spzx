@@ -64,18 +64,107 @@ it("shows a live timer below the newest message while the agent runs", async () 
     expect(wrapper.get(".message-stack").element.lastElementChild).toBe(
       wrapper.get(".run-timer-row").element,
     );
-    // The pulsing dot leads the row: nothing may sit in front of it, or
-    // the readout drifts right of the body text column again.
-    expect(
-      wrapper
-        .get(".run-timer-row")
-        .element.firstElementChild?.classList.contains("run-timer-dot"),
-    ).toBe(true);
+    // The dot is gone: the label itself carries the heartbeat and an ellipsis.
+    expect(wrapper.find(".run-timer-dot").exists()).toBe(false);
+    expect(wrapper.get(".run-timer-label").text()).toMatch(/(?:……|\.\.\.)$/);
     await vi.advanceTimersByTimeAsync(1500);
     expect(wrapper.get(".run-timer-duration").text()).toBe("1.5s");
     await wrapper.setProps({ isStreaming: false });
     expect(wrapper.find(".run-timer-row").exists()).toBe(false);
     wrapper.unmount();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps the live timer running across session switches", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-17T12:00:00"));
+  try {
+    const messagesA: ChatRecord[] = [
+      {
+        id: 1,
+        content: { type: "bot", message: [{ type: "plain", text: "working" }] },
+      },
+    ];
+    const messagesB: ChatRecord[] = [
+      {
+        id: 2,
+        content: { type: "bot", message: [{ type: "plain", text: "other" }] },
+      },
+    ];
+    const wrapper = mount(ChatMessageList, {
+      props: {
+        messages: messagesA,
+        isStreaming: true,
+        sessionId: "timer-session-a",
+      },
+      global: { plugins: [createPinia()], stubs },
+    });
+    await nextTick();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(wrapper.get(".run-timer-duration").text()).toBe("1.5s");
+
+    await wrapper.setProps({
+      messages: messagesB,
+      isStreaming: false,
+      sessionId: "timer-session-b",
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(wrapper.find(".run-timer-row").exists()).toBe(false);
+
+    await wrapper.setProps({
+      messages: messagesA,
+      isStreaming: true,
+      sessionId: "timer-session-a",
+    });
+    await nextTick();
+    expect(wrapper.get(".run-timer-duration").text()).toBe("2.5s");
+
+    await wrapper.setProps({ isStreaming: false });
+    await wrapper.setProps({ isStreaming: true });
+    await nextTick();
+    expect(wrapper.get(".run-timer-duration").text()).toBe("0.0s");
+    await wrapper.setProps({ isStreaming: false });
+    wrapper.unmount();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps the live timer start when the list is remounted", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-17T12:00:00"));
+  try {
+    const messages: ChatRecord[] = [
+      {
+        id: 1,
+        content: { type: "bot", message: [{ type: "plain", text: "working" }] },
+      },
+    ];
+    const props = {
+      messages,
+      isStreaming: true,
+      sessionId: "timer-session-remount",
+    };
+    const first = mount(ChatMessageList, {
+      props,
+      global: { plugins: [createPinia()], stubs },
+    });
+    await nextTick();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(first.get(".run-timer-duration").text()).toBe("1.5s");
+    first.unmount();
+
+    await vi.advanceTimersByTimeAsync(1000);
+    const second = mount(ChatMessageList, {
+      props,
+      global: { plugins: [createPinia()], stubs },
+    });
+    await nextTick();
+    expect(second.get(".run-timer-duration").text()).toBe("2.5s");
+    await second.setProps({ isStreaming: false });
+    second.unmount();
   } finally {
     vi.useRealTimers();
   }
@@ -96,6 +185,13 @@ it("keeps the run timer readout on the chat body font size", () => {
   expect(styles).toMatch(
     /\.run-timer-label\s*\{[^}]*color:\s*rgb\(var\(--v-theme-primary\)/,
   );
+  expect(styles).toMatch(
+    /\.run-timer-label\s*\{[^}]*background-clip:\s*text/,
+  );
+  expect(styles).toMatch(
+    /\.run-timer-label\s*\{[^}]*animation:\s*run-timer-flow/,
+  );
+  expect(styles).not.toMatch(/\.run-timer-dot\b/);
 });
 
 it("marks only reasoning blocks with later content while streaming", async () => {

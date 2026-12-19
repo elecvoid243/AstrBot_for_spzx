@@ -1103,7 +1103,11 @@
           :session-id="currSessionId || ''"
           :is-dark="isDark"
           :main-session="currentSession"
+          :initial-prompt="draft"
           @fill="fillDraftPrompt"
+          @input-consumed="draft = ''"
+          @prompt-change="draft = $event"
+          @toggle-draft-mode="toggleDraftMode"
         />
         <template v-else>
         <SubagentPages
@@ -1365,6 +1369,8 @@
               :show-provider-selector="false"
               :enable-next-step-suggestion="nextStepSuggestionEligible"
               :workspace-panel-open="gitDiffSidebarOpen"
+              :draft-mode="isDraftMode"
+              :show-draft-mode="true"
               :placeholder="
                 activeProject ? tm('input.projectPlaceholder') : undefined
               "
@@ -1376,6 +1382,7 @@
               @flush-pending-oldest="flushOldestPendingFromInput"
               @interrupt-pending="interruptPendingFromInput"
               @toggle-streaming="toggleStreaming"
+              @toggle-draft-mode="toggleDraftMode"
               @remove-image="removeImage"
               @remove-audio="removeAudio"
               @remove-file="removeFile"
@@ -4614,6 +4621,11 @@ function fillDraftPrompt(text: string) {
   draft.value = text;
   chatHeader.SET_CHAT_MODE("chat");
   void nextTick(() => inputRef.value?.focusInput());
+}
+
+function toggleDraftMode() {
+  if (!chatHeader.chatModeAvailable) return;
+  chatHeader.SET_CHAT_MODE(chatHeader.chatMode === "draft" ? "chat" : "draft");
 }
 
 async function restoreReadonlySession() {

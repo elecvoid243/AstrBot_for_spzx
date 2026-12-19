@@ -266,19 +266,37 @@
         </ul>
       </section>
     </transition>
+    <div v-if="draftMode" class="draft-mode-banner">
+      <span class="draft-mode-banner__label">
+        <v-icon size="14">mdi-auto-fix</v-icon>
+        {{ tm("draft.mode.banner") }}
+      </span>
+      <span class="draft-mode-banner__hint">{{ tm("draft.mode.exitHint") }}</span>
+    </div>
     <div
       class="input-container"
       :class="{
         'is-multiline': inputIsMultiline,
         'has-attachments': hasStagedAttachments,
+        'is-draft-mode': draftMode,
       }"
       :style="{
         width: 'var(--chat-content-width, 80%)',
         maxWidth: 'var(--chat-content-max-width, 960px)',
         margin: '0 auto',
-        border: isDark ? 'none' : '1px solid #e0e0e0',
+        border: isDark
+          ? 'none'
+          : draftMode
+            ? '1px solid rgb(var(--v-theme-primary))'
+            : '1px solid #e0e0e0',
         borderRadius: '24px',
-        boxShadow: isDark ? 'none' : '0px 2px 2px rgba(0, 0, 0, 0.1)',
+        boxShadow: isDark
+          ? draftMode
+            ? '0 0 0 2px rgba(var(--v-theme-primary), 0.18)'
+            : 'none'
+          : draftMode
+            ? '0 0 0 3px rgba(var(--v-theme-primary), 0.12), 0px 2px 8px rgba(0, 0, 0, 0.08)'
+            : '0px 2px 2px rgba(0, 0, 0, 0.1)',
         backgroundColor: isDark ? '#2d2d2d' : '#fff',
         position: 'relative',
         transition: 'min-height 0.2s ease, padding 0.2s ease',
@@ -732,6 +750,18 @@
               @send="handleQuickMessageSend"
               @edit="quickMessagesDialogOpen = true"
             />
+            <button
+              v-if="!isSubagent && showDraftMode"
+              type="button"
+              class="draft-mode-pill"
+              :class="{ 'is-active': draftMode }"
+              :aria-pressed="draftMode"
+              :title="tm('draft.mode.toggleHint')"
+              @click="emit('toggleDraftMode')"
+            >
+              <v-icon size="14">mdi-auto-fix</v-icon>
+              <span>{{ tm("draft.mode.button") }}</span>
+            </button>
           </div>
           <div class="composer-toolbar__right">
             <v-progress-circular
@@ -1007,6 +1037,10 @@ interface Props {
   showProviderSelector?: boolean;
   /** Keep only text, thinking effort, recording and send/stop for prompt drafts. */
   minimal?: boolean;
+  /** Whether this composer is currently in prompt-draft mode. */
+  draftMode?: boolean;
+  /** Show the chat composer's «draft mode» entry pill. */
+  showDraftMode?: boolean;
   tokenUsage?: TokenUsageInfo | null;
   /**
    * Last context compression of the session on screen; null after a session
@@ -1041,6 +1075,8 @@ const props = withDefaults(defineProps<Props>(), {
   sendShortcut: "shift_enter",
   showProviderSelector: true,
   minimal: false,
+  draftMode: false,
+  showDraftMode: false,
   tokenUsage: null,
   compressionNotice: null,
   showFileComments: true,
@@ -1058,6 +1094,7 @@ const emit = defineEmits<{
   "project-changed": [sessionId: string, project: ChatWorkspace["project"]];
   stop: [];
   toggleStreaming: [];
+  toggleDraftMode: [];
   removeImage: [index: number];
   imageEdits: [index: number, edits: ImageEdits];
   removeAudio: [];
@@ -1598,7 +1635,12 @@ const nextStepSuggestionText = computed(() => {
   return nextStepSuggestion.suggestionFor(props.sessionId);
 });
 const composerPlaceholder = computed(
-  () => nextStepSuggestionText.value || props.placeholder || tm("input.placeholder"),
+  () =>
+    props.draftMode
+      ? tm("draft.placeholder")
+      : nextStepSuggestionText.value ||
+        props.placeholder ||
+        tm("input.placeholder"),
 );
 
 let suggestionPruneTimer: number | undefined;
@@ -3690,6 +3732,63 @@ defineExpose({
   .pending-follow-up-row__actions {
     opacity: 1;
   }
+}
+
+.draft-mode-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: var(--chat-content-width, 80%);
+  max-width: var(--chat-content-max-width, 960px);
+  margin: 0 auto 6px;
+  padding: 5px 10px;
+  border: 1px solid rgba(var(--v-theme-primary), 0.28);
+  border-radius: 10px;
+  background: rgba(var(--v-theme-primary), 0.08);
+  color: rgb(var(--v-theme-primary));
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.draft-mode-banner__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 700;
+}
+
+.draft-mode-banner__hint {
+  color: rgba(var(--v-theme-on-surface), 0.5);
+  white-space: nowrap;
+}
+
+.draft-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid rgba(var(--v-theme-on-surface), 0.16);
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(var(--v-theme-on-surface), 0.68);
+  font-size: 10px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.draft-mode-pill:hover {
+  border-color: rgba(var(--v-theme-primary), 0.55);
+  color: rgb(var(--v-theme-primary));
+}
+
+.draft-mode-pill.is-active {
+  border-color: rgb(var(--v-theme-primary));
+  background: rgb(var(--v-theme-primary));
+  color: #fff;
 }
 
 </style>

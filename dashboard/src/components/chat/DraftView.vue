@@ -131,6 +131,9 @@
           :minimal="true"
           send-shortcut="enter"
           :placeholder="tm('draft.placeholder')"
+          :draft-mode="true"
+          :show-draft-mode="true"
+          @toggle-draft-mode="emit('toggle-draft-mode')"
           @send="sendFromChatInput"
           @send-command="sendCommand"
           @stop="stopDraft"
@@ -213,9 +216,16 @@ const props = defineProps<{
   sessionId: string;
   isDark: boolean;
   mainSession?: Session | null;
+  /** Text already typed in the shared main composer before entering draft mode. */
+  initialPrompt?: string;
 }>();
 
-const emit = defineEmits<{ fill: [text: string] }>();
+const emit = defineEmits<{
+  fill: [text: string];
+  "toggle-draft-mode": [];
+  "input-consumed": [];
+  "prompt-change": [text: string];
+}>();
 
 const { tm } = useModuleI18n("features/chat");
 const toast = useToast();
@@ -228,7 +238,9 @@ const loadingDrafts = ref(true);
 const creatingDraft = ref(false);
 const deleting = ref(false);
 const loadError = ref("");
+const initialPrompt = props.initialPrompt || "";
 const draft = ref("");
+watch(draft, (text) => emit("prompt-change", text));
 const copied = ref(false);
 const enableStreaming = ref(true);
 const messagesEl = ref<HTMLElement | null>(null);
@@ -697,6 +709,7 @@ async function initialize() {
     } else {
       await chooseDraft(chosen);
     }
+    if (initialPrompt && !draft.value) draft.value = initialPrompt;
   } catch (error: any) {
     loadError.value = error?.message || tm("draft.loadFailed");
     console.error("Failed to load drafts:", error);
@@ -834,6 +847,7 @@ async function sendFromChatInput() {
   const configId = await chatInputRef.value?.prepareConfig();
   assertCurrentAccount(accountRevision);
   draft.value = "";
+  emit("input-consumed");
   clearStaged({ revokeUrls: false });
   await sendDraftParts(parts, threadId, configId);
 }

@@ -1234,48 +1234,10 @@ onMounted(async () => {
     </v-btn>
 
     <div v-if="isChatPath" class="chat-header-context">
-      <div class="chat-header-main-row">
-        <div
-          v-if="chatHeader.chatModeAvailable"
-          class="chat-mode-switch"
-          role="tablist"
-          :aria-label="tm('draft.mode.switchLabel')"
-        >
-          <button
-            type="button"
-            role="tab"
-            class="chat-mode-switch__item"
-            :class="{ 'is-active': chatHeader.chatMode === 'chat' }"
-            :aria-selected="chatHeader.chatMode === 'chat'"
-            :title="tm('draft.mode.chatDescription')"
-            @click="chatHeader.SET_CHAT_MODE('chat')"
-          >
-            {{ tm("draft.mode.chat") }}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            class="chat-mode-switch__item"
-            :class="{ 'is-active': chatHeader.chatMode === 'draft' }"
-            :aria-selected="chatHeader.chatMode === 'draft'"
-            :title="tm('draft.mode.draftDescription')"
-            @click="chatHeader.SET_CHAT_MODE('draft')"
-          >
-            {{ tm("draft.mode.draft") }}
-          </button>
-        </div>
-        <ProviderModelMenu
-          v-if="
-            !(
-              chatHeader.chatModeAvailable &&
-              chatHeader.chatMode === 'draft'
-            ) &&
-            !route.query.remoteConnection &&
-            !isRunConversation
-          "
-          variant="header"
-        />
-      </div>
+      <ProviderModelMenu
+        v-if="!route.query.remoteConnection && !isRunConversation"
+        variant="header"
+      />
       <div v-if="chatHeaderSubtitleText" class="chat-header-subtitle">
         {{ chatHeaderSubtitleText }}
       </div>
@@ -2597,45 +2559,6 @@ onMounted(async () => {
      shrunk below one line, which clips the subtitle's descenders. */
   padding: 3px 18px 3px 0;
   overflow: hidden;
-}
-
-.chat-header-main-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-
-.chat-mode-switch {
-  display: inline-flex;
-  align-items: center;
-  flex: 0 0 auto;
-  padding: 2px;
-  border-radius: 8px;
-  background: rgba(var(--v-theme-on-surface), 0.07);
-}
-
-.chat-mode-switch__item {
-  border: 0;
-  border-radius: 6px;
-  padding: 2px 9px;
-  background: transparent;
-  color: rgba(var(--v-theme-on-surface), 0.62);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 20px;
-  cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease;
-}
-
-.chat-mode-switch__item:hover {
-  color: rgb(var(--v-theme-on-surface));
-}
-
-.chat-mode-switch__item.is-active {
-  background: rgb(var(--v-theme-surface));
-  color: rgb(var(--v-theme-primary));
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
 }
 
 .chat-session-navigation {

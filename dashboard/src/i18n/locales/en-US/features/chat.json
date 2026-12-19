@@ -2841,7 +2841,11 @@
       "chat": "Chat",
       "draft": "Draft",
       "chatDescription": "Chat mode: talk to the current main session.",
-      "draftDescription": "Draft mode: turn rough input into a ready-to-send prompt in an isolated context without affecting the main conversation."
+      "draftDescription": "Draft mode: turn rough input into a ready-to-send prompt in an isolated context without affecting the main conversation.",
+      "button": "Draft mode",
+      "toggleHint": "Turn on draft mode to rewrite your input into a ready-to-send prompt",
+      "banner": "Draft mode · writes prompts only, never sent to this conversation",
+      "exitHint": "Click again to exit"
     },
     "selectLabel": "Select draft",
     "empty": "No drafts yet",

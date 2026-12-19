@@ -2875,10 +2875,11 @@
       "draft": "草稿",
       "chatDescription": "聊天模式：与当前主会话对话。",
       "draftDescription": "草稿模式：在独立上下文中把原始输入整理成可直接发送的完整提示词，不影响主对话。",
-      "button": "草稿模式",
+      "button": "草稿",
       "toggleHint": "切换到草稿模式，把输入整理成可直接发送的提示词",
       "banner": "草稿模式 · 只生成提示词，不会发进当前对话",
-      "exitHint": "再点一次退出"
+      "exitHint": "再点一次退出",
+      "windowTitle": "草稿模式"
     },
     "selectLabel": "选择草稿",
     "empty": "还没有草稿",
@@ -2898,6 +2899,7 @@
     "createFailed": "创建草稿失败",
     "loadFailed": "加载草稿失败",
     "confirmDelete": "确定要删除这份草稿吗？此操作无法撤销。",
-    "deleteFailed": "删除草稿失败"
+    "deleteFailed": "删除草稿失败",
+    "windowBadge": "独立浮窗"
   }
 }

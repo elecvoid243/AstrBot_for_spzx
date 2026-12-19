@@ -3770,7 +3770,7 @@ defineExpose({
   height: 24px;
   padding: 0 8px;
   border: 1px solid rgba(var(--v-theme-on-surface), 0.16);
-  border-radius: 999px;
+  border-radius: 8px;
   background: transparent;
   color: rgba(var(--v-theme-on-surface), 0.68);
   font-size: 10px;

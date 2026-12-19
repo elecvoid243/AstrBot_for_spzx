@@ -1,5 +1,21 @@
 <template>
   <section class="draft-view" :class="{ 'is-dark': isDark }">
+    <div class="draft-view__titlebar">
+      <span class="draft-view__window-title">
+        <v-icon size="16">mdi-auto-fix</v-icon>
+        {{ tm("draft.mode.windowTitle") }}
+      </span>
+      <span class="draft-view__window-badge">{{ tm("draft.windowBadge") }}</span>
+      <button
+        type="button"
+        class="draft-view__window-close"
+        :title="tm('draft.mode.exitHint')"
+        :aria-label="tm('draft.mode.exitHint')"
+        @click="emit('toggle-draft-mode')"
+      >
+        <v-icon size="16">mdi-close</v-icon>
+      </button>
+    </div>
     <header class="draft-view__header">
       <div class="draft-view__picker">
         <label class="draft-view__label" for="draft-thread-select">
@@ -10,6 +26,7 @@
           class="draft-view__select"
           :value="activeDraftId"
           :disabled="loadingDrafts || creatingDraft"
+          :aria-label="tm('draft.selectLabel')"
           @change="onDraftSelect"
         >
           <option v-if="!drafts.length" value="">
@@ -224,7 +241,7 @@ const emit = defineEmits<{
   fill: [text: string];
   "toggle-draft-mode": [];
   "input-consumed": [];
-  "prompt-change": [text: string];
+  "busy-change": [busy: boolean];
 }>();
 
 const { tm } = useModuleI18n("features/chat");
@@ -240,7 +257,6 @@ const deleting = ref(false);
 const loadError = ref("");
 const initialPrompt = props.initialPrompt || "";
 const draft = ref("");
-watch(draft, (text) => emit("prompt-change", text));
 const copied = ref(false);
 const enableStreaming = ref(true);
 const messagesEl = ref<HTMLElement | null>(null);
@@ -252,6 +268,7 @@ const activeState = computed(() =>
 );
 const messages = computed(() => activeState.value?.messages ?? []);
 const sending = computed(() => activeState.value?.sending ?? false);
+watch(sending, (busy) => emit("busy-change", busy));
 const latestAssistantPrompt = computed(() => {
   for (let index = messages.value.length - 1; index >= 0; index -= 1) {
     const record = messages.value[index];
@@ -852,6 +869,14 @@ async function sendFromChatInput() {
   await sendDraftParts(parts, threadId, configId);
 }
 
+async function sendPrompt(text: string): Promise<boolean> {
+  const threadId = activeDraftId.value;
+  if (!threadId || sending.value || !text.trim()) return false;
+  draft.value = text.trim();
+  await sendFromChatInput();
+  return true;
+}
+
 async function sendCommand(command: string) {
   if (!activeDraftId.value || sending.value) return;
   const configId = await chatInputRef.value?.prepareConfig();
@@ -876,6 +901,8 @@ async function stopDraft() {
     if (state && state.abort === abort) state.sending = false;
   }
 }
+
+defineExpose({ sendPrompt, stopDraft });
 
 function fillLatest() {
   if (!latestAssistantPrompt.value) return;
@@ -1125,5 +1152,129 @@ onBeforeUnmount(() => {
 
 .draft-view__composer :deep(.input-area) {
   border-top: 0;
+}
+
+/* Floating prompt-draft window: sits above the still-visible chat page. */
+.draft-view {
+  position: fixed;
+  top: 72px;
+  right: 24px;
+  z-index: 1400;
+  width: min(520px, calc(100vw - 48px));
+  max-height: min(72vh, 640px);
+  min-height: 180px;
+  border: 1px solid rgba(var(--v-theme-primary), 0.45);
+  border-top: 3px solid rgb(var(--v-theme-primary));
+  border-radius: 16px;
+  background: var(--chat-page-bg, rgb(var(--v-theme-surface)));
+  box-shadow:
+    0 20px 56px rgba(18, 27, 48, 0.22),
+    0 0 0 4px rgba(var(--v-theme-primary), 0.08);
+  overflow: hidden;
+}
+
+.draft-view__titlebar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  padding: 10px 14px 2px;
+}
+
+.draft-view__window-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: rgb(var(--v-theme-primary));
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.draft-view__window-badge {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(var(--v-theme-primary), 0.1);
+  color: rgb(var(--v-theme-primary));
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.draft-view__window-close {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: rgba(var(--v-theme-on-surface), 0.6);
+  cursor: pointer;
+}
+
+.draft-view__window-close:hover {
+  background: rgba(var(--v-theme-on-surface), 0.08);
+  color: rgb(var(--v-theme-on-surface));
+}
+
+.draft-view .draft-view__header {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 4px 14px 8px;
+  gap: 8px;
+  align-items: center;
+}
+
+.draft-view .draft-view__picker {
+  flex: 1 1 260px;
+  min-width: 0;
+  flex-wrap: nowrap;
+  gap: 5px;
+}
+
+.draft-view .draft-view__label {
+  display: none;
+}
+
+.draft-view .draft-view__select {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: none;
+}
+
+.draft-view .draft-view__controls {
+  flex: 0 0 auto;
+  gap: 5px;
+}
+
+.draft-view .draft-view__messages {
+  padding: 2px 14px 8px;
+}
+
+.draft-view .draft-view__messages-shell {
+  width: 100%;
+  max-width: none;
+}
+
+.draft-view .draft-view__result-actions {
+  width: 100%;
+  max-width: none;
+  padding: 0 14px 10px;
+}
+
+/* The shared main composer is the only visible input for draft mode. */
+.draft-view__composer {
+  display: none;
+}
+
+@media (max-width: 760px) {
+  .draft-view {
+    top: 64px;
+    right: 12px;
+    width: calc(100vw - 24px);
+    max-height: 68vh;
+  }
 }
 </style>

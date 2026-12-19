@@ -1100,16 +1100,16 @@
       >
         <DraftView
           v-if="isDraftMode"
+          ref="draftViewRef"
           :session-id="currSessionId || ''"
           :is-dark="isDark"
           :main-session="currentSession"
           :initial-prompt="draft"
           @fill="fillDraftPrompt"
           @input-consumed="draft = ''"
-          @prompt-change="draft = $event"
           @toggle-draft-mode="toggleDraftMode"
+          @busy-change="draftBusy = $event"
         />
-        <template v-else>
         <SubagentPages
           v-if="currSessionId"
           ref="subagentPagesRef"
@@ -1346,15 +1346,20 @@
               :staged-files="stagedNonImageFiles"
               :failed-uploads="failedUploadViews"
               :active-uploads="activeUploadViews"
-              :disabled="sending || (isOrdinaryUser && !!chatError)"
+              :disabled="
+                (isDraftMode ? draftBusy : sending) ||
+                (isOrdinaryUser && !!chatError)
+              "
               :enable-streaming="enableStreaming"
               :is-recording="isRecording"
               :is-running="
-                Boolean(
-                  currSessionId &&
-                    (isSessionRunning(currSessionId) ||
-                      hasLiveSystemRecord(currSessionId)),
-                )
+                isDraftMode
+                  ? draftBusy
+                  : Boolean(
+                      currSessionId &&
+                        (isSessionRunning(currSessionId) ||
+                          hasLiveSystemRecord(currSessionId)),
+                    )
               "
               :token-usage="isOrdinaryUser ? null : tokenUsageIndicator"
               :compression-notice="
@@ -1375,9 +1380,9 @@
                 activeProject ? tm('input.projectPlaceholder') : undefined
               "
               @open-live-mode="openLiveMode"
-              @send="sendCurrentMessage"
-              @send-command="sendSystemCommand"
-              @stop="stopCurrentSession"
+              @send="handleComposerSend"
+              @send-command="handleComposerSystemCommand"
+              @stop="handleComposerStop"
               @flush-pending="flushPendingFromInput"
               @flush-pending-oldest="flushOldestPendingFromInput"
               @interrupt-pending="interruptPendingFromInput"
@@ -1435,7 +1440,6 @@
             />
           </template>
         </section>
-        </template>
       </div>
     </main>
 
@@ -2458,6 +2462,8 @@ const subagentPagesRef = ref<InstanceType<typeof SubagentPages> | null>(null);
 const messagesListShell = ref<HTMLElement | null>(null);
 const composerShell = ref<HTMLElement | null>(null);
 const inputRef = ref<InstanceType<typeof ChatInput> | null>(null);
+const draftViewRef = ref<InstanceType<typeof DraftView> | null>(null);
+const draftBusy = ref(false);
 const projectListRef = ref<InstanceType<typeof ProjectList> | null>(null);
 // Per-session viewport state (2026-09-15, elecvoid243): every conversation
 // renders into the same `.messages-panel` node, so the browser preserves its
@@ -4628,6 +4634,10 @@ function toggleDraftMode() {
   chatHeader.SET_CHAT_MODE(chatHeader.chatMode === "draft" ? "chat" : "draft");
 }
 
+watch(isDraftMode, (active) => {
+  if (!active) draftBusy.value = false;
+});
+
 async function restoreReadonlySession() {
   const sessionId = currSessionId.value;
   if (!sessionId) return;
@@ -5052,6 +5062,35 @@ async function selectSession(sessionId: string, pushRoute = true) {
 // The skill guide singleton owns the skill lists, so the request block
 // below can resolve a queued skill id to the name the user picked.
 const skillGuide = useSkillGuide();
+
+async function handleComposerSend(skillNames: string[] = []) {
+  if (!isDraftMode.value) {
+    await sendCurrentMessage(skillNames);
+    return;
+  }
+  const text = draft.value.trim();
+  if (!text) return;
+  const accepted = await draftViewRef.value?.sendPrompt(text);
+  if (accepted && draft.value.trim() === text) draft.value = "";
+}
+
+async function handleComposerStop() {
+  if (isDraftMode.value) {
+    await draftViewRef.value?.stopDraft();
+    return;
+  }
+  await stopCurrentSession();
+}
+
+async function handleComposerSystemCommand(command: string) {
+  if (!isDraftMode.value) {
+    await sendSystemCommand(command);
+    return;
+  }
+  if (!command.trim()) return;
+  const accepted = await draftViewRef.value?.sendPrompt(command);
+  if (accepted && draft.value.trim() === command.trim()) draft.value = "";
+}
 
 async function sendCurrentMessage(skillNames: string[] = []) {
   if (isRunConversation.value) return;

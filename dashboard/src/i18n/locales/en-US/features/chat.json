@@ -2842,10 +2842,11 @@
       "draft": "Draft",
       "chatDescription": "Chat mode: talk to the current main session.",
       "draftDescription": "Draft mode: turn rough input into a ready-to-send prompt in an isolated context without affecting the main conversation.",
-      "button": "Draft mode",
+      "button": "Draft",
       "toggleHint": "Turn on draft mode to rewrite your input into a ready-to-send prompt",
       "banner": "Draft mode · writes prompts only, never sent to this conversation",
-      "exitHint": "Click again to exit"
+      "exitHint": "Click again to exit",
+      "windowTitle": "Draft mode"
     },
     "selectLabel": "Select draft",
     "empty": "No drafts yet",
@@ -2865,6 +2866,7 @@
     "createFailed": "Failed to create draft",
     "loadFailed": "Failed to load drafts",
     "confirmDelete": "Delete this draft? This action cannot be undone.",
-    "deleteFailed": "Failed to delete draft"
+    "deleteFailed": "Failed to delete draft",
+    "windowBadge": "Floating window"
   }
 }

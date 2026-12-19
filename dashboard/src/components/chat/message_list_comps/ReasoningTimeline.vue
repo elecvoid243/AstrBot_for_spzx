@@ -36,14 +36,24 @@
 
         <ReasoningThinkContent
           v-if="entry.kind === 'think' && !thinkCollapsed(entry)"
-          :content="entry.think"
-          :original-content="entry.thinkOriginal"
-          :show-original="showOriginalThink.has(entry.key)"
-          :interactive="Boolean(entry.thinkOriginal)"
+          :content="thinkDisplayContent(entry)"
+          :original-content="
+            longThinkCollapsed(entry) ? undefined : entry.thinkOriginal
+          "
+          :show-original="
+            !longThinkCollapsed(entry) && showOriginalThink.has(entry.key)
+          "
+          :interactive="
+            !longThinkCollapsed(entry) && Boolean(entry.thinkOriginal)
+          "
           :inert="inert"
           :is-dark="isDark"
           :is-streaming="isStreaming"
-          :is-live="isStreaming && entryIndex === timelineEntries.length - 1"
+          :is-live="
+            isStreaming &&
+            entryIndex === timelineEntries.length - 1 &&
+            !longThinkExpanded(entry)
+          "
           @toggle-original="toggleOriginalThink(entry.key)"
         />
 
@@ -116,6 +126,16 @@
         >
           {{ tm("reasoning.collapseThink") }}
         </button>
+        <button
+          v-if="longThinkCollapsible(entry)"
+          type="button"
+          class="think-collapse-toggle"
+          data-testid="think-long-toggle"
+          :aria-expanded="longThinkExpanded(entry)"
+          @click="collapseThinkAnchored($event, entry.key)"
+        >
+          {{ longThinkToggleLabel(entry) }}
+        </button>
       </div>
     </div>
   </div>
@@ -150,6 +170,11 @@ const props = defineProps<{
    * visible. Defaults to false (main-agent reasoning renders in full).
    */
   collapseThink?: boolean;
+  /**
+   * Collapse think blocks longer than this many characters to just their
+   * leading text, with a manual toggle to reveal the rest. Omitted = off.
+   */
+  longThinkLimit?: number;
 }>();
 
 const { tm } = useModuleI18n("features/chat");
@@ -182,6 +207,56 @@ function thinkCollapsed(entry: TimelineEntry): boolean {
     entry.kind === "think" &&
     !expandedThinkKeys.value.has(entry.key)
   );
+}
+
+const longThinkLimit = computed(() => props.longThinkLimit ?? 0);
+
+function isLongThink(entry: TimelineEntry): boolean {
+  return (
+    entry.kind === "think" &&
+    longThinkLimit.value > 0 &&
+    entry.think.length > longThinkLimit.value
+  );
+}
+
+function longThinkCollapsed(entry: TimelineEntry): boolean {
+  return isLongThink(entry) && !expandedThinkKeys.value.has(entry.key);
+}
+
+function longThinkExpanded(entry: TimelineEntry): boolean {
+  return isLongThink(entry) && expandedThinkKeys.value.has(entry.key);
+}
+
+function longThinkCollapsible(entry: TimelineEntry): boolean {
+  return isLongThink(entry);
+}
+
+function thinkDisplayContent(entry: TimelineEntry): string {
+  if (entry.kind !== "think") return "";
+  return longThinkCollapsed(entry)
+    ? entry.think.slice(0, longThinkLimit.value)
+    : entry.think;
+}
+
+function longThinkToggleLabel(entry: TimelineEntry): string {
+  if (longThinkExpanded(entry)) return tm("reasoning.collapseFull");
+  const count =
+    entry.kind === "think"
+      ? Math.max(0, entry.think.length - longThinkLimit.value)
+      : 0;
+  return `${tm("reasoning.foldedHead", { count })} · ${tm("reasoning.expandFull")}`;
+}
+
+function expandAllThink(): void {
+  const next = new Set(expandedThinkKeys.value);
+  for (const entry of timelineEntries.value) {
+    if (isLongThink(entry)) next.add(entry.key);
+  }
+  expandedThinkKeys.value = next;
+}
+
+function collapseAllThink(): void {
+  expandedThinkKeys.value = new Set();
 }
 
 function thinkExpandable(entry: TimelineEntry): boolean {
@@ -258,7 +333,12 @@ async function scrollToText(text: string): Promise<void> {
 // The message-search jump opens this timeline on the thinking block that
 // matched the keyword; landing at the top of a long trail would leave the
 // user hunting for the hit again.
-defineExpose({ scrollToFile, scrollToText });
+defineExpose({
+  scrollToFile,
+  scrollToText,
+  expandAllThink,
+  collapseAllThink,
+});
 
 type NormalizedToolCall = Record<string, unknown>;
 

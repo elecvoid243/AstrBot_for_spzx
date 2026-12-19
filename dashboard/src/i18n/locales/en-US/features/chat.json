@@ -828,6 +828,8 @@
     "foldedHead": "{count} chars folded",
     "expandFull": "Show full text",
     "collapseFull": "Hide full text",
+    "collapseAll": "Collapse all",
+    "expandAll": "Expand all",
     "showOriginal": "Show original",
     "showSanitized": "Hide original",
     "sanitizerFolded": "Folded",

@@ -3,13 +3,23 @@ import { mount, type VueWrapper } from "@vue/test-utils";
 import { nextTick } from "vue";
 import ReasoningSidebar from "./ReasoningSidebar.vue";
 
-const timeline = vi.hoisted(() => ({ file: vi.fn(), text: vi.fn() }));
+const timeline = vi.hoisted(() => ({
+  file: vi.fn(),
+  text: vi.fn(),
+  expandAll: vi.fn(),
+  collapseAll: vi.fn(),
+}));
 vi.mock("@/components/chat/message_list_comps/ReasoningTimeline.vue", () => ({
   default: {
     name: "ReasoningTimeline",
-    props: ["isStreaming"],
+    props: ["isStreaming", "longThinkLimit"],
     template: '<div><button type="button">Expand</button></div>',
-    methods: { scrollToFile: timeline.file, scrollToText: timeline.text },
+    methods: {
+      scrollToFile: timeline.file,
+      scrollToText: timeline.text,
+      expandAllThink: timeline.expandAll,
+      collapseAllThink: timeline.collapseAll,
+    },
   },
 }));
 
@@ -56,6 +66,39 @@ describe("reasoning sidebar scrolling", () => {
     await wrapper.setProps({ isStreaming: false });
     expect(child.props("isStreaming")).toBe(false);
   });
+
+  it("wires the long-think limit and the header bulk actions", async () => {
+    const { wrapper } = await mountSidebar({
+      parts: [{ type: "think", think: "x".repeat(3001) }],
+    });
+    expect(
+      wrapper.getComponent({ name: "ReasoningTimeline" }).props("longThinkLimit"),
+    ).toBe(3000);
+
+    const collapse = wrapper.get("[data-testid='reasoning-collapse-all']");
+    const expand = wrapper.get("[data-testid='reasoning-expand-all']");
+    expect(collapse.attributes("disabled")).toBeUndefined();
+    expect(expand.attributes("disabled")).toBeUndefined();
+    await collapse.trigger("click");
+    await expand.trigger("click");
+    expect(timeline.collapseAll).toHaveBeenCalledTimes(1);
+    expect(timeline.expandAll).toHaveBeenCalledTimes(1);
+  });
+
+  it("disables the bulk actions when no think block is long", async () => {
+    const { wrapper } = await mountSidebar({
+      parts: [{ type: "think", think: "short" }],
+    });
+    expect(
+      wrapper
+        .get("[data-testid='reasoning-collapse-all']")
+        .attributes("disabled"),
+    ).toBeDefined();
+    expect(
+      wrapper.get("[data-testid='reasoning-expand-all']").attributes("disabled"),
+    ).toBeDefined();
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     frames.clear();

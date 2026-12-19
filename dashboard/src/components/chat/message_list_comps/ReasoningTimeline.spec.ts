@@ -9,7 +9,7 @@
 // Author: elecvoid243 | 2026-08-11
 
 import { describe, it, expect, vi } from "vitest";
-import { reactive } from "vue";
+import { nextTick, reactive } from "vue";
 import { mount } from "@vue/test-utils";
 import ReasoningTimeline from "./ReasoningTimeline.vue";
 
@@ -53,9 +53,12 @@ const SHELL_CALL = {
   finished_ts: 3,
 };
 
-function mountTimeline(parts: unknown[]) {
+function mountTimeline(
+  parts: unknown[],
+  extraProps: Record<string, unknown> = {},
+) {
   return mount(ReasoningTimeline, {
-    props: { parts: parts as never, isDark: false },
+    props: { parts: parts as never, isDark: false, ...extraProps },
     global: { stubs: STUBS },
   });
 }
@@ -260,6 +263,76 @@ describe("ReasoningTimeline think live preview", () => {
       wrapper.find("[data-testid='think-collapse-toggle']").exists(),
     ).toBe(false);
   });
+});
+
+describe("ReasoningTimeline long think folding", () => {
+    const LIMIT = 3000;
+    const HEAD = `UNIQUE-HEAD ${"h".repeat(LIMIT - 12)}`;
+    const LONG_THINK = `${HEAD}\nUNIQUE-TAIL-${"t".repeat(500)}`;
+
+    it("folds a think block longer than the limit to its leading text", () => {
+      const wrapper = mountTimeline([{ type: "think", think: LONG_THINK }], {
+        longThinkLimit: LIMIT,
+      });
+      expect(wrapper.text()).toContain("UNIQUE-HEAD");
+      expect(wrapper.text()).not.toContain("UNIQUE-TAIL");
+      const toggle = wrapper.get("[data-testid='think-long-toggle']");
+      expect(toggle.attributes("aria-expanded")).toBe("false");
+      expect(toggle.text()).toContain("reasoning.expandFull");
+    });
+
+    it("leaves a think block within the limit untouched", () => {
+      const wrapper = mountTimeline([{ type: "think", think: "short" }], {
+        longThinkLimit: LIMIT,
+      });
+      expect(wrapper.find("[data-testid='think-long-toggle']").exists()).toBe(
+        false,
+      );
+      expect(wrapper.text()).toContain("short");
+    });
+
+    it("lets the user open and close a long think block", async () => {
+      const wrapper = mountTimeline([{ type: "think", think: LONG_THINK }], {
+        longThinkLimit: LIMIT,
+      });
+      const toggle = wrapper.get("[data-testid='think-long-toggle']");
+      await toggle.trigger("click");
+      expect(wrapper.text()).toContain("UNIQUE-TAIL");
+      expect(toggle.attributes("aria-expanded")).toBe("true");
+      expect(toggle.text()).toContain("reasoning.collapseFull");
+
+      await toggle.trigger("click");
+      expect(wrapper.text()).not.toContain("UNIQUE-TAIL");
+      expect(toggle.attributes("aria-expanded")).toBe("false");
+    });
+
+    it("expands and collapses all long think blocks", async () => {
+      const second = `${"s".repeat(LIMIT + 10)}SECOND-TAIL`;
+      const wrapper = mountTimeline(
+        [
+          { type: "think", think: LONG_THINK },
+          { type: "think", think: "short" },
+          { type: "think", think: second },
+        ],
+        { longThinkLimit: LIMIT },
+      );
+      expect(wrapper.findAll("[data-testid='think-long-toggle']")).toHaveLength(
+        2,
+      );
+      await (
+        wrapper.vm as unknown as { expandAllThink: () => void }
+      ).expandAllThink();
+      await nextTick();
+      expect(wrapper.text()).toContain("UNIQUE-TAIL");
+      expect(wrapper.text()).toContain("SECOND-TAIL");
+
+      await (
+        wrapper.vm as unknown as { collapseAllThink: () => void }
+      ).collapseAllThink();
+      await nextTick();
+      expect(wrapper.text()).not.toContain("UNIQUE-TAIL");
+      expect(wrapper.text()).not.toContain("SECOND-TAIL");
+    });
 });
 
 describe("ReasoningTimeline sanitized think", () => {

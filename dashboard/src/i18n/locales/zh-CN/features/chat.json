@@ -828,6 +828,8 @@
     "foldedHead": "已折叠 {count} 字",
     "expandFull": "展开全文",
     "collapseFull": "收起全文",
+    "collapseAll": "全部折叠",
+    "expandAll": "全部展开",
     "showOriginal": "查看原文",
     "showSanitized": "收起原文",
     "sanitizerFolded": "已折叠",

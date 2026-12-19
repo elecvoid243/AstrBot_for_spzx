@@ -11,7 +11,27 @@
 
       <div class="reasoning-sidebar-header">
         <div class="reasoning-sidebar-title">{{ reasoningTitle }}</div>
-        <v-btn icon="mdi-close" size="small" variant="text" @click="close" />
+        <div class="reasoning-sidebar-actions">
+          <button
+            type="button"
+            class="reasoning-sidebar-action"
+            data-testid="reasoning-collapse-all"
+            :disabled="!hasLongThink"
+            @click="collapseAllThink"
+          >
+            {{ tm("reasoning.collapseAll") }}
+          </button>
+          <button
+            type="button"
+            class="reasoning-sidebar-action"
+            data-testid="reasoning-expand-all"
+            :disabled="!hasLongThink"
+            @click="expandAllThink"
+          >
+            {{ tm("reasoning.expandAll") }}
+          </button>
+          <v-btn icon="mdi-close" size="small" variant="text" @click="close" />
+        </div>
       </div>
 
       <div
@@ -27,12 +47,14 @@
       >
         <ReasoningTimeline
           v-if="parts.length || reasoning"
+          :key="focusKey || undefined"
           ref="timelineRef"
           :parts="parts"
           :reasoning="reasoning"
           :is-dark="isDark"
           :inert="inert"
           :is-streaming="isStreaming"
+          :long-think-limit="LONG_THINK_LIMIT"
         />
         <div v-else class="reasoning-sidebar-empty">
           {{ reasoningTitle }}
@@ -100,6 +122,18 @@ const activityCounts = computed(() =>
 const reasoningTitle = computed(() =>
   reasoningActivityTitle(activityCounts.value, tm),
 );
+
+const LONG_THINK_LIMIT = 3000;
+const hasLongThink = computed(() => {
+  if (props.parts?.length) {
+    return props.parts.some(
+      (part) =>
+        (part.type === "think" || part.type === "text") &&
+        String(part.think || "").length > LONG_THINK_LIMIT,
+    );
+  }
+  return (props.reasoning?.length ?? 0) > LONG_THINK_LIMIT;
+});
 
 function close() {
   emit("update:modelValue", false);
@@ -266,7 +300,17 @@ watch(activitySignature, () => scrollToLatestActivity(), { flush: "post" });
 const timelineRef = ref<{
   scrollToFile: (id: string) => Promise<void>;
   scrollToText: (text: string) => Promise<void>;
+  expandAllThink: () => void;
+  collapseAllThink: () => void;
 } | null>(null);
+
+function expandAllThink() {
+  timelineRef.value?.expandAllThink();
+}
+
+function collapseAllThink() {
+  timelineRef.value?.collapseAllThink();
+}
 
 watch(
   [() => props.modelValue, () => props.focusCallId],
@@ -402,14 +446,46 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   padding: 14px 16px 8px;
 }
 
 .reasoning-sidebar-title {
+  flex: 1 1 auto;
+  min-width: 0;
   font-size: 16px;
   font-weight: 600;
   line-height: 1.4;
   color: rgb(var(--v-theme-on-surface));
+}
+
+.reasoning-sidebar-actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 2px;
+}
+
+.reasoning-sidebar-action {
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: rgba(var(--v-theme-primary), 0.85);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.reasoning-sidebar-action:hover:not(:disabled) {
+  background: rgba(var(--v-theme-primary), 0.08);
+}
+
+.reasoning-sidebar-action:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 /* ── Body ─────────────────────────────────────────────────────── */

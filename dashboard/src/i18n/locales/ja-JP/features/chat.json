@@ -467,6 +467,8 @@
     "foldedHead": "{count} 文字を折りたたみ",
     "expandFull": "全文を表示",
     "collapseFull": "全文を隠す",
+    "collapseAll": "すべて折りたたむ",
+    "expandAll": "すべて展開",
     "showOriginal": "原文を表示",
     "showSanitized": "原文を隠す",
     "sanitizerFolded": "折りたたみ",

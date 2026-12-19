@@ -732,6 +732,8 @@
     "foldedHead": "Свёрнуто {count} символов",
     "expandFull": "Показать полный текст",
     "collapseFull": "Скрыть полный текст",
+    "collapseAll": "Свернуть все",
+    "expandAll": "Развернуть все",
     "showOriginal": "Показать оригинал",
     "showSanitized": "Скрыть оригинал",
     "sanitizerFolded": "Свёрнуто",

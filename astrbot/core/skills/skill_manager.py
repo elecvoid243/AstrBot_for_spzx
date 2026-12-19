@@ -224,6 +224,49 @@ def _skill_identity_metadata(text: str, fallback: str) -> tuple[str, str, str]:
     return name.strip(), namespace, ""
 
 
+def _frontmatter_declares_namespace(text: str) -> bool:
+    """Return whether skill frontmatter explicitly declares a namespace.
+
+    Args:
+        text: Full skill markdown content.
+
+    Returns:
+        True when the ``namespace`` key exists, including an empty value.
+    """
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return False
+    try:
+        end = next(i for i in range(1, len(lines)) if lines[i].strip() == "---")
+    except StopIteration:
+        return False
+    try:
+        payload = yaml.safe_load("\n".join(lines[1:end])) or {}
+    except yaml.YAMLError:
+        return False
+    return isinstance(payload, dict) and "namespace" in payload
+
+
+def _insert_namespace_frontmatter(text: str, namespace: str) -> str:
+    """Insert a namespace field into skill markdown frontmatter.
+
+    Args:
+        text: Full skill markdown content.
+        namespace: Namespace to write.
+
+    Returns:
+        The updated skill markdown content.
+    """
+    lines = text.splitlines(keepends=True)
+    end = None
+    if lines and lines[0].strip() == "---":
+        end = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None)
+    if end is None:
+        return f"---\nnamespace: {namespace}\n---\n{text}"
+    lines.insert(end, f"namespace: {namespace}\n")
+    return "".join(lines)
+
+
 def _registered_skill_id(
     identities: dict, key: str, directory: Path, *, writable: bool = False
 ) -> tuple[str, bool]:
@@ -828,7 +871,7 @@ class SkillManager:
         config = self._load_config()
         configs = config.setdefault("skills", {})
         identities = config.setdefault("skill_identities", {})
-        candidates = []
+        candidates: list[tuple[str, str, Path, bool, str]] = []
         try:
             entries = sorted(Path(self.skills_root).iterdir())
         except OSError as exc:
@@ -846,7 +889,7 @@ class SkillManager:
                     continue
                 direct = _normalize_skill_markdown_path(entry)
                 if direct and not direct.is_symlink():
-                    candidates.append((entry.name, "", entry, False))
+                    candidates.append((entry.name, "", entry, False, ""))
                 if direct:
                     continue
                 for child in sorted(entry.iterdir()):
@@ -859,10 +902,28 @@ class SkillManager:
                         and (md := _normalize_skill_markdown_path(child))
                         and not md.is_symlink()
                     ):
-                        candidates.append((child.name, "", child, False))
+                        relative_parts = (
+                            child.resolve()
+                            .relative_to(Path(self.skills_root).resolve())
+                            .parts
+                        )
+                        candidates.append(
+                            (
+                                child.name,
+                                "",
+                                child,
+                                False,
+                                entry.name
+                                if (
+                                    len(relative_parts) == 2
+                                    and re.fullmatch(r"[A-Za-z0-9-]+", entry.name)
+                                )
+                                else "",
+                            )
+                        )
             except OSError as exc:
                 logger.warning(f"Cannot list skill directory {entry}: {exc}")
-        candidates.extend(self._iter_plugin_skill_dirs())
+        candidates.extend((*item, "") for item in self._iter_plugin_skill_dirs())
         skills = []
         modified = False
         cache = self._load_sandbox_skills_cache()
@@ -871,7 +932,13 @@ class SkillManager:
             for item in cache.get("skills", [])
             if isinstance(item, dict)
         }
-        for directory_name, plugin_name, skill_dir, preset in candidates:
+        for (
+            directory_name,
+            plugin_name,
+            skill_dir,
+            preset,
+            auto_namespace,
+        ) in candidates:
             skill_md = _normalize_skill_markdown_path(
                 skill_dir, rename_legacy=not bool(plugin_name)
             )
@@ -890,6 +957,23 @@ class SkillManager:
                 name, namespace, error = _skill_identity_metadata(
                     content, directory_name
                 )
+            if (
+                auto_namespace
+                and content
+                and not namespace
+                and not error
+                and not _frontmatter_declares_namespace(content)
+            ):
+                try:
+                    content = _insert_namespace_frontmatter(content, auto_namespace)
+                    skill_md.write_text(content, encoding="utf-8")
+                    _, namespace, error = _skill_identity_metadata(
+                        content, directory_name
+                    )
+                except OSError as exc:
+                    logger.warning(
+                        f"Cannot auto-assign namespace for {skill_md}: {exc}"
+                    )
             key = str(skill_md.resolve()).replace("\\", "/")
             skill_id, changed = _registered_skill_id(
                 identities, key, skill_dir, writable=not bool(plugin_name)

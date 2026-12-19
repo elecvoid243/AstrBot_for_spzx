@@ -1,7 +1,7 @@
 """Skill identity, namespace discovery and import behaviour."""
 
-import zipfile
 import shutil
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -19,15 +19,97 @@ def manager(tmp_path, monkeypatch):
     builtin.mkdir()
     temp = tmp_path / "temp"
     temp.mkdir()
-    monkeypatch.setattr("astrbot.core.skills.skill_manager.get_astrbot_data_path", lambda: str(data))
-    monkeypatch.setattr("astrbot.core.skills.skill_manager.get_astrbot_temp_path", lambda: str(temp))
-    monkeypatch.setattr("astrbot.core.skills.skill_manager.get_astrbot_builtin_plugin_path", lambda: str(builtin))
+    monkeypatch.setattr(
+        "astrbot.core.skills.skill_manager.get_astrbot_data_path", lambda: str(data)
+    )
+    monkeypatch.setattr(
+        "astrbot.core.skills.skill_manager.get_astrbot_temp_path", lambda: str(temp)
+    )
+    monkeypatch.setattr(
+        "astrbot.core.skills.skill_manager.get_astrbot_builtin_plugin_path",
+        lambda: str(builtin),
+    )
     return SkillManager(skills_root=str(tmp_path / "skills"), plugins_root=str(plugins))
 
 
 def write_skill(folder: Path, namespace: str, name: str):
     folder.mkdir(parents=True)
-    (folder / "SKILL.md").write_text(f"---\nname: {name}\nnamespace: '{namespace}'\ndescription: test\n---\nBody\n", encoding="utf-8")
+    (folder / "SKILL.md").write_text(
+        f"---\nname: {name}\nnamespace: '{namespace}'\ndescription: test\n---\nBody\n",
+        encoding="utf-8",
+    )
+
+
+def test_nested_directory_auto_assigns_namespace(manager):
+    folder = Path(manager.skills_root) / "mattpocock" / "ask-matt"
+    folder.mkdir(parents=True)
+    skill_md = folder / "SKILL.md"
+    skill_md.write_text(
+        "---\nname: ask-matt\ndescription: test\n---\nBody\n", encoding="utf-8"
+    )
+
+    skill = manager.list_skills()[0]
+
+    assert skill.namespace == "mattpocock"
+    assert skill.qualified_name == "mattpocock:ask-matt"
+    assert "namespace: mattpocock" in skill_md.read_text(encoding="utf-8")
+    manager.list_skills()
+    assert skill_md.read_text(encoding="utf-8").count("namespace: mattpocock") == 1
+
+
+def test_nested_directory_auto_namespace_respects_explicit_declaration(manager):
+    folder = Path(manager.skills_root) / "mattpocock" / "ask-matt"
+    folder.mkdir(parents=True)
+    skill_md = folder / "SKILL.md"
+    skill_md.write_text(
+        "---\nname: ask-matt\nnamespace: ''\ndescription: test\n---\nBody\n",
+        encoding="utf-8",
+    )
+
+    skill = manager.list_skills()[0]
+
+    assert skill.namespace == ""
+    assert "namespace: ''" in skill_md.read_text(encoding="utf-8")
+
+
+def test_top_level_skill_does_not_receive_auto_namespace(manager):
+    folder = Path(manager.skills_root) / "plain"
+    folder.mkdir()
+    skill_md = folder / "SKILL.md"
+    skill_md.write_text(
+        "---\nname: plain\ndescription: test\n---\nBody\n", encoding="utf-8"
+    )
+
+    skill = manager.list_skills()[0]
+
+    assert skill.namespace == ""
+    assert "namespace:" not in skill_md.read_text(encoding="utf-8")
+
+
+def test_nested_directory_with_invalid_namespace_is_left_alone(manager):
+    folder = Path(manager.skills_root) / "not_valid" / "ask-matt"
+    folder.mkdir(parents=True)
+    skill_md = folder / "SKILL.md"
+    skill_md.write_text(
+        "---\nname: ask-matt\ndescription: test\n---\nBody\n", encoding="utf-8"
+    )
+
+    skill = manager.list_skills()[0]
+
+    assert skill.namespace == ""
+    assert "namespace:" not in skill_md.read_text(encoding="utf-8")
+
+
+def test_deeply_nested_directory_does_not_receive_auto_namespace(manager):
+    folder = Path(manager.skills_root) / "outer" / "mattpocock" / "ask-matt"
+    folder.mkdir(parents=True)
+    skill_md = folder / "SKILL.md"
+    skill_md.write_text(
+        "---\nname: ask-matt\ndescription: test\n---\nBody\n", encoding="utf-8"
+    )
+
+    assert manager.list_skills() == []
+    assert "namespace:" not in skill_md.read_text(encoding="utf-8")
 
 
 def test_namespace_collision_and_legacy_resolution(manager):
@@ -35,9 +117,15 @@ def test_namespace_collision_and_legacy_resolution(manager):
     write_skill(root / "alpha" / "one", "Alpha", "brainstorming")
     write_skill(root / "alpha" / "two", "alpha", "brainstorming")
     skills = manager.list_skills()
-    assert {s.qualified_name for s in skills} == {"Alpha:brainstorming(one)", "alpha:brainstorming(two)"}
+    assert {s.qualified_name for s in skills} == {
+        "Alpha:brainstorming(one)",
+        "alpha:brainstorming(two)",
+    }
     assert resolve_skill_reference(skills, "brainstorming") is None
-    assert resolve_skill_reference(skills, "ALPHA:BRAINSTORMING(one)").directory_name == "one"
+    assert (
+        resolve_skill_reference(skills, "ALPHA:BRAINSTORMING(one)").directory_name
+        == "one"
+    )
 
 
 def test_namespace_edit_preserves_id_and_moves_files(manager):
@@ -107,7 +195,9 @@ def test_replaced_directory_cannot_inherit_identity_or_activation(manager):
     assert new.active
 
 
-def test_import_rejects_planned_ancestor_and_descendant_without_writing(manager, tmp_path):
+def test_import_rejects_planned_ancestor_and_descendant_without_writing(
+    manager, tmp_path
+):
     archive = tmp_path / "overlap.zip"
     with zipfile.ZipFile(archive, "w") as bundle:
         bundle.writestr("A/SKILL.md", "---\nname: first\n---\n")
@@ -117,7 +207,9 @@ def test_import_rejects_planned_ancestor_and_descendant_without_writing(manager,
     assert list(Path(manager.skills_root).iterdir()) == []
 
 
-def test_import_rejects_case_conflicting_directories_before_extraction(manager, tmp_path):
+def test_import_rejects_case_conflicting_directories_before_extraction(
+    manager, tmp_path
+):
     archive = tmp_path / "duplicate.zip"
     with zipfile.ZipFile(archive, "w") as bundle:
         bundle.writestr("same/SKILL.md", "---\nname: first\n---\n")
@@ -127,14 +219,20 @@ def test_import_rejects_case_conflicting_directories_before_extraction(manager, 
     assert list(Path(manager.skills_root).iterdir()) == []
 
 
-def test_import_default_namespace_preserves_explicit_empty_declaration(manager, tmp_path):
+def test_import_default_namespace_preserves_explicit_empty_declaration(
+    manager, tmp_path
+):
     archive = tmp_path / "skills.zip"
     with zipfile.ZipFile(archive, "w") as bundle:
         bundle.writestr("unset/SKILL.md", "---\nname: unset\n---\n")
-        bundle.writestr("explicit/SKILL.md", "---\nname: explicit\nnamespace: ''\n---\n")
+        bundle.writestr(
+            "explicit/SKILL.md", "---\nname: explicit\nnamespace: ''\n---\n"
+        )
     manager.install_skill_from_zip(str(archive), overwrite=False, namespace="pack")
     skills = {s.name: s for s in manager.list_skills()}
     assert skills["unset"].namespace == "pack"
     assert skills["explicit"].namespace == ""
-    assert Path(skills["explicit"].path).parent == Path(manager.skills_root) / "explicit"
+    assert (
+        Path(skills["explicit"].path).parent == Path(manager.skills_root) / "explicit"
+    )
     assert "namespace: ''" in Path(skills["explicit"].path).read_text(encoding="utf-8")

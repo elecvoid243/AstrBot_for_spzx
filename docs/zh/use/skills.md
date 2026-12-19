@@ -20,6 +20,9 @@ AstrBot 在 v4.13.0 之后引入了对 Anthropic Skills 的支持，使得用户
 2. 解压后可以是一个或多个 Skill 文件夹，Skill 文件夹的名字即为这个 Skill 在 AstrBot 中的标识，请用英文、数字、点、下划线或短横线命名。
 3. Skill 文件夹内必须包含一个名为 `SKILL.md` 的文件，且文件名大小写需要完全一致。该文件内容最好符合 Anthropic Skills 规范。你可以参考 [Anthropic 技能](https://code.claude.com/docs/zh-CN/skills)
 
+本地 Skill 可以放在 `data/skills/<namespace>/<skill_dir>/SKILL.md` 中，用上一级目录作为命名空间。若 `SKILL.md` 的 frontmatter 未声明 `namespace` 字段，扫描时会自动把该目录名写入 `namespace`。该自动命名只对 `data/skills` 下一级的单个分组目录生效，更深的嵌套目录不会自动命名。
+
+
 ## Skill 商店
 
 打开 `插件 → 技能`，点击 `打开 Skill 商店`，浏览器会在新标签页打开更新服务器提供的商店。只有商店可访问时，才会显示此链接；不可用时仍可管理、上传本地技能。

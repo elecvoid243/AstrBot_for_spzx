@@ -20,6 +20,9 @@ You can upload Skills with the following requirements:
 2. After extraction, it can contain one or more Skill folders. Each folder name is used as the Skill identifier in AstrBot. Use English letters, numbers, dots, underscores, or hyphens.
 3. Each Skill folder must include a file named exactly `SKILL.md`. The filename is case-sensitive. Its contents should preferably follow the Anthropic Skills specification. You can refer to Anthropic's documentation: https://code.claude.com/docs/en/skills
 
+Local Skills can be placed at `data/skills/<namespace>/<skill_dir>/SKILL.md`, using the parent directory name as their namespace. If the `namespace` field is missing from the `SKILL.md` frontmatter, scanning writes that directory name into the `namespace` field automatically. This only applies to a single grouping directory directly under `data/skills`; deeper nesting is left untouched.
+
+
 ## Skill Store
 
 In `Extensions → Skills`, click `Open Skill Store` to open your update server's store in a new browser tab. This link appears only when the store is reachable; installed skill management and uploads remain available when it is offline.

@@ -359,13 +359,25 @@ async function copyContent(): Promise<void> {
 // previewed file with the OS default application. The file-browser
 // snapshot echoes the requested ABSOLUTE path back in meta.path, so
 // no client-side path math is needed.
-const { opening: openingOnDisk, openOnDisk } = useOpenOnDisk(
-  "spcodeProjectLoad.fileBrowser.preview",
-);
+// 2026-12-19: the same path also drives the "open folder" target, so
+// the dropdown reveals the containing folder without a second lookup.
+const {
+  opening: openingOnDisk,
+  openOnDisk,
+  openFolder,
+} = useOpenOnDisk("spcodeProjectLoad.fileBrowser.preview");
 
 function openPreviewOnDisk(): void {
   if (props.state.kind !== "file") return;
   void openOnDisk(
+    props.state.snapshot.meta.path,
+    props.state.snapshot.meta.name,
+  );
+}
+
+function openPreviewFolder(): void {
+  if (props.state.kind !== "file") return;
+  void openFolder(
     props.state.snapshot.meta.path,
     props.state.snapshot.meta.name,
   );
@@ -1645,18 +1657,47 @@ onBeforeUnmount(() => {
                  the AstrBot host with the OS default application.
                  Available for the current file and historical views
                  alike — the on-disk working copy is opened either
-                 way. Same affordance as DocumentManager's toolbar. -->
-            <v-btn
+                 way. Same affordance as DocumentManager's toolbar.
+                 2026-12-19 open-menu: the single button became a
+                 dropdown, because the host file manager offers two
+                 distinct targets for the same file — the file itself
+                 and the folder that contains it. -->
+            <v-menu
               v-if="!editMode"
-              size="x-small"
-              variant="text"
-              color="primary"
-              prepend-icon="mdi-open-in-new"
-              :disabled="openingOnDisk"
-              @click="openPreviewOnDisk"
+              location="bottom end"
             >
-              {{ tm("spcodeProjectLoad.fileBrowser.preview.openOnDisk") }}
-            </v-btn>
+              <template #activator="{ props: menuProps }">
+                <v-btn
+                  v-bind="menuProps"
+                  size="x-small"
+                  variant="text"
+                  color="primary"
+                  prepend-icon="mdi-open-in-new"
+                  append-icon="mdi-chevron-down"
+                  :disabled="openingOnDisk"
+                >
+                  {{ tm("spcodeProjectLoad.fileBrowser.preview.openOnDisk") }}
+                </v-btn>
+              </template>
+              <v-list density="compact">
+                <v-list-item @click="openPreviewOnDisk">
+                  <template #prepend>
+                    <v-icon :size="12">mdi-open-in-new</v-icon>
+                  </template>
+                  <v-list-item-title class="open-on-disk-menu__title">
+                    {{ tm("spcodeProjectLoad.fileBrowser.preview.openFile") }}
+                  </v-list-item-title>
+                </v-list-item>
+                <v-list-item @click="openPreviewFolder">
+                  <template #prepend>
+                    <v-icon :size="12">mdi-folder-open-outline</v-icon>
+                  </template>
+                  <v-list-item-title class="open-on-disk-menu__title">
+                    {{ tm("spcodeProjectLoad.fileBrowser.preview.openFolder") }}
+                  </v-list-item-title>
+                </v-list-item>
+              </v-list>
+            </v-menu>
           </div>
 
       <div
@@ -2170,6 +2211,14 @@ onBeforeUnmount(() => {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
+}
+/* 2026-12-19 open-menu: the dropdown entries must read like the
+   compact button that opens them. Vuetify's list title default (1rem)
+   is far louder than the x-small toolbar label (0.625rem), so the
+   titles take the button's type scale instead. */
+.open-on-disk-menu__title {
+  font-size: 0.625rem;
+  line-height: 1.5;
 }
 .preview-file-meta {
   display: flex;

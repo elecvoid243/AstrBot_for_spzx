@@ -1315,6 +1315,8 @@
         "goToTarget": "Go to target",
         "encodingLabel": "Encoding: {encoding}",
         "openOnDisk": "Open on disk",
+        "openFile": "Open file",
+        "openFolder": "Open containing folder",
         "opened": "Opened {name}",
         "openFailed": "Failed to open file: {message}",
         "folderOpened": "Opened the folder containing {name}",

@@ -1315,6 +1315,8 @@
         "goToTarget": "前往目标",
         "encodingLabel": "编码: {encoding}",
         "openOnDisk": "在磁盘中打开",
+        "openFile": "打开文件",
+        "openFolder": "打开文件夹",
         "opened": "已打开 {name}",
         "openFailed": "打开文件失败：{message}",
         "folderOpened": "已打开 {name} 所在文件夹",

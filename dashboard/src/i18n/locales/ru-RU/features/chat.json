@@ -1216,6 +1216,8 @@
         "goToTarget": "Перейти к цели",
         "encodingLabel": "Кодировка: {encoding}",
         "openOnDisk": "Открыть на диске",
+        "openFile": "Открыть файл",
+        "openFolder": "Открыть папку",
         "opened": "Открыт файл {name}",
         "openFailed": "Не удалось открыть файл: {message}",
         "folderOpened": "Открыта папка с файлом {name}",

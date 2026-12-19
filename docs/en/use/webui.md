@@ -402,6 +402,8 @@ The file preview toolbar uses a red **Delete** button (previously **Move to recy
 
 The file preview puts **Edit**, **Copy**, and **Delete** in one row and removes the extra path and current-disk-content summary. Hover over the filename to see its full path. Invalid or unsupported citation line ranges still display a notice.
 
+**Open on disk** in the same row is a dropdown: **Open file** hands the file to the operating system's default application, and **Open containing folder** reveals and selects it in the system file manager. Both act on the file currently previewed.
+
 ![Compact file preview actions](./images/file-preview-toolbar.png)
 
 For unsaved changes, first choose **Save and open**, **Discard and open** or **Cancel**. Cancellation, failed saves and conflicts stop the management action. The target stays fixed during the request. Manual management uses WebUI authentication and the owned workspace boundary without changing the Agent's project or permissions.

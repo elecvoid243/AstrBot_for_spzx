@@ -7,17 +7,34 @@ import FileBrowserCodeView from "./FileBrowserCodeView.vue";
 import { ASSISTANT_FILE_COMMENTS } from "@/composables/fileReference";
 import type { FileBrowserFetchState } from "@/composables/useSpcodeFileBrowser";
 
-const { openOnDisk } = vi.hoisted(() => ({ openOnDisk: vi.fn() }));
+const { openOnDisk, openFolder } = vi.hoisted(() => ({
+  openOnDisk: vi.fn(),
+  openFolder: vi.fn(),
+}));
 vi.mock("@/composables/useOpenOnDisk", () => ({
-  useOpenOnDisk: () => ({ opening: ref(false), openOnDisk }),
+  useOpenOnDisk: () => ({ opening: ref(false), openOnDisk, openFolder }),
 }));
 vi.mock("vuetify", async (importOriginal) => ({
   ...(await importOriginal<typeof import("vuetify")>()),
   useDisplay: () => ({ width: ref(1600) }),
 }));
 
+// The "open on disk" control is a Vuetify menu: render both the
+// activator and the list so the test can drive either entry.
+const stubs = {
+  "v-btn": { template: "<button><slot /></button>" },
+  "v-menu": {
+    template:
+      '<div class="v-menu-stub"><slot name="activator" :props="{}" /><slot /></div>',
+  },
+  "v-list": { template: "<div><slot /></div>" },
+  "v-list-item": { template: "<button><slot name='prepend' /><slot /></button>" },
+  "v-list-item-title": { template: "<span><slot /></span>" },
+  "v-icon": { template: "<i />" },
+};
+
 describe("file preview open on disk", () => {
-  it("opens the resolved host reference in the host's default application", async () => {
+  it("offers the file and its containing folder in the dropdown", async () => {
     setActivePinia(createPinia());
     const wrapper = shallowMount(FileBrowserFilePreview, {
       props: {
@@ -47,16 +64,38 @@ describe("file preview open on disk", () => {
           },
         },
       },
-      global: {
-        stubs: { "v-btn": { template: "<button><slot /></button>" } },
-      },
+      global: { stubs },
     });
-    const button = wrapper
+    const activator = wrapper
       .findAll("button")
       .find((item) => item.text() === "在磁盘中打开");
-    expect(button).toBeDefined();
-    await button!.trigger("click");
+    expect(activator).toBeDefined();
+
+    // Both entries carry the shared type scale, so they stay as small as
+    // the compact button that opens them. The scoped rule only reaches
+    // them when the title also carries the component's scope attribute.
+    const titles = wrapper.findAll(".open-on-disk-menu__title");
+    expect(titles).toHaveLength(2);
+    for (const title of titles) {
+      expect(
+        Object.keys(title.attributes()).some((key) => key.startsWith("data-v-")),
+      ).toBe(true);
+    }
+
+    const openFile = wrapper
+      .findAll("button")
+      .find((item) => item.text() === "打开文件");
+    expect(openFile).toBeDefined();
+    await openFile!.trigger("click");
     expect(openOnDisk).toHaveBeenCalledWith("G:/outside/file.py", "file.py");
+    expect(openFolder).not.toHaveBeenCalled();
+
+    const openFolderEntry = wrapper
+      .findAll("button")
+      .find((item) => item.text() === "打开文件夹");
+    expect(openFolderEntry).toBeDefined();
+    await openFolderEntry!.trigger("click");
+    expect(openFolder).toHaveBeenCalledWith("G:/outside/file.py", "file.py");
     wrapper.unmount();
   });
 });

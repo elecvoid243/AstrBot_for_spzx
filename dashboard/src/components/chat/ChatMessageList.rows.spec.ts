@@ -59,6 +59,18 @@ it("shows a live timer below the newest message while the agent runs", async () 
     });
     await nextTick();
     expect(wrapper.find(".run-timer-row").exists()).toBe(true);
+    // The timer follows the reply inside the message stack, so the
+    // 22 px gap between message rows does not become an empty line.
+    expect(wrapper.get(".message-stack").element.lastElementChild).toBe(
+      wrapper.get(".run-timer-row").element,
+    );
+    // The pulsing dot leads the row: nothing may sit in front of it, or
+    // the readout drifts right of the body text column again.
+    expect(
+      wrapper
+        .get(".run-timer-row")
+        .element.firstElementChild?.classList.contains("run-timer-dot"),
+    ).toBe(true);
     await vi.advanceTimersByTimeAsync(1500);
     expect(wrapper.get(".run-timer-duration").text()).toBe("1.5s");
     await wrapper.setProps({ isStreaming: false });
@@ -69,7 +81,7 @@ it("shows a live timer below the newest message while the agent runs", async () 
   }
 });
 
-it("keeps the run timer capsule on the chat body font size", () => {
+it("keeps the run timer readout on the chat body font size", () => {
   const source = readFileSync(
     resolve("src/components/chat/ChatMessageList.vue"),
     "utf8",
@@ -79,7 +91,10 @@ it("keeps the run timer capsule on the chat body font size", () => {
     .join("\n");
 
   expect(styles).toMatch(
-    /\.run-timer-pill\s*\{[^}]*font-size:\s*var\(--chat-body-font-size/,
+    /\.run-timer-row\s*\{[^}]*font-size:\s*var\(--chat-body-font-size/,
+  );
+  expect(styles).toMatch(
+    /\.run-timer-label\s*\{[^}]*color:\s*rgb\(var\(--v-theme-primary\)/,
   );
 });
 

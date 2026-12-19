@@ -783,22 +783,19 @@
               </div>
             </div>
           </template>
+          <div
+            v-if="showRunTimer && msgIndex === messages.length - 1"
+            class="run-timer-row"
+            role="status"
+            aria-live="off"
+          >
+            <span class="run-timer-dot" aria-hidden="true"></span>
+            <span class="run-timer-label">{{ tm("agentWork.running") }}</span>
+            <span class="run-timer-duration">{{ runElapsedLabel }}</span>
+          </div>
         </div>
       </div>
       </MessageRow>
-
-      <div
-        v-if="showRunTimer"
-        class="run-timer-row"
-        role="status"
-        aria-live="off"
-      >
-        <span class="run-timer-pill">
-          <span class="run-timer-dot" aria-hidden="true"></span>
-          <span class="run-timer-label">{{ tm("agentWork.running") }}</span>
-          <span class="run-timer-duration">{{ runElapsedLabel }}</span>
-        </span>
-      </div>
     </div>
 
     <RefsSidebar
@@ -2988,43 +2985,40 @@ function formatDuration(seconds: number) {
   }
 }
 
-/* Live run timer: the same quiet capsule language as the completed-work
-   pill below, parked on the line after the newest message so the elapsed
-   time stays visible for the whole turn. The capsule rides the chat body
-   font size, so it never reads as a different size than the reply it
-   reports on. */
+/* Live run timer: a quiet status line, not a floating chip. It borrows
+   the completed-work capsule's anatomy — a pulsing dot plus tabular
+   text, no border and no fill — so it reads as part of the reply
+   instead of a control hovering over it.
+
+   The row is a child of the message stack, directly after the reply,
+   so the marker starts exactly on the body text column and the
+   readout follows the last paragraph without the 22 px gap between
+   message rows. The old capsule rounded its own left edge and inset
+   the dot behind 10 px of padding, which pushed the whole readout
+   right of the text it reports on and made the two look unrelated.
+
+   The readout rides the chat body font size, so it never reads as a
+   different size than the reply. */
 .run-timer-row {
   display: flex;
-  min-width: 0;
-  margin-top: -12px;
-  /* Align with the bot text column: 20 px rail + 10 px row gap. */
-  padding-left: 30px;
-}
-
-.run-timer-pill {
-  display: inline-flex;
   align-items: center;
-  gap: 7px;
-  max-width: 100%;
-  min-height: 28px;
-  padding: 0 12px 0 10px;
-  border: 1px solid rgba(var(--v-theme-primary), 0.16);
-  border-radius: 14px;
-  background: rgba(var(--v-theme-primary), 0.06);
+  gap: 8px;
+  min-width: 0;
+  margin-top: -6px;
   color: rgba(var(--v-theme-on-surface), 0.62);
-  /* Same variable as the message body: the capsule follows the adjustable
-     chat text size instead of a fixed rem size. */
+  /* Same variable as the message body: the readout follows the
+     adjustable chat text size instead of a fixed rem size. */
   font-size: var(--chat-body-font-size, 0.9375rem);
   font-weight: 500;
-  line-height: 1;
+  line-height: 1.4;
   letter-spacing: 0.01em;
   font-variant-numeric: tabular-nums;
 }
 
 .run-timer-dot {
   flex: 0 0 auto;
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: rgb(var(--v-theme-primary));
   box-shadow: 0 0 0 3px rgba(var(--v-theme-primary), 0.14);
@@ -3036,6 +3030,15 @@ function formatDuration(seconds: number) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  /* Blend the active theme's primary toward the text colour, so the
+     light palette gets a deeper blue and the dark palette a softer one
+     instead of a bright, glaring accent. */
+  color: rgb(var(--v-theme-primary));
+  color: color-mix(
+    in srgb,
+    rgb(var(--v-theme-primary)) 75%,
+    rgb(var(--v-theme-on-surface))
+  );
 }
 
 .run-timer-duration {
@@ -3059,7 +3062,6 @@ function formatDuration(seconds: number) {
 @media (max-width: 760px) {
   .run-timer-row {
     margin-top: -10px;
-    padding-left: 0;
   }
 }
 

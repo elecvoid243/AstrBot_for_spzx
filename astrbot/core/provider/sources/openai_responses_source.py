@@ -557,7 +557,9 @@ class ProviderOpenAIResponses(ProviderOpenAIOfficial):
         apply_model_output_limit(payloads, "max_output_tokens", extra_body)
 
         try:
-            request_snapshots.capture(
+            # Capturing copies and serializes the whole body, which is slow
+            # on a long conversation; keep it off the event loop.
+            await request_snapshots.capture_async(
                 self,
                 {**payloads, **extra_body, "stream": False},
                 adapter=self.SNAPSHOT_ADAPTER,
@@ -645,7 +647,9 @@ class ProviderOpenAIResponses(ProviderOpenAIOfficial):
         apply_model_output_limit(payloads, "max_output_tokens", extra_body)
 
         try:
-            request_snapshots.capture(
+            # Capturing copies and serializes the whole body, which is slow
+            # on a long conversation; keep it off the event loop.
+            await request_snapshots.capture_async(
                 self,
                 {**payloads, **extra_body, "stream": True},
                 adapter=self.SNAPSHOT_ADAPTER,

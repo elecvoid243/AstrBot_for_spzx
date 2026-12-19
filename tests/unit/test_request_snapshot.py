@@ -10,6 +10,7 @@ Date: 2026-11-15
 from __future__ import annotations
 
 import copy
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -556,3 +557,116 @@ def test_short_api_key_uses_hash_only_fingerprint(monkeypatch):
     assert fingerprint is not None
     assert "sk-1" not in fingerprint
     assert "…" not in fingerprint
+
+
+def test_truncation_stays_linear_in_the_body_size(monkeypatch):
+    """The truncation pass must not re-serialize the body per dropped message.
+
+    Dropping the oldest messages used to re-serialize the whole request body
+    after every single removal, which made the pass quadratic in the number of
+    dropped messages and stalled the recorder on long conversations.
+    """
+
+    body = {
+        "model": "m1",
+        "messages": [
+            {"role": "system", "content": "system" * 100},
+            *[
+                {
+                    "role": "user",
+                    "content": [{"type": "text", "text": "m" * 20_000}],
+                }
+                for _ in range(160)
+            ],
+        ],
+    }
+    body_size = request_snapshot._serialized_bytes(body)
+    assert body_size > request_snapshot.MAX_BYTES_PER_SNAPSHOT
+
+    serialized = 0
+    original = request_snapshot._serialized_bytes
+
+    def counting(value: object) -> int:
+        nonlocal serialized
+        size = original(value)
+        serialized += size
+        return size
+
+    monkeypatch.setattr(request_snapshot, "_serialized_bytes", counting)
+    omitted, truncated = request_snapshot._apply_structural_truncation(body)
+
+    assert omitted > 0
+    assert truncated is True
+    # The newest message survives and the body fits the budget.
+    assert body["messages"][-1]["content"][0]["text"] == "m" * 20_000
+    assert (
+        request_snapshot._serialized_bytes(body)
+        <= request_snapshot.MAX_BYTES_PER_SNAPSHOT
+    )
+    # A handful of body measurements, not one per dropped message: the old
+    # implementation serialized the whole body again after every removal.
+    assert serialized < body_size * 15
+
+
+@pytest.mark.asyncio
+async def test_capture_keeps_the_request_scope_in_a_worker_thread(monkeypatch):
+    """A capture offloaded to a worker thread must still see the request scope.
+
+    The providers capture from a worker thread so the event loop stays
+    responsive; the scope travels through a context variable, which the thread
+    hop has to carry over.
+    """
+    _enable(monkeypatch)
+
+    with request_snapshot_scope(
+        session_id="s1",
+        umo="webchat:FriendMessage:s1",
+        turn_id="turn-1",
+        invocation_id="inv-1",
+        kind="chat",
+        step=7,
+    ):
+        snapshot_id = await request_snapshots.capture_async(
+            FakeProvider(),
+            {"model": "m1", "messages": [{"role": "user", "content": "hello"}]},
+        )
+
+    assert snapshot_id is not None
+    envelope = request_snapshots.get(snapshot_id)
+    assert envelope["step"] == 7
+    assert envelope["turn_id"] == "turn-1"
+
+
+@pytest.mark.asyncio
+async def test_capture_async_uses_the_dedicated_snapshot_pool(monkeypatch):
+    """The capture must not queue behind unrelated default-executor work.
+
+    The default executor is shared with file IO, git and document parsing; a
+    worker occupied there for seconds would delay the LLM request that queued
+    behind it, so the capture uses a dedicated pool.
+    """
+    _enable(monkeypatch)
+    thread_names: list[str] = []
+    original = request_snapshots.capture
+
+    def recording(*args, **kwargs):
+        thread_names.append(threading.current_thread().name)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(request_snapshots, "capture", recording)
+    with request_snapshot_scope(
+        session_id="s1",
+        umo="webchat:FriendMessage:s1",
+        turn_id="turn-1",
+        invocation_id="inv-1",
+        kind="chat",
+        step=7,
+    ):
+        snapshot_id = await request_snapshots.capture_async(
+            FakeProvider(),
+            {"model": "m1", "messages": [{"role": "user", "content": "hello"}]},
+        )
+
+    assert snapshot_id is not None
+    assert thread_names
+    assert thread_names[0].startswith("astrbot-snapshot")

@@ -691,7 +691,9 @@ class ProviderAnthropic(Provider):
             extra_body.pop(alias, None)
 
         try:
-            request_snapshots.capture(
+            # Capturing copies and serializes the whole body, which is slow
+            # on a long conversation; keep it off the event loop.
+            await request_snapshots.capture_async(
                 self,
                 {**payloads, **extra_body, "stream": False},
                 adapter=self.SNAPSHOT_ADAPTER,
@@ -853,7 +855,9 @@ class ProviderAnthropic(Provider):
             extra_body.pop(alias, None)
 
         try:
-            request_snapshots.capture(
+            # Capturing copies and serializes the whole body, which is slow
+            # on a long conversation; keep it off the event loop.
+            await request_snapshots.capture_async(
                 self,
                 {**payloads, **extra_body, "stream": True},
                 adapter=self.SNAPSHOT_ADAPTER,

@@ -770,7 +770,10 @@ class ProviderGoogleGenAI(Provider):
                     # The JSON dump is eager, so a disabled developer mode must
                     # skip it entirely instead of paying for discarded copies.
                     if request_snapshot.developer_mode_enabled():
-                        request_snapshots.capture(
+                        # Capturing copies and serializes the whole body, which
+                        # is slow on a long conversation; keep it off the event
+                        # loop.
+                        await request_snapshots.capture_async(
                             self,
                             {
                                 "model": model,
@@ -889,7 +892,10 @@ class ProviderGoogleGenAI(Provider):
                     try:
                         # See _query: skip the eager dump when developer mode is off.
                         if request_snapshot.developer_mode_enabled():
-                            request_snapshots.capture(
+                            # Capturing copies and serializes the whole body, which
+                            # is slow on a long conversation; keep it off the event
+                            # loop.
+                            await request_snapshots.capture_async(
                                 self,
                                 {
                                     "model": model,

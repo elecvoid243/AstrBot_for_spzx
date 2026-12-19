@@ -11,14 +11,19 @@ Date: 2026-11-15
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
 import copy
+import functools
 import hashlib
 import json
 import platform
+import threading
 import time
 import uuid
 from collections import OrderedDict, deque
 from collections.abc import Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -611,11 +616,18 @@ def _cap_structure(
         return capped, capped != value
     if not isinstance(value, (dict, list)):
         return value, False
-    if _serialized_bytes(value) <= max_bytes:
+
+    # The serialized size is tracked incrementally. Replacing one string with
+    # another only changes the size by the difference between the two rendered
+    # values, so the whole structure never has to be re-serialized per round.
+    # Re-serializing it once per round made this pass quadratic in the size of
+    # the structure, which is what stalled the recorder on long conversations.
+    total = _serialized_bytes(value)
+    if total <= max_bytes:
         return value, False
 
     changed = False
-    while _serialized_bytes(value) > max_bytes:
+    while total > max_bytes:
         slot = _longest_string(value)
         if slot is None:
             break
@@ -635,13 +647,14 @@ def _cap_structure(
         if replacement == text:
             break
         _set_at(value, path, replacement)
+        total += _serialized_bytes(replacement) - _serialized_bytes(text)
         changed = True
 
-    if isinstance(value, (dict, list)) and _serialized_bytes(value) > max_bytes:
+    if isinstance(value, (dict, list)) and total > max_bytes:
         # All strings are exhausted or short enough to be irrelevant. Replace
         # the structure with a marker object instead of a bare JSON string so
         # adapters can still recognize (and display) the truncated row.
-        value = {"truncated": _truncation_marker(_serialized_bytes(value))}
+        value = {"truncated": _truncation_marker(total)}
         changed = True
     return value, changed
 
@@ -796,6 +809,10 @@ def _force_under_budget(body: object, budget: int) -> bool:
     shrink are tool schemas and then the oldest messages (never the newest)
     removed.
 
+    The serialized size is tracked incrementally: replacing a value or removing
+    one array element changes the size by a locally computable amount, so the
+    body is measured once instead of once per removed element.
+
     Args:
         body: Mutable sanitized body.
         budget: Serialized UTF-8 byte budget.
@@ -804,13 +821,14 @@ def _force_under_budget(body: object, budget: int) -> bool:
         Whether the body was changed.
     """
 
-    if _serialized_bytes(body) <= budget:
+    total = _serialized_bytes(body)
+    if total <= budget:
         return False
     changed = False
     messages = _messages_container(body)
     tool_containers = _tool_containers(body)
     head = _protected_head(messages)
-    while _serialized_bytes(body) > budget:
+    while total > budget:
         progress = False
         for path in _system_slots(body):
             value = _get_at(body, path)
@@ -821,26 +839,33 @@ def _force_under_budget(body: object, budget: int) -> bool:
                 if isinstance(value, str)
                 else json.dumps(value, ensure_ascii=False, default=str)
             )
-            _set_at(body, path, _head_cap_text(serialized, 256))
+            replacement = _head_cap_text(serialized, 256)
+            _set_at(body, path, replacement)
+            total += _serialized_bytes(replacement) - _serialized_bytes(value)
             progress = changed = True
         if progress:
             continue
         for container in tool_containers:
             if len(container) > 1:
-                container.pop()
+                removed = container.pop()
+                total -= _serialized_bytes(removed) + 2
                 progress = changed = True
                 break
         if progress:
             continue
         if messages is not None and len(messages) > head + 1:
+            removed = messages[head]
             del messages[head]
+            total -= _serialized_bytes(removed) + 2
             progress = changed = True
         if progress:
             continue
         if messages:
+            before = _serialized_bytes(messages[head])
             capped, slot_changed = _cap_structure(messages[head], 512)
             if slot_changed:
                 messages[head] = capped
+                total += _serialized_bytes(capped) - before
                 progress = changed = True
         if progress:
             continue
@@ -849,9 +874,11 @@ def _force_under_budget(body: object, budget: int) -> bool:
                 value = body[key]
                 if _serialized_bytes(value) <= 1024:
                     continue
+                before = _serialized_bytes(value)
                 capped, slot_changed = _cap_structure(value, 1024)
                 if slot_changed:
                     body[key] = capped
+                    total += _serialized_bytes(capped) - before
                     progress = changed = True
         if progress:
             continue
@@ -865,6 +892,54 @@ def _force_under_budget(body: object, budget: int) -> bool:
         changed = True
         break
     return changed
+
+
+def _drop_oldest_messages(
+    body: object,
+    messages: list,
+    head: int,
+    budget: int,
+) -> int:
+    """Drop the oldest non-protected messages until the body fits the budget.
+
+    The serialized size of a JSON array is the sum of its element sizes plus a
+    fixed separator cost, so removing one element shrinks the body by that
+    element's own size plus one separator. Tracking the size incrementally
+    keeps this pass linear in the body size; re-serializing the whole body
+    after every single removal made it quadratic in the number of dropped
+    messages, which is what made long conversations stall the recorder.
+
+    Args:
+        body: Mutable body whose message list is shortened in place.
+        messages: The provider-native message list of the body.
+        head: Number of leading messages that must never be dropped.
+        budget: Serialized UTF-8 byte budget for the whole body.
+
+    Returns:
+        The number of dropped messages.
+    """
+    total = _serialized_bytes(body)
+    if total <= budget:
+        return 0
+    original = list(messages)
+    omitted = 0
+    while len(messages) > head + 1 and total > budget:
+        removed = _serialized_bytes(messages[head])
+        del messages[head]
+        total -= removed + 2
+        omitted += 1
+    if _serialized_bytes(body) != total:
+        # The incremental accounting disagreed with the measured size, which
+        # happens when the same list is referenced more than once in the body.
+        # Restore the messages and redo the drop with exact measurements.
+        messages[:] = original
+        omitted = 0
+        while len(messages) > head + 1:
+            if _serialized_bytes(body) <= budget:
+                break
+            del messages[head]
+            omitted += 1
+    return omitted
 
 
 def _apply_structural_truncation(
@@ -895,12 +970,10 @@ def _apply_structural_truncation(
     messages = _messages_container(body)
     omitted = 0
     head = _protected_head(messages)
-    while messages is not None and len(messages) > head + 1:
-        if _serialized_bytes(body) <= budget:
-            break
-        del messages[head]
-        omitted += 1
-        truncated = True
+    if messages is not None and len(messages) > head + 1:
+        omitted = _drop_oldest_messages(body, messages, head, budget)
+        if omitted:
+            truncated = True
 
     if messages is not None:
         for index, message in enumerate(messages):
@@ -2339,6 +2412,29 @@ def _cap_injections(items: object) -> list[dict] | None:
     return capped
 
 
+def _synchronized(method):
+    """Guard a recorder method with the store lock.
+
+    The recorder is shared by every provider call, the agent runner and the
+    dashboard, and a capture now runs in a worker thread so the event loop
+    stays responsive. The lock keeps the indexes and the byte accounting
+    consistent while several threads touch the store at the same time.
+
+    Args:
+        method: Recorder method to wrap.
+
+    Returns:
+        The wrapped method.
+    """
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+
+    return wrapper
+
+
 class RequestSnapshotRecorder:
     """Process-local ring buffer of sanitized LLM request snapshots."""
 
@@ -2350,6 +2446,8 @@ class RequestSnapshotRecorder:
         """
 
         self._clock = clock
+        # Guards every index below; captures run in a worker thread.
+        self._lock = threading.RLock()
         self._snapshots: OrderedDict[str, dict] = OrderedDict()
         self._raw: dict[str, object] = {}
         self._sessions: OrderedDict[str, deque[str]] = OrderedDict()
@@ -2362,6 +2460,7 @@ class RequestSnapshotRecorder:
         self._provenance: OrderedDict[str, list[tuple[str, str, float]]] = OrderedDict()
         self._fingerprints: OrderedDict[str, dict] = OrderedDict()
 
+    @_synchronized
     def capture(
         self,
         provider: Provider | object | None,
@@ -2471,12 +2570,16 @@ class RequestSnapshotRecorder:
                 )
             sanitized = bounded_context_value(body, limit=_SANITIZER_LIMIT)
             body = sanitized.get("value")
-            if _serialized_bytes(body) > MAX_BYTES_PER_SNAPSHOT:
+            # One measurement serves both the budget check and the reported
+            # size; the body only has to be measured again when the last
+            # resort pass had to shrink it.
+            size = _serialized_bytes(body)
+            if size > MAX_BYTES_PER_SNAPSHOT:
                 structurally_truncated = (
                     _force_under_budget(body, MAX_BYTES_PER_SNAPSHOT)
                     or structurally_truncated
                 )
-            size = _serialized_bytes(body)
+                size = _serialized_bytes(body)
             snapshot_id = uuid.uuid4().hex
             envelope = {
                 "snapshot_id": snapshot_id,
@@ -2523,6 +2626,39 @@ class RequestSnapshotRecorder:
             logger.debug("Failed to capture LLM request snapshot", exc_info=True)
             return None
 
+    async def capture_async(
+        self,
+        provider: Provider | object | None,
+        raw: object,
+        **kwargs: Any,
+    ) -> str | None:
+        """Capture one request snapshot in a worker thread.
+
+        The capture copies and serializes the whole request body, which takes
+        long enough on a long conversation to stall the event loop. The work
+        runs in a dedicated worker pool so the loop keeps serving the other
+        sessions, and the request scope travels with the copied context.
+
+        Args:
+            provider: Provider that is about to perform the network call.
+            raw: Final provider-native request body.
+            **kwargs: Extra keyword arguments for :meth:`capture`.
+
+        Returns:
+            The new snapshot id, or ``None`` when nothing was recorded.
+        """
+        loop = asyncio.get_running_loop()
+        context = contextvars.copy_context()
+        call = functools.partial(
+            context.run,
+            self.capture,
+            provider,
+            raw,
+            **kwargs,
+        )
+        return await loop.run_in_executor(_SNAPSHOT_EXECUTOR, call)
+
+    @_synchronized
     def attach_tool_meta(
         self,
         invocation_id: str,
@@ -2579,6 +2715,7 @@ class RequestSnapshotRecorder:
         except Exception:
             logger.debug("Failed to attach LLM snapshot tool metadata", exc_info=True)
 
+    @_synchronized
     def record_provenance(self, session_id: str, label: str, text: str) -> None:
         """Register system-prompt text that assembly wrote for a session.
 
@@ -2628,6 +2765,7 @@ class RequestSnapshotRecorder:
         except Exception:
             logger.debug("Failed to record snapshot provenance", exc_info=True)
 
+    @_synchronized
     def record_tool_execution(
         self,
         invocation_id: str,
@@ -2714,6 +2852,7 @@ class RequestSnapshotRecorder:
         except Exception:
             logger.debug("Failed to record LLM snapshot tool execution", exc_info=True)
 
+    @_synchronized
     def attach_response(
         self,
         invocation_id: str,
@@ -2819,6 +2958,7 @@ class RequestSnapshotRecorder:
         except Exception:
             logger.debug("Failed to attach LLM snapshot response", exc_info=True)
 
+    @_synchronized
     def attach_diagnostics(self, invocation_id: str, diagnostics: dict) -> None:
         """Merge runner diagnostics into every attempt of an invocation.
 
@@ -2858,6 +2998,7 @@ class RequestSnapshotRecorder:
         except Exception:
             logger.debug("Failed to attach LLM snapshot diagnostics", exc_info=True)
 
+    @_synchronized
     def attach_injections(self, invocation_id: str, items: list[dict]) -> None:
         """Store the runner's injection trace on every attempt of an invocation.
 
@@ -2881,6 +3022,7 @@ class RequestSnapshotRecorder:
         except Exception:
             logger.debug("Failed to attach LLM snapshot injections", exc_info=True)
 
+    @_synchronized
     def mark_error(self, invocation_id: str, exc: BaseException) -> None:
         """Mark every attempt of an invocation as failed.
 
@@ -2913,6 +3055,7 @@ class RequestSnapshotRecorder:
         except Exception:
             logger.debug("Failed to mark LLM snapshot error", exc_info=True)
 
+    @_synchronized
     def list_for_session(
         self,
         session_id: str,
@@ -2984,6 +3127,7 @@ class RequestSnapshotRecorder:
                 "dropped": 0,
             }
 
+    @_synchronized
     def get(self, snapshot_id: str) -> dict | None:
         """Return the full envelope plus its sanitized raw body.
 
@@ -3008,6 +3152,7 @@ class RequestSnapshotRecorder:
             logger.debug("Failed to read LLM request snapshot", exc_info=True)
             return None
 
+    @_synchronized
     def bind_message(
         self,
         message_id: int | str,
@@ -3035,6 +3180,7 @@ class RequestSnapshotRecorder:
         except Exception:
             logger.debug("Failed to bind LLM snapshot message", exc_info=True)
 
+    @_synchronized
     def metadata_for_invocation(self, invocation_id: str) -> list[dict]:
         """Return lightweight envelopes of every attempt of an invocation.
 
@@ -3076,6 +3222,7 @@ class RequestSnapshotRecorder:
             "ttl_seconds": TTL_SECONDS,
         }
 
+    @_synchronized
     def reset(self) -> None:
         """Drop every snapshot, binding and counter."""
 
@@ -3373,6 +3520,19 @@ class RequestSnapshotRecorder:
 
 request_snapshots = RequestSnapshotRecorder()
 """Singleton recorder used by providers, the runner and the dashboard."""
+
+
+_SNAPSHOT_EXECUTOR = ThreadPoolExecutor(
+    max_workers=4,
+    thread_name_prefix="astrbot-snapshot",
+)
+"""Dedicated worker pool for snapshot captures.
+
+The capture copies and serializes the whole request body, so it runs in a
+worker thread instead of on the event loop. The pool is dedicated because the
+default executor is shared with file IO, git and document parsing: a worker
+occupied there for seconds would delay the LLM request that queued behind it.
+"""
 
 
 def record_provenance(session_id: str, label: str, text: str) -> None:

@@ -47,6 +47,15 @@
   font-size: var(--chat-body-font-size) !important;
 }
 
+/* markstream-vue puts `container-type: inline-size` on .code-block-container.
+   Inline-size containment zeroes the block's intrinsic inline-size
+   contribution, so a shrink-to-fit user bubble collapses to its widest text
+   line and squeezes the code block. The library ships no @container rules
+   (nor cqi units), so the containment serves nothing in chat. */
+.chat-markdown .code-block-container {
+  container-type: normal;
+}
+
 .chat-markdown li.list-item {
   font-size: var(--ms-text-body);
   line-height: var(--ms-leading-body);

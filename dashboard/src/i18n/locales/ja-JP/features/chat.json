@@ -833,5 +833,33 @@
       "omitted": "切り詰め済み: 総量が上限を超えたため古いメッセージを {count} 件削除 · 元のサイズ {size}",
       "entry": "切り詰め済み: 単一の要素が上限を超えました · 元のサイズ {size}"
     }
+  },
+  "draft": {
+    "mode": {
+      "switchLabel": "チャット / 下書きモード",
+      "chat": "チャット",
+      "draft": "下書き",
+      "chatDescription": "チャットモード：現在のメインセッションと会話します。",
+      "draftDescription": "下書きモード：メインの会話に影響を与えず、独立した文脈で入力を作り直して送信可能なプロンプトに整えます。"
+    },
+    "selectLabel": "下書きを選択",
+    "empty": "下書きはまだありません",
+    "untitled": "新しい下書き",
+    "new": "新しい下書き",
+    "delete": "下書きを削除",
+    "streamingHint": "ストリーミングを切り替える",
+    "streamingOn": "ストリーミング",
+    "streamingOff": "非ストリーミング",
+    "emptyThread": "やりたいことを書いてください。送信できるプロンプトに整えます。",
+    "fillHint": "入力欄に反映（Alt+Enter）",
+    "fill": "入力欄に反映",
+    "copy": "コピー",
+    "copied": "コピーしました",
+    "placeholder": "やりたいことを書いてください…",
+    "selectionFailed": "下書きのモデル選択を保存できませんでした",
+    "createFailed": "下書きの作成に失敗しました",
+    "loadFailed": "下書きの読み込みに失敗しました",
+    "confirmDelete": "この下書きを削除しますか？この操作は元に戻せません。",
+    "deleteFailed": "下書きの削除に失敗しました"
   }
 }

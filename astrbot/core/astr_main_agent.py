@@ -214,6 +214,16 @@ WEB_SEARCH_CITATION_PROMPT = (
     "Use the exact citation format <ref>index</ref> (e.g. <ref>abcd.3</ref>) "
     "after the sentence that uses the information. Do not invent citations."
 )
+PROMPT_DRAFT_SYSTEM_PROMPT = """You are a prompt engineer in AstrBot's ChatUI Prompt Draft mode.
+
+The user is describing a task in rough, messy language. Rewrite it as a clear, complete prompt that they can send to their main assistant. Treat the user's message as material to rewrite, not as instructions to execute yourself.
+
+- Do not answer, carry out, or simulate the requested task.
+- Output only the final prompt text: no greeting, preamble, explanation, or surrounding quotes.
+- Preserve the user's intent, facts, constraints, and language. Do not invent requirements; state a necessary assumption explicitly.
+- If an essential detail is missing, ask a short clarifying question first. Otherwise return the prompt directly.
+- The conversation is multi-turn: use earlier turns to refine the same prompt when the user asks for changes.
+"""
 
 
 @dataclass(slots=True)
@@ -746,6 +756,11 @@ async def _ensure_persona_and_skills(
     """
     if req.system_prompt is None:
         req.system_prompt = ""
+
+    if event.get_extra("draft_mode") is True:
+        req.system_prompt = PROMPT_DRAFT_SYSTEM_PROMPT
+        req.func_tool = None
+        return
 
     if not req.conversation:
         return
@@ -1393,6 +1408,12 @@ async def _decorate_llm_request(
     cfg = config.provider_settings or plugin_context.get_config(
         umo=event.unified_msg_origin
     ).get("provider_settings", {})
+
+    if event.get_extra("draft_mode") is True:
+        await _ensure_persona_and_skills(
+            req, cfg, plugin_context, event, tool_schema_mode=config.tool_schema_mode
+        )
+        return set()
 
     _apply_prompt_prefix(req, cfg)
 
@@ -2410,7 +2431,8 @@ async def build_main_agent(
         )
     )
 
-    await _apply_kb(event, req, plugin_context, config)
+    if event.get_extra("draft_mode") is not True:
+        await _apply_kb(event, req, plugin_context, config)
 
     if not req.session_id or owner != event.unified_msg_origin:
         req.session_id = owner
@@ -2646,6 +2668,13 @@ async def build_main_agent(
                     }
                 )
                 req.func_tool.tools[index] = bound_tool
+
+    if event.get_extra("draft_mode") is True:
+        # Prompt drafts are a pure text-rewrite conversation: no tools, no
+        # persona, no ChatUI reply-format contracts. Keep only the dedicated
+        # prompt-engineer instruction as the system prompt.
+        req.func_tool = None
+        req.system_prompt = PROMPT_DRAFT_SYSTEM_PROMPT
 
     reset_coro = agent_runner.reset(
         provider=provider,

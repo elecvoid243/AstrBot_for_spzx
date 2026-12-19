@@ -1100,6 +1100,7 @@ class SessionTransferService:
                     parent_message_id=parent_id,
                     base_checkpoint_id=thread_data.get("base_checkpoint_id") or "",
                     selected_text=thread_data.get("selected_text") or "",
+                    kind=thread_data.get("kind") or "side",
                 )
             )
             thread_umo = new_umo(WEBCHAT_PLATFORM_ID, 0, username, new_thread_id)

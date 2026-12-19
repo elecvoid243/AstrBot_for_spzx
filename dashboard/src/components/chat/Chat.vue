@@ -1098,6 +1098,14 @@
         class="conversation-stack"
         :class="{ 'is-empty': isEmptyChat }"
       >
+        <DraftView
+          v-if="isDraftMode"
+          :session-id="currSessionId || ''"
+          :is-dark="isDark"
+          :main-session="currentSession"
+          @fill="fillDraftPrompt"
+        />
+        <template v-else>
         <SubagentPages
           v-if="currSessionId"
           ref="subagentPagesRef"
@@ -1420,6 +1428,7 @@
             />
           </template>
         </section>
+        </template>
       </div>
     </main>
 
@@ -1725,6 +1734,7 @@ import type { RegenerateModelSelection } from "@/components/chat/RegenerateMenu.
 import ReasoningSidebar from "@/components/chat/ReasoningSidebar.vue";
 import ChatDevModeInspector from "@/components/chat/ChatDevModeInspector.vue";
 import ThreadPanel from "@/components/chat/ThreadPanel.vue";
+import DraftView from "@/components/chat/DraftView.vue";
 import WorkspaceFilesPanel from "@/components/chat/WorkspaceFilesPanel.vue";
 import RefsSidebar from "@/components/chat/message_list_comps/RefsSidebar.vue";
 import GoalBar from "@/components/chat/GoalBar.vue";
@@ -4545,6 +4555,66 @@ const archivedDialogOpen = ref(false);
 const isReadonlySession = computed(() =>
   Boolean(currSessionId.value && sessionArchivedFlags[currSessionId.value]),
 );
+
+const CHAT_MODE_STORAGE_KEY = "chatui.chatModeBySession";
+const draftModeEligible = computed(() =>
+  Boolean(
+    currSessionId.value &&
+      !isRunConversation.value &&
+      !remoteConnectionId.value &&
+      !isProviderWorkspace.value &&
+      !selectedProject.value &&
+      !isReadonlySession.value &&
+      !subagentPageOpen.value,
+  ),
+);
+const isDraftMode = computed(
+  () => chatHeader.chatMode === "draft" && chatHeader.chatModeAvailable,
+);
+watch(
+  draftModeEligible,
+  (eligible) => chatHeader.SET_CHAT_MODE_AVAILABLE(eligible),
+  { immediate: true },
+);
+watch(
+  currSessionId,
+  (sessionId) => {
+    if (!sessionId) {
+      chatHeader.SET_CHAT_MODE("chat");
+      return;
+    }
+    let savedMode: "chat" | "draft" = "chat";
+    try {
+      const modes = JSON.parse(localStorage.getItem(CHAT_MODE_STORAGE_KEY) || "{}");
+      savedMode = modes?.[sessionId] === "draft" ? "draft" : "chat";
+    } catch {
+      savedMode = "chat";
+    }
+    chatHeader.SET_CHAT_MODE(savedMode);
+  },
+  { immediate: true },
+);
+watch(
+  () => chatHeader.chatMode,
+  (mode) => {
+    const sessionId = currSessionId.value;
+    if (!sessionId) return;
+    try {
+      const modes = JSON.parse(localStorage.getItem(CHAT_MODE_STORAGE_KEY) || "{}");
+      modes[sessionId] = mode;
+      localStorage.setItem(CHAT_MODE_STORAGE_KEY, JSON.stringify(modes));
+    } catch {
+      // Per-session mode memory is a convenience; the current view still works.
+    }
+  },
+);
+
+function fillDraftPrompt(text: string) {
+  if (!text) return;
+  draft.value = text;
+  chatHeader.SET_CHAT_MODE("chat");
+  void nextTick(() => inputRef.value?.focusInput());
+}
 
 async function restoreReadonlySession() {
   const sessionId = currSessionId.value;

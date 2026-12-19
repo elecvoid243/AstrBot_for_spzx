@@ -45,6 +45,7 @@ def make_service(session_creator: str = "alice") -> ChatService:
         parent_message_id=0,
         base_checkpoint_id="",
         selected_text="",
+        kind="side",
         created_at=datetime(2026, 10, 22, tzinfo=timezone.utc),
         updated_at=datetime(2026, 10, 22, tzinfo=timezone.utc),
     )
@@ -71,6 +72,7 @@ async def test_side_chat_skips_parent_and_starts_empty() -> None:
         parent_message_id=0,
         base_checkpoint_id="",
         selected_text="",
+        kind="side",
     )
     kwargs = service.conv_mgr.new_conversation.await_args.kwargs
     assert kwargs["platform_id"] == "webchat"
@@ -78,6 +80,101 @@ async def test_side_chat_skips_parent_and_starts_empty() -> None:
     assert result["thread_id"] == "thread-1"
     assert result["parent_message_id"] == 0
     assert result["selected_text"] == ""
+
+
+@pytest.mark.asyncio
+async def test_prompt_draft_starts_empty_and_copies_model_selection() -> None:
+    service = make_service()
+    thread = SimpleNamespace(
+        thread_id="thread-1",
+        parent_session_id="session-1",
+        parent_message_id=0,
+        base_checkpoint_id="",
+        selected_text="",
+        kind="draft",
+        created_at=datetime(2026, 10, 22, tzinfo=timezone.utc),
+        updated_at=datetime(2026, 10, 22, tzinfo=timezone.utc),
+    )
+    service.db.create_webchat_thread = AsyncMock(return_value=thread)
+    service.db.get_preference = AsyncMock(
+        return_value=SimpleNamespace(
+            value={
+                "val": {
+                    "selected_provider": "provider-a",
+                    "selected_model": "model-a",
+                    "thinking_effort": "high",
+                    "effort_preset": "deep",
+                }
+            }
+        )
+    )
+    service.db.insert_preference_or_update = AsyncMock()
+
+    result = await service.create_thread(
+        "alice", {"session_id": "session-1", "draft": True}
+    )
+
+    service.db.create_webchat_thread.assert_awaited_once_with(
+        creator="alice",
+        parent_session_id="session-1",
+        parent_message_id=0,
+        base_checkpoint_id="",
+        selected_text="",
+        kind="draft",
+    )
+    assert service.conv_mgr.new_conversation.await_args.kwargs["content"] == []
+    service.db.insert_preference_or_update.assert_awaited_once_with(
+        "webchat_session",
+        "thread-1",
+        "model_selection",
+        {
+            "val": {
+                "selected_provider": "provider-a",
+                "selected_model": "model-a",
+                "thinking_effort": "high",
+                "effort_preset": "deep",
+            }
+        },
+    )
+    assert result["kind"] == "draft"
+
+
+@pytest.mark.asyncio
+async def test_draft_and_side_thread_lists_are_separate() -> None:
+    service = make_service()
+    side = SimpleNamespace(
+        thread_id="side-1",
+        parent_session_id="session-1",
+        parent_message_id=1,
+        base_checkpoint_id="cp",
+        selected_text="quote",
+        kind="side",
+        created_at=datetime(2026, 10, 22, tzinfo=timezone.utc),
+        updated_at=datetime(2026, 10, 22, tzinfo=timezone.utc),
+    )
+    draft = SimpleNamespace(
+        thread_id="draft-1",
+        parent_session_id="session-1",
+        parent_message_id=0,
+        base_checkpoint_id="",
+        selected_text="",
+        kind="draft",
+        created_at=datetime(2026, 10, 22, tzinfo=timezone.utc),
+        updated_at=datetime(2026, 10, 22, tzinfo=timezone.utc),
+    )
+    service.db.get_webchat_threads_by_parent_session = AsyncMock(
+        return_value=[side, draft]
+    )
+    service._side_thread_title = AsyncMock(return_value="title")
+
+    assert [
+        item["thread_id"]
+        for item in (await service.list_side_threads("alice", "session-1"))["threads"]
+    ] == ["side-1"]
+    assert [
+        item["thread_id"]
+        for item in (await service.list_draft_threads("alice", "session-1"))["threads"]
+    ] == ["draft-1"]
 
 
 @pytest.mark.asyncio

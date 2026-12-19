@@ -39,7 +39,7 @@
       capsule. The workspace entry was briefly folded into the mode menu and
       is independent again so the menu stays purely about permissions.
     -->
-    <div v-if="!isSubagent" class="input-area__status-row">
+    <div v-if="!isSubagent && !props.minimal" class="input-area__status-row">
       <div v-if="showWorkspaceChip && showProjectIndicator" class="input-area__status-row__left">
         <SpcodeProjectIndicator
           :consumer-only="isOrdinaryUser"
@@ -322,7 +322,7 @@
            message at send time and cleared on success (spec D3). -->
       <transition name="attachments">
         <div
-          v-if="!isSubagent && !isOrdinaryUser && fileReferences.totalCount.value > 0"
+          v-if="!isSubagent && !isOrdinaryUser && !props.minimal && fileReferences.totalCount.value > 0"
           class="references-preview"
         >
           <div
@@ -488,7 +488,7 @@
       -->
       <transition name="attachments">
         <div
-          v-if="!isSubagent && skillGuide.queued.value.length > 0"
+          v-if="!isSubagent && !props.minimal && skillGuide.queued.value.length > 0"
           class="skill-guide-preview"
         >
           <span class="skill-guide-preview__label">
@@ -589,7 +589,7 @@
         </div>
         <div class="composer-toolbar">
           <div class="composer-toolbar__left" :class="{ 'composer-toolbar__left--user': isOrdinaryUser }">
-            <StyledMenu v-if="isOrdinaryUser && !isSubagent" offset="8" location="top start" :close-on-content-click="false">
+            <StyledMenu v-if="isOrdinaryUser && !isSubagent && !props.minimal" offset="8" location="top start" :close-on-content-click="false">
               <template #activator="{ props: activatorProps }">
                 <v-btn v-bind="activatorProps" icon="mdi-plus" variant="text" class="composer-ghost-btn" />
               </template>
@@ -605,7 +605,7 @@
               multiple
             />
             <v-btn
-              v-if="isOrdinaryUser || isSubagent"
+              v-if="(isOrdinaryUser || isSubagent) && !props.minimal"
               icon="mdi-paperclip"
               variant="text"
               :class="{ 'composer-ghost-btn': isSubagent }"
@@ -614,7 +614,7 @@
               @click="triggerImageInput"
             />
             <!-- "+" ghost button: upload / skill / project / config / streaming -->
-            <StyledMenu v-if="!isOrdinaryUser && !isSubagent"
+            <StyledMenu v-if="!isOrdinaryUser && !isSubagent && !props.minimal"
               offset="8"
               location="top start"
               :close-on-content-click="false"
@@ -704,10 +704,10 @@
                 </v-list-item-title>
               </v-list-item>
             </StyledMenu>
-            <span v-if="!isSubagent" class="composer-toolbar__divider" aria-hidden="true"></span>
+            <span v-if="!isSubagent && !props.minimal" class="composer-toolbar__divider" aria-hidden="true"></span>
             <!-- Config profile quick-switch capsule: its label is the live
                  current config profile; switching is one click. -->
-            <ConfigSelector v-if="!isSubagent" variant="chip" />
+            <ConfigSelector v-if="!isSubagent && !props.minimal" variant="chip" />
             <!-- Thinking effort capsule: renders the active preset (a level
                  list or a free numeric track). Presets live in
                  cmd_config.json; only config editors may rewrite them. -->
@@ -726,7 +726,7 @@
             />
             <!-- Click-to-send phrases are editable by their account owner. -->
             <QuickMessagesChip
-              v-if="!isSubagent"
+              v-if="!isSubagent && !props.minimal"
               :items="quickMessageItems"
               :can-edit="true"
               @send="handleQuickMessageSend"
@@ -747,7 +747,7 @@
                  activator; the readout itself is transitioned in and out.
                  2026-10-18: borderless text readout — in this toolbar only
                  actionable things may look like chips. -->
-            <ChatContextUsage v-if="!isSubagent" :token-usage="tokenUsage" :compression-notice="compressionNotice" :is-dark="isDark" />
+            <ChatContextUsage v-if="!isSubagent && !props.minimal" :token-usage="tokenUsage" :compression-notice="compressionNotice" :is-dark="isDark" />
             <v-btn
               v-if="!isSubagent"
               @click="handleRecordClick"
@@ -1005,6 +1005,8 @@ interface Props {
   replyTo?: ReplyInfo | null;
   sendShortcut?: "enter" | "shift_enter";
   showProviderSelector?: boolean;
+  /** Keep only text, thinking effort, recording and send/stop for prompt drafts. */
+  minimal?: boolean;
   tokenUsage?: TokenUsageInfo | null;
   /**
    * Last context compression of the session on screen; null after a session
@@ -1038,6 +1040,7 @@ const props = withDefaults(defineProps<Props>(), {
   replyTo: null,
   sendShortcut: "shift_enter",
   showProviderSelector: true,
+  minimal: false,
   tokenUsage: null,
   compressionNotice: null,
   showFileComments: true,

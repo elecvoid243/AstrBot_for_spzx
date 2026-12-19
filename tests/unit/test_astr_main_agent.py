@@ -3764,3 +3764,22 @@ async def test_collect_request_wake_prefix_keeps_webchat_and_thinking_effort(
     else:
         assert req.prompt == expected
         assert req.llm_params["thinking_effort"] == "xhigh"
+
+
+@pytest.mark.asyncio
+async def test_prompt_draft_uses_dedicated_prompt_and_no_tools(
+    mock_event, mock_context
+):
+    """Draft mode must not inherit a persona or expose tools."""
+    mock_event.get_extra.side_effect = lambda name: (
+        True if name == "draft_mode" else None
+    )
+    req = ProviderRequest()
+    req.conversation = MagicMock(persona_id="main-persona")
+    req.system_prompt = "leaked main persona"
+    req.func_tool = ToolSet()
+
+    await ama._ensure_persona_and_skills(req, {}, mock_context, mock_event)
+
+    assert req.system_prompt == ama.PROMPT_DRAFT_SYSTEM_PROMPT
+    assert req.func_tool is None

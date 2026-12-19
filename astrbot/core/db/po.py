@@ -926,6 +926,10 @@ class WebChatSubagentRun(SQLModel, table=True):
     data: dict = Field(sa_type=JSON, nullable=False)
 
 
+WEBCHAT_THREAD_KIND_SIDE = "side"
+WEBCHAT_THREAD_KIND_DRAFT = "draft"
+
+
 class WebChatThread(TimestampMixin, SQLModel, table=True):
     """A side thread created from a selected WebChat assistant response."""
 
@@ -947,6 +951,10 @@ class WebChatThread(TimestampMixin, SQLModel, table=True):
     parent_message_id: int = Field(nullable=False, index=True)
     base_checkpoint_id: str = Field(nullable=False, index=True)
     selected_text: str = Field(sa_type=Text, nullable=False)
+    # "side" for side chats and branch threads; "draft" for prompt draft
+    # conversations. Explicit so side-chat lists can exclude drafts without
+    # relying on sentinel values.
+    kind: str = Field(default=WEBCHAT_THREAD_KIND_SIDE, max_length=16, nullable=False)
 
     __table_args__ = (
         UniqueConstraint(

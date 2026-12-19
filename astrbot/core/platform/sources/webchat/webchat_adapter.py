@@ -336,6 +336,8 @@ class WebChatAdapter(Platform):
                 message_event.set_extra(
                     "thread_selected_text", payload.get("thread_selected_text")
                 )
+                if isinstance(payload.get("draft_mode"), bool):
+                    message_event.set_extra("draft_mode", payload["draft_mode"])
                 api_key_allow_admin_role = payload.get("_api_key_allow_admin_role")
                 if isinstance(api_key_allow_admin_role, bool):
                     message_event.set_extra(

@@ -1016,6 +1016,7 @@ export type ChatThreadCreateRequest = {
     parent_message_id?: (string | number);
     selected_text?: string;
     side_chat?: boolean;
+    draft?: boolean;
 };
 
 export type ChatThreadMessageRequest = {
@@ -5430,6 +5431,16 @@ export type ListChatSideThreadsData = {
 export type ListChatSideThreadsResponse = (SuccessEnvelope);
 
 export type ListChatSideThreadsError = unknown;
+
+export type ListChatDraftThreadsData = {
+    path: {
+        session_id: string;
+    };
+};
+
+export type ListChatDraftThreadsResponse = (SuccessEnvelope);
+
+export type ListChatDraftThreadsError = unknown;
 
 export type BrowseHostDirectoriesData = {
     query?: {

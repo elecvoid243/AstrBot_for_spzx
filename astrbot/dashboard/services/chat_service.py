@@ -35,6 +35,7 @@ from astrbot.core.core_lifecycle import AstrBotCoreLifecycle
 from astrbot.core.db import BaseDatabase
 from astrbot.core.db.po import (
     RUN_CONVERSATION_PREFIX,
+    WEBCHAT_THREAD_KIND_DRAFT,
     ChatSessionCreation,
     ChatSessionInboxMessage,
     ChatSessionRemoteRequest,
@@ -1453,6 +1454,7 @@ def serialize_thread(thread) -> dict:
         "parent_message_id": thread.parent_message_id,
         "base_checkpoint_id": thread.base_checkpoint_id,
         "selected_text": thread.selected_text,
+        "kind": getattr(thread, "kind", "side") or "side",
         "created_at": to_utc_isoformat(thread.created_at),
         "updated_at": to_utc_isoformat(thread.updated_at),
     }
@@ -3711,9 +3713,20 @@ class ChatService:
         Raises:
             ChatServiceError: The session or selected resource is unavailable.
         """
-        await self.require_owned_chat_session(owner, session_id)
+        session = await self.require_owned_chat_session(
+            owner, session_id, allow_thread=True
+        )
+        if (
+            isinstance(session, WebChatThread)
+            and getattr(session, "kind", "side") != WEBCHAT_THREAD_KIND_DRAFT
+        ):
+            raise ChatServiceError("Permission denied")
         resolved = await self.validate_chat_selection(
-            owner, session_id, selection or {}, use_saved=selection is None
+            owner,
+            session_id,
+            selection or {},
+            allow_thread=True,
+            use_saved=selection is None,
         )
         if selection is not None:
             await self.db.insert_preference_or_update(
@@ -3758,8 +3771,12 @@ class ChatService:
         session = await self.require_owned_chat_session(
             owner, session_id, allow_thread=allow_thread
         )
+        is_draft_thread = (
+            isinstance(session, WebChatThread)
+            and getattr(session, "kind", "side") == WEBCHAT_THREAD_KIND_DRAFT
+        )
         saved = {}
-        if use_saved and isinstance(session, PlatformSession):
+        if use_saved and (isinstance(session, PlatformSession) or is_draft_thread):
             preference = await self.db.get_preference(
                 "webchat_session", session_id, "model_selection"
             )
@@ -3789,7 +3806,7 @@ class ChatService:
             except ValueError as exc:
                 raise ChatServiceError(str(exc)) from exc
         account = None
-        if isinstance(session, PlatformSession):
+        if isinstance(session, PlatformSession) or is_draft_thread:
             # Background inputs have no request role. Resolve both model access
             # and effort defaults from the session's immutable resource owner.
             async with self.db.get_db() as connection:
@@ -3831,7 +3848,7 @@ class ChatService:
             # Members may only consume the model advertised by this config.
             if model and model != provider.get("model") and owner_role == "user":
                 raise ChatServiceError("Chat model is unavailable")
-        if isinstance(session, PlatformSession):
+        if isinstance(session, PlatformSession) or is_draft_thread:
             defaults = self.get_chatui_thinking_effort()
             if account is not None:
                 preference = await self.db.get_preference(
@@ -5348,9 +5365,16 @@ class ChatService:
         flags = resolve_webchat_request_flags(post_data)
         platform_history_id = post_data.get("_platform_history_id") or "webchat"
         thread_selected_text = post_data.get("_thread_selected_text")
+        draft_mode = bool(post_data.get("_draft_mode"))
 
         if not session_id:
             raise ChatServiceError("session_id is empty")
+        if not draft_mode and platform_history_id == "webchat_thread":
+            thread_record = await self.db.get_webchat_thread_by_id(session_id)
+            draft_mode = (
+                thread_record is not None
+                and getattr(thread_record, "kind", "side") == WEBCHAT_THREAD_KIND_DRAFT
+            )
 
         webchat_conv_id = session_id
         message_parts = await self.build_user_message_parts(message)
@@ -5358,6 +5382,14 @@ class ChatService:
             raise ChatServiceError(
                 "Message content is empty (reply only is not allowed)"
             )
+        if draft_mode and any(
+            part.get("type") not in ("plain", "record") for part in message_parts
+        ):
+            raise ChatServiceError("Draft conversations only accept text messages")
+        if draft_mode:
+            # A draft reply is only prompt text; do not add the inline-GenUI
+            # output-format block intended for ordinary assistant replies.
+            flags = {**flags, "enable_inline_genui": False}
 
         platform_session = (
             await self.db.get_platform_session_by_id(webchat_conv_id)
@@ -5817,6 +5849,7 @@ class ChatService:
                         "message_id": message_id,
                         "llm_checkpoint_id": llm_checkpoint_id,
                         "thread_selected_text": thread_selected_text,
+                        "draft_mode": draft_mode,
                         "_dashboard_account": dashboard_account_context.get(),
                         "_agent_message_source": agent_source,
                         **(
@@ -8843,6 +8876,9 @@ class ChatService:
     async def create_thread(self, username: str, data: dict) -> dict:
         session_id = data.get("session_id")
         side_chat = bool(data.get("side_chat"))
+        draft = bool(data.get("draft"))
+        if side_chat and draft:
+            raise ChatServiceError("A thread cannot be both a side chat and a draft")
         if not session_id:
             raise ChatServiceError("Missing key: session_id")
 
@@ -8857,13 +8893,14 @@ class ChatService:
         # 2026-10-22 side-chat: a temporary thread with zero inherited
         # context. The table columns are NOT NULL, so 0 / "" are sentinels
         # rather than a schema change; the conversation is seeded empty.
-        if side_chat:
+        if side_chat or draft:
             thread = await self.db.create_webchat_thread(
                 creator=username,
                 parent_session_id=session_id,
                 parent_message_id=0,
                 base_checkpoint_id="",
                 selected_text="",
+                kind=WEBCHAT_THREAD_KIND_DRAFT if draft else "side",
             )
             await self.conv_mgr.new_conversation(
                 unified_msg_origin=build_thread_unified_msg_origin(
@@ -8883,6 +8920,19 @@ class ChatService:
                 session_id,
                 thread.thread_id,
             )
+            if draft:
+                # Copy the main session's saved model choice once; later
+                # draft selection updates are independent from the main chat.
+                preference = await self.db.get_preference(
+                    "webchat_session", session_id, "model_selection"
+                )
+                if preference is not None:
+                    await self.db.insert_preference_or_update(
+                        "webchat_session",
+                        thread.thread_id,
+                        "model_selection",
+                        deepcopy(preference.value),
+                    )
             return serialize_thread(thread)
 
         parent_message_id = data.get("parent_message_id")
@@ -9039,6 +9089,7 @@ class ChatService:
             "config_id": data.get("config_id"),
             "_platform_history_id": "webchat_thread",
             "_thread_selected_text": thread.selected_text,
+            "_draft_mode": getattr(thread, "kind", "side") == WEBCHAT_THREAD_KIND_DRAFT,
         }
 
     async def prepare_thread_chat_payload_from_dashboard_payload(
@@ -9134,6 +9185,11 @@ class ChatService:
             parent_session_id=session_id,
             creator=username,
         )
+        threads = [
+            thread
+            for thread in threads
+            if getattr(thread, "kind", "side") != WEBCHAT_THREAD_KIND_DRAFT
+        ]
         threads.sort(
             key=lambda thread: thread.updated_at or thread.created_at,
             reverse=True,
@@ -9146,6 +9202,44 @@ class ChatService:
                 await self._side_thread_title(thread.thread_id)
                 or thread.selected_text[:60]
             )
+            items.append(item)
+        return {"threads": items}
+
+    async def list_draft_threads(self, username: str, session_id: str) -> dict:
+        """List the prompt-draft conversations owned by one main session.
+
+        Args:
+            username: Authenticated dashboard user; must own the session.
+            session_id: Main ChatUI session id.
+
+        Returns:
+            Dict with ``threads`` sorted newest-first and derived titles.
+        """
+        session = await self.db.get_platform_session_by_id(session_id)
+        if not session:
+            raise ChatServiceError(f"Session {session_id} not found")
+        if session.creator != username:
+            raise ChatServiceError("Permission denied")
+        if dashboard_account_context.get() is not None:
+            await self.require_owned_chat_session(username, session_id)
+
+        threads = await self.db.get_webchat_threads_by_parent_session(
+            parent_session_id=session_id,
+            creator=username,
+        )
+        threads = [
+            thread
+            for thread in threads
+            if getattr(thread, "kind", "side") == WEBCHAT_THREAD_KIND_DRAFT
+        ]
+        threads.sort(
+            key=lambda thread: thread.updated_at or thread.created_at,
+            reverse=True,
+        )
+        items = []
+        for thread in threads:
+            item = serialize_thread(thread)
+            item["title"] = await self._side_thread_title(thread.thread_id)
             items.append(item)
         return {"threads": items}
 

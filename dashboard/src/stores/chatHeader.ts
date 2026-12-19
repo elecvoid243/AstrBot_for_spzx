@@ -31,6 +31,8 @@ export interface GoalBadge {
 export const useChatHeaderStore = defineStore("chatHeader", {
   state: () => ({
     informationOnly: false,
+    chatMode: "chat" as "chat" | "draft",
+    chatModeAvailable: false,
     title: "",
     sessionId: "",
     subtitle: "",
@@ -88,6 +90,12 @@ export const useChatHeaderStore = defineStore("chatHeader", {
       this.sessionId = payload.sessionId || "";
       this.subtitle = payload.subtitle || "";
       this.projectId = nextProjectId;
+    },
+    SET_CHAT_MODE(mode: "chat" | "draft") {
+      this.chatMode = mode === "draft" ? "draft" : "chat";
+    },
+    SET_CHAT_MODE_AVAILABLE(available: boolean) {
+      this.chatModeAvailable = Boolean(available);
     },
     TOGGLE_WORKSPACE_FILES() {
       if (this.projectId) {
@@ -147,6 +155,8 @@ export const useChatHeaderStore = defineStore("chatHeader", {
     },
     CLEAR_CONTEXT() {
       this.informationOnly = false;
+      this.chatMode = "chat";
+      this.chatModeAvailable = false;
       this.title = "";
       this.sessionId = "";
       this.subtitle = "";

@@ -345,6 +345,7 @@ export interface ChatThread {
   parent_message_id: number;
   base_checkpoint_id: string;
   selected_text: string;
+  kind?: "side" | "draft" | string;
   created_at?: string;
   updated_at?: string;
 }

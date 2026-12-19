@@ -19,6 +19,12 @@ export const localProviderModelSelectionKey: InjectionKey<{
   selectedProviderId: Ref<string>;
   selectedModelName: Ref<string>;
   setSelection: (providerId: string, modelName?: string) => void;
+  thinkingEffort?: Ref<string | null>;
+  effortPreset?: Ref<string | null>;
+  defaultThinkingEffort?: Ref<string>;
+  defaultEffortPreset?: Ref<string>;
+  setThinkingEffort?: (effort: string, preset: string) => void | Promise<void>;
+  prepareSend?: () => void | Promise<void>;
 }> = Symbol("localProviderModelSelection");
 
 // The header and ordinary composer share the active session's server state.
@@ -199,17 +205,22 @@ export function useProviderModelSelection(sessionId?: Ref<string>) {
     selectedProviderId:
       localSelection?.selectedProviderId ?? selectedProviderId,
     selectedModelName: localSelection?.selectedModelName ?? selectedModelName,
-    thinkingEffort,
-    effortPreset,
-    defaultThinkingEffort,
-    defaultEffortPreset,
+    thinkingEffort: localSelection?.thinkingEffort ?? thinkingEffort,
+    effortPreset: localSelection?.effortPreset ?? effortPreset,
+    defaultThinkingEffort:
+      localSelection?.defaultThinkingEffort ?? defaultThinkingEffort,
+    defaultEffortPreset:
+      localSelection?.defaultEffortPreset ?? defaultEffortPreset,
     loading,
     setSelection:
       localSelection?.setSelection ??
       ((providerId: string, modelName = "") =>
         saveSelection({ providerId, modelName })),
-    setThinkingEffort: (effort: string, preset: string) =>
-      saveSelection({ effort, preset }),
-    prepareSend,
+    setThinkingEffort: localSelection?.setThinkingEffort
+      ? localSelection.setThinkingEffort
+      : (effort: string, preset: string) => saveSelection({ effort, preset }),
+    prepareSend: localSelection?.prepareSend
+      ? async () => localSelection.prepareSend?.()
+      : prepareSend,
   };
 }

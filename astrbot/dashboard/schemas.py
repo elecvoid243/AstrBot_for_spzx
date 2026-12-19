@@ -486,6 +486,9 @@ class ChatThreadCreateRequest(OpenModel):
     # 2026-10-22 side-chat: start a thread with no parent message and an
     # empty conversation, used by the temporary side chat panel.
     side_chat: bool = False
+    # 2026-12-19 prompt draft: a new empty-context conversation used by the
+    # ChatUI draft mode. Distinct from side chats in menus and persistence.
+    draft: bool = False
 
 
 class ChatThreadMessageRequest(OpenModel):

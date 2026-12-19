@@ -5629,6 +5629,22 @@ paths:
         "200":
           $ref: "#/components/responses/Ok"
 
+  /api/v1/chat/sessions/{session_id}/draft-threads:
+    get:
+      tags: [Chat]
+      summary: List the prompt-draft conversations of a webchat session
+      operationId: listChatDraftThreads
+      x-astrbot-scope: chat
+      parameters:
+        - name: session_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
   /api/v1/chat/host-directories:
     get:
       tags: [Chat]
@@ -14381,6 +14397,8 @@ components:
         selected_text:
           type: string
         side_chat:
+          type: boolean
+        draft:
           type: boolean
       additionalProperties: false
 

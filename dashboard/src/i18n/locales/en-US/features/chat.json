@@ -2834,5 +2834,33 @@
       "omitted": "Trimmed: over the total budget, {count} oldest messages dropped · original size {size}",
       "entry": "Trimmed: a single entry exceeded its cap · original size {size}"
     }
+  },
+  "draft": {
+    "mode": {
+      "switchLabel": "Chat / Draft mode",
+      "chat": "Chat",
+      "draft": "Draft",
+      "chatDescription": "Chat mode: talk to the current main session.",
+      "draftDescription": "Draft mode: turn rough input into a ready-to-send prompt in an isolated context without affecting the main conversation."
+    },
+    "selectLabel": "Select draft",
+    "empty": "No drafts yet",
+    "untitled": "New draft",
+    "new": "New draft",
+    "delete": "Delete draft",
+    "streamingHint": "Toggle streaming",
+    "streamingOn": "Streaming",
+    "streamingOff": "Non-streaming",
+    "emptyThread": "Describe the task you want to accomplish and I will turn it into a ready-to-send prompt.",
+    "fillHint": "Fill the input box (Alt+Enter)",
+    "fill": "Fill input",
+    "copy": "Copy",
+    "copied": "Copied",
+    "placeholder": "Describe the task you want to accomplish…",
+    "selectionFailed": "Failed to save the draft model selection",
+    "createFailed": "Failed to create draft",
+    "loadFailed": "Failed to load drafts",
+    "confirmDelete": "Delete this draft? This action cannot be undone.",
+    "deleteFailed": "Failed to delete draft"
   }
 }

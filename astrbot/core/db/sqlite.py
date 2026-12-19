@@ -250,6 +250,7 @@ class SQLiteDatabase(BaseDatabase):
             await self._ensure_persona_custom_error_message_column(conn)
             await self._ensure_platform_message_history_checkpoint_column(conn)
             await self._ensure_platform_session_columns(conn)
+            await self._ensure_webchat_thread_columns(conn)
             await self._ensure_chatui_project_workspace_columns(conn)
             inbox_columns = {
                 row[1]
@@ -746,6 +747,19 @@ class SQLiteDatabase(BaseDatabase):
         if "star_color" not in columns:
             await conn.execute(
                 text("ALTER TABLE platform_sessions ADD COLUMN star_color VARCHAR(16)")
+            )
+
+    async def _ensure_webchat_thread_columns(self, conn) -> None:
+        """Ensure webchat_threads has the thread-purpose kind column."""
+        result = await conn.execute(text("PRAGMA table_info(webchat_threads)"))
+        columns = {row[1] for row in result.fetchall()}
+
+        if "kind" not in columns:
+            await conn.execute(
+                text(
+                    "ALTER TABLE webchat_threads "
+                    "ADD COLUMN kind VARCHAR(16) NOT NULL DEFAULT 'side'"
+                )
             )
 
     async def _ensure_chatui_project_workspace_columns(self, conn) -> None:
@@ -1780,6 +1794,7 @@ class SQLiteDatabase(BaseDatabase):
         parent_message_id: int,
         base_checkpoint_id: str,
         selected_text: str,
+        kind: str = "side",
     ) -> WebChatThread:
         """Create a WebChat side thread."""
         async with self.get_db() as session:
@@ -1791,6 +1806,7 @@ class SQLiteDatabase(BaseDatabase):
                     parent_message_id=parent_message_id,
                     base_checkpoint_id=base_checkpoint_id,
                     selected_text=selected_text,
+                    kind=kind,
                 )
                 session.add(thread)
                 await session.flush()

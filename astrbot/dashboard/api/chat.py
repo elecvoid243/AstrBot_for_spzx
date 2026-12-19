@@ -2090,6 +2090,15 @@ async def list_chat_side_threads(
     return await _run(lambda: service.list_side_threads(auth.username, session_id))
 
 
+@router.get("/chat/sessions/{session_id}/draft-threads")
+async def list_chat_draft_threads(
+    session_id: str,
+    auth: AuthContext = Depends(require_chat_scope),
+    service: ChatService = Depends(get_service),
+):
+    return await _run(lambda: service.list_draft_threads(auth.username, session_id))
+
+
 @router.post("/chat/threads/{thread_id}/stop")
 async def stop_chat_thread(
     thread_id: str,

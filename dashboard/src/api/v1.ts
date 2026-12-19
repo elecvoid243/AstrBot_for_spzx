@@ -1346,6 +1346,11 @@ export const chatApi = {
       openApiV1.listChatSideThreads({ path: { session_id: sessionId } }),
     );
   },
+  listDraftThreads(sessionId: string) {
+    return typed<any>(
+      openApiV1.listChatDraftThreads({ path: { session_id: sessionId } }),
+    );
+  },
   stopThread(threadId: string) {
     return typed<any>(
       openApiV1.stopChatThread({ path: { thread_id: threadId } }),

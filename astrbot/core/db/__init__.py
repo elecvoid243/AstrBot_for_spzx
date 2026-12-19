@@ -391,6 +391,7 @@ class BaseDatabase(abc.ABC):
         parent_message_id: int,
         base_checkpoint_id: str,
         selected_text: str,
+        kind: str = "side",
     ) -> WebChatThread:
         """Create a WebChat side thread."""
         ...

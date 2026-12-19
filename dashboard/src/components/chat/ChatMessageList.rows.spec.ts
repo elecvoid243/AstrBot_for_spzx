@@ -1,6 +1,9 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { createPinia } from "pinia";
 import { mount } from "@vue/test-utils";
 import { nextTick, reactive } from "vue";
+import { parse } from "vue/compiler-sfc";
 import { expect, it, vi } from "vitest";
 import type { ChatRecord } from "@/composables/useMessages";
 import ChatMessageList from "./ChatMessageList.vue";
@@ -64,6 +67,20 @@ it("shows a live timer below the newest message while the agent runs", async () 
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("keeps the run timer capsule on the chat body font size", () => {
+  const source = readFileSync(
+    resolve("src/components/chat/ChatMessageList.vue"),
+    "utf8",
+  );
+  const styles = parse(source)
+    .descriptor.styles.map((style) => style.content)
+    .join("\n");
+
+  expect(styles).toMatch(
+    /\.run-timer-pill\s*\{[^}]*font-size:\s*var\(--chat-body-font-size/,
+  );
 });
 
 it("marks only reasoning blocks with later content while streaming", async () => {

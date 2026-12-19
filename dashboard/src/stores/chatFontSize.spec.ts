@@ -21,20 +21,34 @@ describe("chat font size store", () => {
   });
 
   it("restores a saved size inside the supported range", () => {
-    localStorage.setItem(CHAT_FONT_SIZE_STORAGE_KEY, "20");
+    localStorage.setItem(CHAT_FONT_SIZE_STORAGE_KEY, "16");
     setActivePinia(createPinia());
 
-    expect(useChatFontSizeStore().fontSize).toBe(20);
+    expect(useChatFontSizeStore().fontSize).toBe(16);
     expect(useChatFontSizeStore().fontSize).not.toBe(CHAT_FONT_SIZE_DEFAULT);
   });
 
-  it.each(["", "abc", "11", "25", "14.5", "1e2"])(
+  it.each(["", "abc", "14.5", "1e2"])(
     "ignores an invalid stored value (%s)",
     (value) => {
       localStorage.setItem(CHAT_FONT_SIZE_STORAGE_KEY, value);
       setActivePinia(createPinia());
 
       expect(useChatFontSizeStore().fontSize).toBe(CHAT_FONT_SIZE_DEFAULT);
+    },
+  );
+
+  it.each([
+    ["11", CHAT_FONT_SIZE_MIN],
+    ["25", CHAT_FONT_SIZE_MAX],
+    ["20", CHAT_FONT_SIZE_MAX],
+  ])(
+    "clamps a stored size saved under an older range (%s)",
+    (value, expected) => {
+      localStorage.setItem(CHAT_FONT_SIZE_STORAGE_KEY, value);
+      setActivePinia(createPinia());
+
+      expect(useChatFontSizeStore().fontSize).toBe(expected);
     },
   );
 

@@ -52,9 +52,9 @@ describe("ChatFontSizeMenuItem", () => {
     expect(inputValue(input)).toBe("18");
     expect(input.attributes("type")).toBe("number");
     expect(input.attributes("min")).toBe("12");
-    expect(input.attributes("max")).toBe("24");
+    expect(input.attributes("max")).toBe("18");
     expect(input.attributes("step")).toBe("1");
-    expect(hint.text()).toContain("范围 12–24 px");
+    expect(hint.text()).toContain("范围 12–18 px");
     wrapper.unmount();
   });
 
@@ -63,13 +63,13 @@ describe("ChatFontSizeMenuItem", () => {
     const store = useChatFontSizeStore();
     const input = wrapper.get('[data-test="chat-font-size-input"]');
 
-    await input.setValue("20");
+    await input.setValue("16");
 
-    expect(store.fontSize).toBe(20);
-    expect(localStorage.getItem(CHAT_FONT_SIZE_STORAGE_KEY)).toBe("20");
+    expect(store.fontSize).toBe(16);
+    expect(localStorage.getItem(CHAT_FONT_SIZE_STORAGE_KEY)).toBe("16");
     expect(input.attributes("aria-invalid")).toBeUndefined();
     expect(wrapper.get('[data-test="chat-font-size-hint"]').text()).toContain(
-      "范围 12–24 px",
+      "范围 12–18 px",
     );
     wrapper.unmount();
   });
@@ -84,16 +84,16 @@ describe("ChatFontSizeMenuItem", () => {
     expect(store.fontSize).toBe(14);
     expect(localStorage.getItem(CHAT_FONT_SIZE_STORAGE_KEY)).toBeNull();
     expect(input.attributes("aria-invalid")).toBe("true");
-    expect(hint.text()).toContain("请输入 12–24 的整数");
+    expect(hint.text()).toContain("请输入 12–18 的整数");
 
-    await input.setValue("25");
+    await input.setValue("19");
     expect(store.fontSize).toBe(14);
     expect(localStorage.getItem(CHAT_FONT_SIZE_STORAGE_KEY)).toBeNull();
 
     await input.trigger("blur");
     expect(inputValue(input)).toBe("14");
     expect(input.attributes("aria-invalid")).toBeUndefined();
-    expect(hint.text()).toContain("范围 12–24 px");
+    expect(hint.text()).toContain("范围 12–18 px");
     wrapper.unmount();
   });
 
@@ -105,8 +105,8 @@ describe("ChatFontSizeMenuItem", () => {
     await input.setValue("2");
     expect(input.attributes("aria-invalid")).toBe("true");
 
-    await input.setValue("24");
-    expect(store.fontSize).toBe(24);
+    await input.setValue("18");
+    expect(store.fontSize).toBe(18);
     expect(input.attributes("aria-invalid")).toBeUndefined();
     wrapper.unmount();
   });
@@ -122,7 +122,7 @@ describe("ChatFontSizeMenuItem", () => {
     expect(inputValue(input)).toBe("14");
     expect(input.attributes("aria-invalid")).toBeUndefined();
     expect(wrapper.find('[data-test="chat-font-size-hint"]').text()).toContain(
-      "范围 12–24 px",
+      "范围 12–18 px",
     );
     wrapper.unmount();
   });

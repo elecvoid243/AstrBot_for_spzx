@@ -1,15 +1,18 @@
 import { defineStore } from "pinia";
 
 export const CHAT_FONT_SIZE_MIN = 12;
-export const CHAT_FONT_SIZE_MAX = 24;
+export const CHAT_FONT_SIZE_MAX = 18;
 export const CHAT_FONT_SIZE_DEFAULT = 14;
 export const CHAT_FONT_SIZE_STORAGE_KEY = "chatui.fontSize";
 
 /**
  * Read the browser-local chat font size.
  *
- * Invalid or out-of-range stored values fall back to the default so a bad
- * value can never leave the chat with an unreadable layout.
+ * A stored whole number is clamped into the supported range, so a size saved
+ * under an older, wider range keeps the reader's intent instead of silently
+ * dropping back to the default. Any value that is not a plain integer falls
+ * back to the default, so a bad value can never leave the chat with an
+ * unreadable layout.
  *
  * Returns:
  *   The stored integer font size in CSS pixels.
@@ -17,15 +20,12 @@ export const CHAT_FONT_SIZE_STORAGE_KEY = "chatui.fontSize";
 function readFontSize(): number {
   try {
     if (typeof localStorage === "undefined") return CHAT_FONT_SIZE_DEFAULT;
-    const raw = localStorage.getItem(CHAT_FONT_SIZE_STORAGE_KEY);
-    const value = Number(raw);
-    if (
-      raw !== null &&
-      Number.isInteger(value) &&
-      value >= CHAT_FONT_SIZE_MIN &&
-      value <= CHAT_FONT_SIZE_MAX
-    ) {
-      return value;
+    const raw = localStorage.getItem(CHAT_FONT_SIZE_STORAGE_KEY)?.trim();
+    if (raw && /^\d+$/.test(raw)) {
+      return Math.min(
+        Math.max(Number(raw), CHAT_FONT_SIZE_MIN),
+        CHAT_FONT_SIZE_MAX,
+      );
     }
   } catch {
     // Storage may be unavailable in restricted browsing contexts.

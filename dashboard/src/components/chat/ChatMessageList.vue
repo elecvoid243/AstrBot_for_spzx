@@ -2990,7 +2990,9 @@ function formatDuration(seconds: number) {
 
 /* Live run timer: the same quiet capsule language as the completed-work
    pill below, parked on the line after the newest message so the elapsed
-   time stays visible for the whole turn. */
+   time stays visible for the whole turn. The capsule rides the chat body
+   font size, so it never reads as a different size than the reply it
+   reports on. */
 .run-timer-row {
   display: flex;
   min-width: 0;
@@ -3004,13 +3006,15 @@ function formatDuration(seconds: number) {
   align-items: center;
   gap: 7px;
   max-width: 100%;
-  height: 28px;
+  min-height: 28px;
   padding: 0 12px 0 10px;
   border: 1px solid rgba(var(--v-theme-primary), 0.16);
   border-radius: 14px;
   background: rgba(var(--v-theme-primary), 0.06);
   color: rgba(var(--v-theme-on-surface), 0.62);
-  font-size: 0.875rem;
+  /* Same variable as the message body: the capsule follows the adjustable
+     chat text size instead of a fixed rem size. */
+  font-size: var(--chat-body-font-size, 0.9375rem);
   font-weight: 500;
   line-height: 1;
   letter-spacing: 0.01em;

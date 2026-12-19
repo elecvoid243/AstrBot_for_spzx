@@ -123,7 +123,7 @@ const reasoningTitle = computed(() =>
   reasoningActivityTitle(activityCounts.value, tm),
 );
 
-const LONG_THINK_LIMIT = 3000;
+const LONG_THINK_LIMIT = 2000;
 const hasLongThink = computed(() => {
   if (props.parts?.length) {
     return props.parts.some(

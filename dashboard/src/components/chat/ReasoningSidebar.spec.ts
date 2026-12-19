@@ -69,11 +69,11 @@ describe("reasoning sidebar scrolling", () => {
 
   it("wires the long-think limit and the header bulk actions", async () => {
     const { wrapper } = await mountSidebar({
-      parts: [{ type: "think", think: "x".repeat(3001) }],
+      parts: [{ type: "think", think: "x".repeat(2001) }],
     });
     expect(
       wrapper.getComponent({ name: "ReasoningTimeline" }).props("longThinkLimit"),
-    ).toBe(3000);
+    ).toBe(2000);
 
     const collapse = wrapper.get("[data-testid='reasoning-collapse-all']");
     const expand = wrapper.get("[data-testid='reasoning-expand-all']");

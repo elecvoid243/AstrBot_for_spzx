@@ -266,7 +266,7 @@ describe("ReasoningTimeline think live preview", () => {
 });
 
 describe("ReasoningTimeline long think folding", () => {
-    const LIMIT = 3000;
+    const LIMIT = 2000;
     const HEAD = `UNIQUE-HEAD ${"h".repeat(LIMIT - 12)}`;
     const LONG_THINK = `${HEAD}\nUNIQUE-TAIL-${"t".repeat(500)}`;
 

@@ -563,6 +563,8 @@ def _apply_local_env_tools(
     req: ProviderRequest,
     plugin_context: Context,
     umo: str,
+    *,
+    ptc_enabled: bool = False,
 ) -> None:
     if req.func_tool is None:
         req.func_tool = ToolSet()
@@ -582,9 +584,7 @@ def _apply_local_env_tools(
     shell_type = str(
         cfg.get("provider_settings", {}).get("computer_use_local_shell", "auto")
     )
-    req.system_prompt = (
-        f"{req.system_prompt or ''}\n{_build_local_mode_prompt(shell_type)}\n"
-    )
+    req.system_prompt = f"{req.system_prompt or ''}\n{_build_local_mode_prompt(shell_type, ptc_enabled=ptc_enabled)}\n"
 
 
 def _build_workspace_reminder(cwd: str, file_tool_mode: str) -> str:
@@ -610,7 +610,9 @@ def _build_workspace_reminder(cwd: str, file_tool_mode: str) -> str:
     )
 
 
-def _build_local_mode_prompt(shell_type: str = "auto") -> str:
+def _build_local_mode_prompt(
+    shell_type: str = "auto", *, ptc_enabled: bool = False
+) -> str:
     system_name = platform.system() or "Unknown"
     family = resolve_local_shell(shell_type).family
     if system_name.lower() != "windows":
@@ -646,6 +648,8 @@ def _build_local_mode_prompt(shell_type: str = "auto") -> str:
             "Use Windows PowerShell 5.1-compatible syntax and cmdlets; do not use "
             "PowerShell 7-only syntax or assume Unix commands like cat/ls/grep are available."
         )
+    if ptc_enabled:
+        return f"Current operating system: {system_name}. {shell_hint}"
     # On Windows a bare `python` is frequently not AstrBot's interpreter — the
     # Store stub exits successfully with no output — so name the real one and
     # point at the tool that already runs in it.
@@ -1655,6 +1659,8 @@ def _apply_sandbox_tools(
     config: MainAgentBuildConfig,
     req: ProviderRequest,
     session_id: str,
+    *,
+    ptc_enabled: bool = False,
 ) -> None:
     if req.func_tool is None:
         req.func_tool = ToolSet()
@@ -1737,8 +1743,12 @@ def _apply_sandbox_tools(
     if booter == "cua":
         req.system_prompt += (
             "\n[CUA Desktop Control]\n"
-            "Use `astrbot_execute_shell` with `background=true` to launch GUI apps. "
-            'Use Firefox for browser tasks, for example `firefox "https://example.com"`. '
+            + (
+                ""
+                if ptc_enabled
+                else "Use `astrbot_execute_shell` with `background=true` to launch GUI apps. "
+            )
+            + 'Use Firefox for browser tasks, for example `firefox "https://example.com"`. '
             "After each visible step, call `astrbot_cua_screenshot` with "
             "`send_to_user=true` and `return_image_to_llm=true` so the user can "
             "monitor progress. When typing, inspect the screenshot first and confirm "
@@ -1750,7 +1760,8 @@ def _apply_sandbox_tools(
         req.func_tool.add_tool(tool_mgr.get_builtin_tool(CuaMouseClickTool))
         req.func_tool.add_tool(tool_mgr.get_builtin_tool(CuaKeyboardTypeTool))
 
-    req.system_prompt = f"{req.system_prompt or ''}\n{SANDBOX_MODE_PROMPT}\n"
+    if not ptc_enabled:
+        req.system_prompt = f"{req.system_prompt or ''}\n{SANDBOX_MODE_PROMPT}\n"
 
 
 def _proactive_cron_job_tools(req: ProviderRequest, plugin_context: Context) -> None:
@@ -1789,12 +1800,15 @@ def _apply_context_tools(req: ProviderRequest, plugin_context: Context) -> None:
     _record_prompt_provenance(req, "context_tools", CONTEXT_TOOLS_SYSTEM_PROMPT)
 
 
-def _apply_todo_tools(req: ProviderRequest, plugin_context: Context) -> None:
+def _apply_todo_tools(
+    req: ProviderRequest, plugin_context: Context, *, ptc_enabled: bool = False
+) -> None:
     """Expose the builtin todo tool and the file-removal guidance.
 
     Args:
         req: The request being assembled.
         plugin_context: Plugin context owning the builtin tool manager.
+        ptc_enabled: Defer removal guidance until the program tools are known.
     """
     if req.func_tool is None:
         req.func_tool = ToolSet()
@@ -1803,8 +1817,10 @@ def _apply_todo_tools(req: ProviderRequest, plugin_context: Context) -> None:
     if TODO_GUIDANCE_MARKER not in (req.system_prompt or ""):
         req.system_prompt = f"{req.system_prompt or ''}{TODO_GUIDANCE}"
         _record_prompt_provenance(req, "tool_guidance", TODO_GUIDANCE)
-    if req.func_tool.get_tool("astrbot_file_remove") is not None and (
-        FILE_REMOVE_GUIDANCE_MARKER not in (req.system_prompt or "")
+    if (
+        not ptc_enabled
+        and req.func_tool.get_tool("astrbot_file_remove") is not None
+        and (FILE_REMOVE_GUIDANCE_MARKER not in (req.system_prompt or ""))
     ):
         req.system_prompt = f"{req.system_prompt or ''}{FILE_REMOVE_GUIDANCE}"
         _record_prompt_provenance(req, "tool_guidance", FILE_REMOVE_GUIDANCE)
@@ -2343,11 +2359,20 @@ async def build_main_agent(
         req.conversation = await _get_session_conv(event, plugin_context)
         req.contexts = json.loads(req.conversation.history)
     for_discovery = config.tool_schema_mode == "tool_discovery"
-    if for_discovery and req.func_tool is not None:
+    ptc_enabled = (
+        config.tool_schema_mode in ("full", "tool_discovery")
+        and plugin_context.get_config(umo=event.unified_msg_origin)
+        .get("agent_runner", {})
+        .get("config", {})
+        .get("misc", {})
+        .get("ptc_enabled")
+        is True
+    )
+    if (for_discovery or ptc_enabled) and req.func_tool is not None:
         # A caller can reuse its tool set across requests with different modes.
         req.func_tool = copy.copy(req.func_tool)
         req.func_tool.tools = list(req.func_tool)
-        req.func_tool.for_discovery = True
+        req.func_tool.for_discovery = for_discovery
 
     # Agent collab: per-turn collaborative framing (roster/topic/roles) is
     # injected as a temp extra — visible to the provider this turn only,
@@ -2471,16 +2496,18 @@ async def build_main_agent(
         _apply_llm_safety_mode(config, req)
 
     if config.computer_use_runtime == "sandbox":
-        _apply_sandbox_tools(config, req, req.session_id)
+        _apply_sandbox_tools(config, req, req.session_id, ptc_enabled=ptc_enabled)
     elif config.computer_use_runtime == "local" and not isinstance(
         event.run_workspace, PlatformWorkspaceDenied
     ):
-        _apply_local_env_tools(req, plugin_context, event.unified_msg_origin)
+        _apply_local_env_tools(
+            req, plugin_context, event.unified_msg_origin, ptc_enabled=ptc_enabled
+        )
 
     if config.context_limit_reached_strategy == "token_budget":
         _apply_context_tools(req, plugin_context)
 
-    _apply_todo_tools(req, plugin_context)
+    _apply_todo_tools(req, plugin_context, ptc_enabled=ptc_enabled)
 
     agent_runner = AgentRunner()
     astr_agent_ctx = AstrAgentContext(
@@ -2573,7 +2600,13 @@ async def build_main_agent(
         # carries the current path.
         selected = event.run_workspace
         workspace_reminder = (
-            _build_workspace_reminder(str(selected.cwd), resolve_file_tool_mode(cfg))
+            (
+                f"<system_reminder>Current workspace: `{selected.cwd}`. Prefer relative paths within the workspace.</system_reminder>"
+                if ptc_enabled
+                else _build_workspace_reminder(
+                    str(selected.cwd), resolve_file_tool_mode(cfg)
+                )
+            )
             if isinstance(selected, RunWorkspace)
             else "<system_reminder>Workspace unavailable. Local workspace operations are paused.</system_reminder>"
         )
@@ -2728,9 +2761,12 @@ async def build_main_agent(
         repeated_tool_notice_threshold=repeated_tool_notice_threshold,
         fallback_providers=fallback_providers,
         request_max_retries=config.request_max_retries,
+        ptc_enabled=ptc_enabled,
         tool_result_overflow_dir=(
             get_astrbot_system_tmp_path()
-            if req.func_tool and req.func_tool.get_tool("astrbot_file_read_tool")
+            if req.func_tool
+            and req.func_tool.get_tool("astrbot_file_read_tool")
+            and (not ptc_enabled or config.computer_use_runtime == "local")
             else None
         ),
         read_tool=(

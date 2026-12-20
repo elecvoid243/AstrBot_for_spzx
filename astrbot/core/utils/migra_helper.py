@@ -298,14 +298,12 @@ def _migrate_agent_runner_config(
     runner_config = agent_runner.get("config")
     if agent_runner.get("runner_type") == "local" and isinstance(runner_config, dict):
         misc_config = runner_config.setdefault("misc", {})
-        if (
-            isinstance(misc_config, dict)
-            and misc_config.get("tool_schema_mode") is None
-        ):
-            misc_config["tool_schema_mode"] = default_local_agent_runner["config"][
-                "misc"
-            ]["tool_schema_mode"]
-            changed = True
+        if isinstance(misc_config, dict):
+            defaults = default_local_agent_runner["config"]["misc"]
+            for key in ("tool_schema_mode", "ptc_enabled"):
+                if misc_config.get(key) is None:
+                    misc_config[key] = defaults[key]
+                    changed = True
 
     if not isinstance(config_version, int) or config_version < 4:
         # Apply the step-limit upgrade once so later user edits remain authoritative.

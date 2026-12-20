@@ -31,3 +31,13 @@ Repository: [AstrBotDevs/AstrBot-desktop](https://github.com/AstrBotDevs/AstrBot
 - Desktop client: focuses on an out-of-the-box GUI experience.
 - Launcher deployment: focuses on automated script-based startup, suitable for users who prefer a traditional deployment workflow.
 - See [Launcher Deployment](/en/deploy/astrbot/launcher).
+
+## PTC
+
+The [desktop build](https://github.com/AstrBotDevs/AstrBot-desktop/blob/main/scripts/backend/build-backend.mjs) installs dependencies from the core’s `requirements.txt`. Choose a build with a PTC-capable core. Copy `scripts/smoke_ptc.py` from the matching core checkout to a temporary directory. Run the command below from the bundled backend app directory using its bundled Python. Replace `SCRIPT` with the full path to the temporary script. The system Python cannot verify the bundled V8 installation.
+
+```bash
+python -c "import runpy; runpy.run_path(r'SCRIPT', run_name='__main__')"
+```
+
+[PTC first read and troubleshooting](./cli#ptc)

@@ -22,3 +22,9 @@ AstrBot requires Python 3.12 or later. Use `--python 3.12` to ensure that `uv` c
 uv tool install astrbot --python 3.12
 astrbot
 ```
+
+## PTC
+
+AstrBot wheels with PTC declare a dependency on `mini-racer`. Verify the first read in the uv tool environment.
+
+[PTC first read and troubleshooting](./cli#ptc)

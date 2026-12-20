@@ -88,6 +88,7 @@ async def _persist_bot_reply_if_orphan(
             "context_compression",
             "llm_request_injections",
             "llm_request_snapshots",
+            "ptc_trace",
         ):
             return
         owned_session = await db_helper.get_platform_session_by_id(cid)

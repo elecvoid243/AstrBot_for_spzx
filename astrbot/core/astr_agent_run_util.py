@@ -3,6 +3,7 @@ import re
 import time
 import traceback
 from collections.abc import AsyncGenerator
+from contextlib import aclosing
 
 from astrbot.core import logger
 from astrbot.core.agent.message import Message
@@ -176,6 +177,7 @@ async def run_agent(
                     )
                 )
 
+        continuing = False
         stop_watcher = asyncio.create_task(
             _watch_agent_stop_signal(agent_runner, astr_event),
         )
@@ -378,6 +380,7 @@ async def run_agent(
                 # A revoked model wait did not complete a round. Keep this slot,
                 # including the last denial recovery slot, until handback or stop.
                 step_idx -= 1
+            continuing = step_idx < max_step + 1 + MAX_STEP_DENIED_RECOVERY_ROUNDS
 
         except Exception as e:
             if "stop_watcher" in locals() and not stop_watcher.done():
@@ -424,6 +427,9 @@ async def run_agent(
             else:
                 astr_event.set_result(MessageEventResult().message(err_msg))
             return
+        finally:
+            if not continuing and isinstance(agent_runner, ToolLoopAgentRunner):
+                await agent_runner.close_ptc()
 
 
 async def _watch_agent_stop_signal(agent_runner: AgentRunner, astr_event) -> None:
@@ -458,16 +464,19 @@ async def run_live_agent(
     """
     # 如果没有 TTS Provider，直接发送文本
     if not tts_provider:
-        async for chain in run_agent(
-            agent_runner,
-            max_step=max_step,
-            show_tool_use=show_tool_use,
-            show_tool_call_result=show_tool_call_result,
-            stream_to_general=False,
-            show_reasoning=show_reasoning,
-            buffer_intermediate_messages=buffer_intermediate_messages,
-        ):
-            yield chain
+        async with aclosing(
+            run_agent(
+                agent_runner,
+                max_step=max_step,
+                show_tool_use=show_tool_use,
+                show_tool_call_result=show_tool_call_result,
+                stream_to_general=False,
+                show_reasoning=show_reasoning,
+                buffer_intermediate_messages=buffer_intermediate_messages,
+            )
+        ) as chains:
+            async for chain in chains:
+                yield chain
         return
 
     support_stream = tts_provider.support_stream()

@@ -89,3 +89,22 @@ python main.py
 
 
 接下来，你需要部署任何一个消息平台，才能够实现在消息平台上使用 AstrBot。
+
+## PTC
+
+程序化工具调用（PTC）使用 `mini-racer` 随附的 V8。源码安装请在项目根目录运行 `uv sync`，或在运行 AstrBot 的环境中运行 `python -m pip install -r requirements.txt`。安装阶段需要取得依赖。首次执行 `run_code` 时才启动 V8 子进程，无需再下载引擎。关闭 PTC 后普通文件读取不启动 V8。
+
+[mini-racer 0.14.1 的预编译包](https://pypi.org/project/mini-racer/0.14.1/#files)覆盖 Windows、macOS 和 Linux 的 x86-64 与 ARM64。Linux 包要求 glibc 2.27+ 或 musl 1.2+。请按 Python 解释器的架构选择，其他 AstrBot 依赖和桌面安装包也须支持该平台。
+
+### 验证首次读取
+
+在对应版本的源码根目录执行以下命令。测试使用离线 Provider 和临时工作区，不需要模型密钥，不改动现有配置。应依次看到普通读取、`run_code`、普通读取三条 `PASS`。
+
+```bash
+uv run --offline --no-sync python -m scripts.smoke_ptc
+```
+
+验证已安装的 wheel 时，将 `scripts/smoke_ptc.py` 复制到源码目录之外，用安装 AstrBot 的 Python 执行它。检查输出的 AstrBot 路径，避免误测本地源码。
+
+- 若看不到 `run_code`，检查是否使用本地 Agent Runner、选择 Full 或工具发现、开启 PTC，并确认本次请求至少有一个获准的 PTC 工具。
+- 若出现 `mini-racer is unavailable`，用同一解释器运行 `python -c "import py_mini_racer; print(py_mini_racer.__file__)"`。缺包时重新同步项目依赖。若子进程意外退出，请检查平台架构、原生库和子进程启动权限。镜像或桌面版请更新对应发行包。在修复前，手动关闭 PTC 可恢复普通工具入口。

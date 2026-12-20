@@ -764,6 +764,18 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                     continue
                 registered_tool = tool_mgr.get_func(tool_name_or_obj)
                 if registered_tool and registered_tool.active:
+                    # The registry uses the sandbox schema for both shell names.
+                    # PTC needs the local class for its runtime and result checks.
+                    if (
+                        runtime == "local"
+                        and type(registered_tool) is ExecuteShellTool
+                        and cfg.get("agent_runner", {})
+                        .get("config", {})
+                        .get("misc", {})
+                        .get("ptc_enabled")
+                        is True
+                    ):
+                        registered_tool = runtime_computer_tools[tool_name_or_obj]
                     toolset.add_tool(registered_tool)
                     continue
                 runtime_tool = runtime_computer_tools.get(tool_name_or_obj)
@@ -982,6 +994,11 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
 
         config = ctx.get_config(umo=event.unified_msg_origin)
         prov_settings: dict = config.get("provider_settings", {})
+        ptc_enabled = config.get("agent_runner", {}).get("config", {}).get(
+            "misc", {}
+        ).get("ptc_enabled") is True and getattr(
+            main_runner, "tool_schema_mode", "full"
+        ) in ("full", "tool_discovery")
 
         # Build the subagent's own instruction block once. Fork mode reuses it
         # as the appended user message; normal mode uses it as the system prompt.
@@ -1371,6 +1388,8 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             next_images=None,
             next_content=None,
             next_tools=None,
+            next_agent_tools=tool.agent.tools,
+            next_ptc_enabled=ptc_enabled,
             next_schema_mode=None,
         ):
             nonlocal previous_discovery_summary
@@ -1385,6 +1404,32 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             schema_mode = (
                 subagent_schema_mode if next_event is None else next_schema_mode
             )
+            registrations = toolset if next_event is None else next_tools
+            ptc_options = {}
+            if registrations:
+                from astrbot.core.ptc.tool import RunCodeTool
+
+                inherited = registrations.get_tool("run_code")
+                if next_ptc_enabled or isinstance(inherited, RunCodeTool):
+                    # Never project in place on the parent's or continuation's set.
+                    registrations = copy(registrations)
+                    registrations.tools = list(registrations)
+                    ptc_options["ptc_enabled"] = True
+                    if isinstance(inherited, RunCodeTool):
+                        registrations.remove_tool("run_code")
+                        ptc_options["ptc_fork_entry"] = inherited
+                        assigned = cls._build_handoff_toolset(
+                            run_context,
+                            next_agent_tools,
+                            for_discovery=schema_mode == "tool_discovery",
+                        )
+                        # A plugin with the same name cannot grant a builtin.
+                        for builtin in inherited.tools.values():
+                            candidate = (
+                                assigned.get_tool(builtin.name) if assigned else None
+                            )
+                            if type(candidate) is type(builtin) and builtin.active:
+                                registrations.tools.append(candidate)
             result = await ctx.tool_loop_agent(
                 event=next_event or event,
                 chat_provider_id=next_provider_id or prov_id,
@@ -1393,7 +1438,8 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                 system_prompt=""
                 if next_history and next_history[0].get("role") == "system"
                 else system_prompt,
-                tools=toolset if next_event is None else next_tools,
+                tools=registrations,
+                **ptc_options,
                 contexts=next_history if next_event else contexts,
                 max_steps=agent_max_step,
                 tool_call_timeout=tool_call_timeout,
@@ -1557,9 +1603,22 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                     if next_schema_mode not in TOOL_SCHEMA_MODES:
                         next_schema_mode = "full"
                     next_for_discovery = next_schema_mode == "tool_discovery"
+                    next_ptc_enabled = (
+                        next_schema_mode in ("full", "tool_discovery")
+                        and profile.get("agent_runner", {})
+                        .get("config", {})
+                        .get("misc", {})
+                        .get("ptc_enabled")
+                        is True
+                    )
                     next_tools = toolset
-                    if next_for_discovery != for_discovery or (
-                        next_for_discovery and not use_fork_context
+                    if (
+                        next_for_discovery != for_discovery
+                        or next_ptc_enabled != ptc_enabled
+                        or (
+                            (next_for_discovery or next_ptc_enabled)
+                            and not use_fork_context
+                        )
                     ):
                         policy_token = current_subagent_policy.set(latest)
                         try:
@@ -1577,6 +1636,8 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                         next_history=previous,
                         next_provider_id=next_provider_id,
                         next_tools=next_tools,
+                        next_agent_tools=next_agent_tools,
+                        next_ptc_enabled=next_ptc_enabled,
                         next_schema_mode=next_schema_mode,
                         next_images=[
                             part["path"]
@@ -2197,6 +2258,8 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         if awaitable is None:
             raise ValueError("Tool must have a valid handler or override 'run' method.")
 
+        from astrbot.core.ptc.tool import RunCodeTool
+
         effective_timeout = tool_call_timeout or run_context.tool_call_timeout
         from astrbot.builtin_stars.session_messages.tools import WaitForChatMessageTool
         from astrbot.builtin_stars.session_messages.wait_sessions import (
@@ -2229,7 +2292,8 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                 timeout: float | None = None
                 try:
                     if (
-                        tool.name in run_context.tool_call_timeout_exclude
+                        isinstance(tool, RunCodeTool)
+                        or tool.name in run_context.tool_call_timeout_exclude
                         or waiting_for_members
                         or isinstance(
                             getattr(tool, "_wrapped", tool),
@@ -2275,6 +2339,11 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                                     )
                         yield None
                 except asyncio.TimeoutError:
+                    from astrbot.core.ptc.result import current_subcall
+
+                    if (subcall := current_subcall.get()) is not None:
+                        subcall.error = "TIMEOUT"
+                        return
                     timeout_text = f"{timeout:g}" if timeout is not None else "None"
                     raise Exception(
                         f"tool {tool.name} execution timeout after {timeout_text} seconds.",

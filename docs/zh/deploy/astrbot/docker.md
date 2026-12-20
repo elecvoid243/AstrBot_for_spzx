@@ -172,3 +172,13 @@ AstrBot 的 HTTP 代理在 WebUI：`设置 → 网络 → 代理与依赖源 →
 AstrBot 与代理在同一 Docker 网络时，用容器名，例如 `http://clash:7890`。
 
 Clash 一类软件常见 HTTP `7890`、SOCKS `7891`，按实际协议写 `http://` 或 `socks5://`。请确认代理端口已映射到宿主机，且不是只绑在 `127.0.0.1`（写成 `127.0.0.1:7890:7890` 时，其他容器从网关进不去）。
+
+## PTC
+
+本仓库的 Dockerfile 在构建时从 `pyproject.toml` 导出并安装依赖。将 `IMAGE` 替换为待验镜像，在不挂载数据目录的情况下验证断网首次读取。
+
+```bash
+docker run --rm --network none IMAGE python -m scripts.smoke_ptc
+```
+
+[PTC 首次读取与排障](./cli#ptc)

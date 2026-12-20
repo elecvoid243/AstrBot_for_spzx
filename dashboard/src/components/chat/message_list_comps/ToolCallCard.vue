@@ -1,5 +1,17 @@
 <template>
-  <div class="tool-call-card" :class="{ expanded: isExpanded, 'session-call': session }">
+  <PtcTraceCard
+    v-if="toolCall.ptc"
+    v-model:expanded="isExpanded"
+    :tool-call="toolCall"
+    :inert="inert"
+    :active="isActive"
+    :is-dark="isDark"
+    :duration="toolCallDuration"
+    :output="resolvedResult || toolCall.result || resultPreview"
+    :loading="resultLoading"
+    :error="resultError"
+  />
+  <div v-else class="tool-call-card" :class="{ expanded: isExpanded, 'session-call': session }">
     <button
       class="tool-call-header"
       type="button"
@@ -199,6 +211,7 @@ import {
   APPLY_PATCH_TOOL_NAME,
 } from "@/utils/fileChangeTool";
 import DiffPreview from "./DiffPreview.vue";
+import PtcTraceCard from "./PtcTraceCard.vue";
 import ToolResultView from "./ToolResultView.vue";
 import SessionActivity from "./SessionActivity.vue";
 import { progressLabel, sessionActivity, sessionDestinations, sessionTools, withoutFollowUps } from "../sessionActivity";
@@ -456,8 +469,12 @@ const editToolSummary = computed(() => editToolParsed.value?.summary ?? "");
 // ── Duration ──────────────────────────────────────────────────
 
 const toolCallDuration = computed(() => {
-  if (props.toolCall.status === "interrupted") return tm("toolStatus.interrupted");
+  if (props.toolCall.ptc?.finished_ts) {
+    return formatDuration(Number(props.toolCall.ptc.finished_ts) - Number(props.toolCall.ts));
+  }
+  if (props.toolCall.status === "interrupted" && !props.toolCall.ptc) return tm("toolStatus.interrupted");
   if (!props.toolCall.finished_ts && !isRunning.value) {
+    if (props.toolCall.ptc) return "";
     return tm(
       props.toolCall.result === undefined && !props.toolCall.result_ref
         ? "toolStatus.interrupted"

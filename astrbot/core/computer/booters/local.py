@@ -41,7 +41,7 @@ from ..process_sandbox.base import (
     SandboxSpec,
 )
 from .base import ComputerBooter
-from .shipyard_search_file_util import _truncate_long_lines
+from .shipyard_search_file_util import _truncate_long_lines, decode_search_records
 
 _BLOCKED_COMMAND_PATTERNS = [
     " rm -rf ",
@@ -596,6 +596,7 @@ def _scan_file_with_encoding(
     after_context: int,
     before_context: int,
     include_path: bool,
+    records: list[dict] | None = None,
 ) -> str:
     """Search one non-UTF-8 text file with Python and format rg-like output."""
     try:
@@ -628,6 +629,16 @@ def _scan_file_with_encoding(
             chunks.append("--\n")
         for index in range(start, end):
             body = lines[index].rstrip("\r\n")
+            if records is not None:
+                records.append(
+                    {
+                        "path": str(file_path),
+                        "line": index + 1,
+                        "text": body,
+                        "context": index not in matches,
+                    }
+                )
+                continue
             if include_path:
                 separator = ":" if index in matches else "-"
                 prefix = f"{file_path}{separator}{index + 1}{separator}"
@@ -1978,10 +1989,11 @@ class LocalPythonComponent(PythonComponent):
                 stdout = "" if silent else _decode_shell_output(out)
                 stderr = _decode_shell_output(err) if process.returncode != 0 else ""
                 return {
+                    **({"success": False} if process.returncode and not stderr else {}),
                     "data": {
                         "output": {"text": stdout, "images": []},
                         "error": stderr,
-                    }
+                    },
                 }
             finally:
                 if tracked is not None and process is not None and process in tracked:
@@ -2072,10 +2084,11 @@ class LocalPythonComponent(PythonComponent):
         stdout = "" if silent else text
         stderr = text if returncode != 0 else ""
         return {
+            **({"success": False} if returncode and not stderr else {}),
             "data": {
                 "output": {"text": stdout, "images": []},
                 "error": stderr,
-            }
+            },
         }
 
     async def terminate_owner_processes(self, owner_id: str) -> None:
@@ -2159,6 +2172,7 @@ class LocalFileSystemComponent(FileSystemComponent):
         glob: str | None = None,
         after_context: int | None = None,
         before_context: int | None = None,
+        structured: bool = False,
     ) -> dict[str, Any]:
         def _run() -> dict[str, Any]:
             search_root = path or "."
@@ -2175,6 +2189,8 @@ class LocalFileSystemComponent(FileSystemComponent):
             before = before_context or 0
             include_path = not os.path.isfile(search_root)
 
+            records = [] if structured else None
+
             def _fallback_output() -> str:
                 # rg cannot transcode legacy encodings (GBK/Big5/Shift-JIS),
                 # so those files are decoded and searched here instead.
@@ -2187,18 +2203,32 @@ class LocalFileSystemComponent(FileSystemComponent):
                         after_context=after,
                         before_context=before,
                         include_path=include_path,
+                        records=records,
                     )
                     for file_path, encoding, bom_prefix in fallback_targets
                 )
 
-            if os.path.isfile(search_root) and fallback_targets:
-                # A single non-UTF-8 file is fully handled by the fallback;
-                # skipping rg avoids duplicate matches (rg prints no path for
-                # single-file searches, so output cannot be de-duplicated).
+            def _search_result(output: str, *, single_path: str | None = None) -> dict:
+                if records is not None:
+                    records.extend(
+                        row
+                        for row in decode_search_records(
+                            output, single_path=single_path
+                        )
+                        if not skip_paths
+                        or os.path.normcase(os.path.abspath(row["path"]))
+                        not in skip_paths
+                    )
+                    _fallback_output()
+                    return {"success": True, "matches": records}
+                fast_output = _drop_lines_for_paths(output, skip_paths)
                 return {
                     "success": True,
-                    "content": _truncate_long_lines(_fallback_output()),
+                    "content": _truncate_long_lines(fast_output + _fallback_output()),
                 }
+
+            if not include_path and fallback_targets:
+                return _search_result("")
 
             if sys.version_info < (3, 14):
                 results = search(
@@ -2208,12 +2238,18 @@ class LocalFileSystemComponent(FileSystemComponent):
                     after_context=after_context,
                     before_context=before_context,
                     line_number=True,
+                    **(
+                        {
+                            "separator_field_match": "\0:",
+                            "separator_field_context": "\0-",
+                        }
+                        if structured
+                        else {}
+                    ),
                 )
-                fast_output = _drop_lines_for_paths("".join(results), skip_paths)
-                return {
-                    "success": True,
-                    "content": _truncate_long_lines(fast_output + _fallback_output()),
-                }
+                return _search_result(
+                    "".join(results), single_path=None if include_path else search_root
+                )
 
             rg_path = shutil.which("rg")
             if not rg_path:
@@ -2228,6 +2264,8 @@ class LocalFileSystemComponent(FileSystemComponent):
                 }
 
             command = [rg_path, "--color=never", "-n", "-e", pattern]
+            if structured:
+                command.extend(["-H", "-0"])
             if glob:
                 command.extend(["-g", glob])
             if after_context is not None:
@@ -2261,17 +2299,8 @@ class LocalFileSystemComponent(FileSystemComponent):
             stdout = _decode_bytes_with_fallback(
                 result.stdout, preferred_encoding="utf-8"
             )
-            if result.returncode == 0:
-                stdout = _drop_lines_for_paths(stdout, skip_paths)
-                return {
-                    "success": True,
-                    "content": _truncate_long_lines(stdout + _fallback_output()),
-                }
-            if result.returncode == 1:
-                return {
-                    "success": True,
-                    "content": _truncate_long_lines(_fallback_output()),
-                }
+            if result.returncode in (0, 1):
+                return _search_result(stdout if result.returncode == 0 else "")
 
             stderr = _decode_bytes_with_fallback(
                 result.stderr, preferred_encoding="utf-8"

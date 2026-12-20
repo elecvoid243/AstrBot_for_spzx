@@ -62,9 +62,14 @@ from astrbot.core.agent.tool import ToolExecResult
 from astrbot.core.agent_team_execution import current_team_execution
 from astrbot.core.astr_agent_context import AstrAgentContext
 from astrbot.core.computer.computer_client import get_booter
-from astrbot.core.computer.file_read_utils import read_file_tool_result
+from astrbot.core.computer.file_read_utils import (
+    EmptyRead,
+    FileReadError,
+    read_file_tool_result,
+)
 from astrbot.core.directory_instructions import collect_directory_instructions
 from astrbot.core.message.components import File, Image
+from astrbot.core.ptc.result import current_subcall
 from astrbot.core.tools import fs_access
 from astrbot.core.utils.astrbot_path import (
     get_astrbot_builtin_plugin_path,
@@ -498,6 +503,7 @@ class FileReadTool(FunctionTool):
         offset: int | None = None,
         limit: int | None = None,
     ) -> ToolExecResult:
+        subcall = current_subcall.get()
         local_env = is_local_runtime(context)
         restricted = _is_restricted_env(context)
         # In workspace mode, restricted reads also cover the extra + dynamic
@@ -528,6 +534,8 @@ class FileReadTool(FunctionTool):
             if not normalized_path:
                 raise ValueError("`path` must be a non-empty string.")
             if local_env and os.path.isdir(normalized_path):
+                if subcall:
+                    subcall.error = "IS_DIRECTORY"
                 return (
                     f"Error: '{normalized_path}' is a directory, not a file. "
                     "Use a file path instead, or use 'astrbot_execute_shell' to list directory contents."
@@ -552,18 +560,39 @@ class FileReadTool(FunctionTool):
                     else None
                 ),
             )
+            if subcall:
+                if isinstance(result, FileReadError):
+                    subcall.error = "READ_FAILED"
+                elif isinstance(result, str):
+                    subcall.value = {
+                        "content": "" if isinstance(result, EmptyRead) else result
+                    }
+                else:
+                    subcall.value = {"content": ""}
             if current_workspace_root is not None:
                 _, instructions = collect_directory_instructions(
                     context, current_workspace_root, [Path(normalized_path)]
                 )
                 if instructions:
+                    if subcall:
+                        subcall.notices.append(instructions)
                     if isinstance(result, str):
                         return instructions + result
                     result.content.append(TextContent(type="text", text=instructions))
             return result
         except PermissionError as exc:
+            if subcall:
+                subcall.error = "PERMISSION_DENIED"
             return f"Error: {exc}"
         except Exception as exc:
+            if subcall:
+                subcall.error = (
+                    "FILE_NOT_FOUND"
+                    if isinstance(exc, FileNotFoundError)
+                    else "INVALID_ARGUMENT"
+                    if isinstance(exc, ValueError)
+                    else "READ_FAILED"
+                )
             logger.error(f"Error reading file: {exc}")
             return f"Error reading file: {exc}"
 
@@ -609,7 +638,10 @@ class FileWriteTool(FunctionTool):
         content: str,
         encoding: str = "utf-8",
     ) -> ToolExecResult:
+        subcall = current_subcall.get()
         if fs_access.get_mode(context) is fs_access.FileAccessMode.READONLY:
+            if subcall:
+                subcall.error = "PERMISSION_DENIED"
             return _READONLY_WRITE_ERROR
         local_env = is_local_runtime(context)
         restricted, extra_write_roots = await _write_guard(context)
@@ -696,15 +728,25 @@ class FileWriteTool(FunctionTool):
                 encoding=encoding_name,
             )
             if not result.get("success", False):
+                if subcall:
+                    subcall.error = "WRITE_FAILED"
                 error_detail = str(result.get("error", "") or "").strip()
                 return (
                     "Error writing file: "
                     f"{error_detail or 'unknown filesystem write error'}"
                 )
+            kind = "created" if local_env and not existed_before else "write"
+            if subcall:
+                subcall.value = {
+                    "path": normalized_path,
+                    "kind": kind,
+                    "encoding": encoding_name,
+                    "backup_id": backup_id or None,
+                }
             _record_changed_file(
                 context,
                 normalized_path,
-                "created" if (local_env and not existed_before) else "write",
+                kind,
                 "local" if local_env else "sandbox",
                 backup_id,
             )
@@ -713,8 +755,18 @@ class FileWriteTool(FunctionTool):
                 + f"File written successfully: {normalized_path} (encoding: {encoding_name})"
             )
         except PermissionError as exc:
+            if subcall:
+                subcall.error = "PERMISSION_DENIED"
             return f"Error: {exc}"
         except Exception as exc:
+            if subcall:
+                subcall.error = (
+                    "FILE_NOT_FOUND"
+                    if isinstance(exc, FileNotFoundError)
+                    else "INVALID_ARGUMENT"
+                    if isinstance(exc, ValueError)
+                    else "WRITE_FAILED"
+                )
             logger.error(f"Error writing file: {exc}")
             return f"Error writing file: {exc}"
 
@@ -746,9 +798,15 @@ async def _sandbox_read_bytes(sb, path: str) -> bytes:
         raise OSError(
             f"Failed to read file in sandbox: {error or 'unknown read error'}"
         )
-    output = result.get("output", "")
+    # Shipyard returns rich output under data, while Neo also exposes stdout.
+    data = result.get("data")
+    output = data.get("output") if isinstance(data, dict) else None
+    if output is None:
+        output = result.get("output")
     if isinstance(output, dict):
-        output = output.get("text", "")
+        output = output.get("text")
+    if output is None:
+        raise OSError("Failed to read file in sandbox: missing output")
     b64_text = str(output).strip()
     return base64.b64decode(b64_text)
 
@@ -1013,7 +1071,10 @@ class FileEditTool(FunctionTool):
         list_history: bool = False,
         encoding: str | None = None,
     ) -> ToolExecResult:
+        subcall = current_subcall.get()
         if fs_access.get_mode(context) is fs_access.FileAccessMode.READONLY:
+            if subcall:
+                subcall.error = "PERMISSION_DENIED"
             return _READONLY_WRITE_ERROR
         umo = str(context.context.event.unified_msg_origin)
         local_env = is_local_runtime(context)
@@ -1093,8 +1154,18 @@ class FileEditTool(FunctionTool):
             )
 
         except PermissionError as exc:
+            if subcall:
+                subcall.error = "PERMISSION_DENIED"
             return f"Error: {exc}"
         except Exception as exc:
+            if subcall:
+                subcall.error = (
+                    "FILE_NOT_FOUND"
+                    if isinstance(exc, FileNotFoundError)
+                    else "INVALID_ARGUMENT"
+                    if isinstance(exc, ValueError)
+                    else "EDIT_FAILED"
+                )
             logger.error(f"Error editing file: {exc}")
             return f"Error editing file: {exc}"
 
@@ -1104,6 +1175,20 @@ class FileEditTool(FunctionTool):
         normalized_path: str,
     ) -> str:
         backups = await asyncio.to_thread(history_mgr.list_backups, normalized_path)
+        if subcall := current_subcall.get():
+            subcall.value = {
+                "mode": "history",
+                "path": normalized_path,
+                "backups": [
+                    {
+                        "id": entry.id,
+                        "timestamp": entry.timestamp,
+                        "size": entry.size,
+                        "diff_preview": entry.diff_preview or "",
+                    }
+                    for entry in backups
+                ],
+            }
         if not backups:
             return f"No edit history found for: {normalized_path}"
 
@@ -1177,6 +1262,12 @@ class FileEditTool(FunctionTool):
             # Write the backup content to restore the file
             await write_fn(backup_bytes)
 
+        if subcall := current_subcall.get():
+            subcall.value = {
+                "mode": "rollback",
+                "path": normalized_path,
+                "backup_id": entry.id,
+            }
         _record_changed_file(
             context,
             normalized_path,
@@ -1220,12 +1311,21 @@ class FileEditTool(FunctionTool):
             async def write_fn(data):
                 return await _sandbox_write_bytes(sb, normalized_path, data)
 
+        subcall = current_subcall.get()
         lock = get_file_lock(normalized_path)
         async with lock:
             # 1. Read original file content
             try:
                 raw_bytes = await read_fn()
             except OSError as exc:
+                if subcall:
+                    subcall.error = (
+                        "FILE_NOT_FOUND"
+                        if isinstance(exc, FileNotFoundError)
+                        else "PERMISSION_DENIED"
+                        if isinstance(exc, PermissionError)
+                        else "EDIT_FAILED"
+                    )
                 return f"Error editing file: {exc}"
 
             # 2. Validate edit first — no backup if edit would fail
@@ -1239,6 +1339,8 @@ class FileEditTool(FunctionTool):
                     encoding=encoding,
                 )
             except ValueError as exc:
+                if subcall:
+                    subcall.error = "EDIT_FAILED"
                 return f"Error editing file: {exc}"
 
             # 2.5. Python AST safety net: reject edits that turn a previously
@@ -1249,6 +1351,8 @@ class FileEditTool(FunctionTool):
                 old_error = _validate_python_ast(result.old_content)
                 new_error = _validate_python_ast(result.new_content)
                 if old_error is None and new_error is not None:
+                    if subcall:
+                        subcall.error = "INVALID_SYNTAX"
                     location = f"line {new_error.lineno}"
                     if new_error.offset is not None:
                         location += f", column {new_error.offset}"
@@ -1292,6 +1396,8 @@ class FileEditTool(FunctionTool):
             try:
                 await write_fn(write_bytes)
             except OSError as exc:
+                if subcall:
+                    subcall.error = "WRITE_FAILED"
                 return f"Error editing file: {exc}"
 
             _record_changed_file(
@@ -1302,6 +1408,15 @@ class FileEditTool(FunctionTool):
                 backup_entry.id if backup_entry else "",
             )
 
+        if subcall:
+            subcall.value = {
+                "mode": "edit",
+                "path": normalized_path,
+                "replacements": result.replacements,
+                "encoding": result.encoding,
+                "diff": result.diff,
+                "backup_id": backup_entry.id if backup_entry else None,
+            }
         return _format_result(
             normalized_path,
             result,
@@ -1485,8 +1600,11 @@ class GrepTool(FunctionTool):
         result_limit: int = 100,
         **kwargs,
     ) -> ToolExecResult:
+        subcall = current_subcall.get()
         normalized_pattern = pattern.strip()
         if not normalized_pattern:
+            if subcall:
+                subcall.error = "INVALID_ARGUMENT"
             return "Error: `pattern` must be a non-empty string."
 
         local_env = is_local_runtime(context)
@@ -1526,6 +1644,7 @@ class GrepTool(FunctionTool):
                 context.context.event.unified_msg_origin,
             )
             contents: list[str] = []
+            records = []
             for search_path in search_paths:
                 result = await sb.fs.search_files(
                     pattern=normalized_pattern,
@@ -1533,24 +1652,50 @@ class GrepTool(FunctionTool):
                     glob=glob,
                     after_context=after_context,
                     before_context=before_context,
+                    **({"structured": True} if subcall else {}),
                 )
                 if not result.get("success", False):
+                    if subcall:
+                        subcall.error = "SEARCH_FAILED"
                     error_detail = str(result.get("error", "") or "").strip()
                     logger.error("GrepTool search failed: %s", error_detail)
                     return (
                         "Error searching files: "
                         f"{error_detail or 'unknown filesystem search error'}"
                     )
+                if subcall:
+                    records.extend(result["matches"])
+                    continue
                 content = str(result.get("content", "") or "")
                 if content:
                     contents.append(content)
 
+            if subcall:
+                # Context merges adjacent lines into a single result group.
+                groups = 0
+                previous = None
+                for index, row in enumerate(records):
+                    if (
+                        not has_context
+                        or not previous
+                        or row["path"] != previous["path"]
+                        or row["line"] != previous["line"] + 1
+                    ):
+                        groups += 1
+                    if groups > result_limit:
+                        del records[index:]
+                        break
+                    previous = row
+                subcall.value = {"matches": records, "truncated": groups > result_limit}
+                return f"{len(records)} search lines"
             return self._apply_result_limit(
                 "".join(contents),
                 result_limit=result_limit,
                 has_context=has_context,
             )
         except PermissionError as exc:
+            if subcall:
+                subcall.error = "PERMISSION_DENIED"
             return f"Error: {exc}"
         except Exception as exc:
             logger.error(f"Error searching files: {exc}")
@@ -1891,17 +2036,24 @@ class FileRemoveTool(FunctionTool):
         confirm: bool = False,
         max_items: int = 50,
     ) -> ToolExecResult:
+        subcall = current_subcall.get()
         # 1. Empty path
         raw = "" if path is None else str(path)
         if not raw.strip():
+            if subcall:
+                subcall.error = "INVALID_ARGUMENT"
             return _json_result({"ok": False, "error": "路径为空"})
 
         # 2. Readonly (plan) mode rejects every write, deletes included.
         if fs_access.get_mode(context) is fs_access.FileAccessMode.READONLY:
+            if subcall:
+                subcall.error = "PERMISSION_DENIED"
             return _READONLY_WRITE_ERROR
 
         # 3. Deletion targets the host recycle bin: local runtime only.
         if not is_local_runtime(context):
+            if subcall:
+                subcall.error = "PERMISSION_DENIED"
             return _json_result(
                 {"ok": False, "error": "astrbot_file_remove 仅支持 local 运行时"}
             )
@@ -1909,8 +2061,12 @@ class FileRemoveTool(FunctionTool):
         # 4. Path traversal / UNC / extended-length rejection (before touching
         #    the filesystem, so probing never learns anything).
         if ".." in raw.replace("\\", "/").split("/"):
+            if subcall:
+                subcall.error = "PERMISSION_DENIED"
             return _json_result({"ok": False, "error": "路径包含 .. 穿越，已被拒绝"})
         if raw.startswith("\\\\") or raw.startswith("//"):
+            if subcall:
+                subcall.error = "PERMISSION_DENIED"
             return _json_result(
                 {"ok": False, "error": "UNC 路径（\\\\server\\share）已被拒绝"}
             )
@@ -1935,6 +2091,8 @@ class FileRemoveTool(FunctionTool):
                 current_workspace_root=current_workspace_root,
             )
         except Exception as exc:
+            if subcall:
+                subcall.error = "PERMISSION_DENIED"
             return _json_result({"ok": False, "error": f"路径解析失败: {exc}"})
 
         resolved_path = Path(resolved)
@@ -1947,6 +2105,8 @@ class FileRemoveTool(FunctionTool):
         #    protected path can never be discovered by trial and error.
         blocked = _is_forbidden_path(resolved_path)
         if blocked:
+            if subcall:
+                subcall.error = "PERMISSION_DENIED"
             return _json_result(
                 _remove_proposal(
                     False,
@@ -1961,6 +2121,8 @@ class FileRemoveTool(FunctionTool):
             resolved_path, self._user_blacklist(context)
         )
         if user_blocked:
+            if subcall:
+                subcall.error = "PERMISSION_DENIED"
             return _json_result(
                 _remove_proposal(
                     False,
@@ -1983,6 +2145,8 @@ class FileRemoveTool(FunctionTool):
                 allowed_roots=allowed_roots,
                 current_workspace_root=current_workspace_root,
             ):
+                if subcall:
+                    subcall.error = "PERMISSION_DENIED"
                 allowed = ", ".join(
                     _restricted_env_path_labels(
                         umo,
@@ -1998,6 +2162,8 @@ class FileRemoveTool(FunctionTool):
 
         # 8. Existence (``lexists`` so a dangling link can still be deleted)
         if not os.path.lexists(delete_path):
+            if subcall:
+                subcall.error = "FILE_NOT_FOUND"
             return _json_result({"ok": False, "error": f"路径不存在: {raw}"})
 
         target = Path(delete_path)
@@ -2006,6 +2172,8 @@ class FileRemoveTool(FunctionTool):
             if restricted and not any(
                 target.is_relative_to(root) for root in allowed_roots
             ):
+                if subcall:
+                    subcall.error = "PERMISSION_DENIED"
                 return "Error: Write access is restricted for this link."
         pause, notice = collect_directory_instructions(
             context, current_workspace_root, [target], before_write=True
@@ -2043,6 +2211,15 @@ class FileRemoveTool(FunctionTool):
             )
         if notice:
             result["warning"] = notice.strip()
+        if subcall:
+            if result.get("ok"):
+                subcall.value = {"path": delete_path, **result}
+            elif result.get("options"):
+                subcall.require_confirmation(
+                    f"Deletion not executed: {delete_path}\n{_json_result(result)}"
+                )
+            else:
+                subcall.error = "REMOVE_FAILED"
         return _json_result(result)
 
 
@@ -2078,7 +2255,10 @@ class FileUploadTool(FunctionTool):
         context: ContextWrapper[AstrAgentContext],
         local_path: str,
     ) -> str | None:
+        subcall = current_subcall.get()
         if permission_error := check_admin_permission(context, "File upload/download"):
+            if subcall:
+                subcall.error = "PERMISSION_DENIED"
             return permission_error
         sb = await get_booter(
             context.context.context,
@@ -2087,9 +2267,13 @@ class FileUploadTool(FunctionTool):
         try:
             # Check if file exists
             if not os.path.exists(local_path):
+                if subcall:
+                    subcall.error = "FILE_NOT_FOUND"
                 return f"Error: File does not exist: {local_path}"
 
             if not os.path.isfile(local_path):
+                if subcall:
+                    subcall.error = "INVALID_ARGUMENT"
                 return f"Error: Path is not a file: {local_path}"
 
             # Use basename if sandbox_filename is not provided
@@ -2101,13 +2285,19 @@ class FileUploadTool(FunctionTool):
             success = result.get("success", False)
 
             if not success:
+                if subcall:
+                    subcall.error = "UPLOAD_FAILED"
                 return f"Error uploading file: {result.get('message', 'Unknown error')}"
 
             file_path = result.get("file_path", "")
             logger.info(f"File {local_path} uploaded to sandbox at {file_path}")
 
+            if subcall:
+                subcall.value = {"local_path": local_path, "remote_path": file_path}
             return f"File uploaded successfully to {file_path}"
         except Exception as e:
+            if subcall:
+                subcall.error = "UPLOAD_FAILED"
             logger.error(f"Error uploading file {local_path}: {e}")
             return f"Error uploading file: {str(e)}"
 
@@ -2144,7 +2334,10 @@ class FileDownloadTool(FunctionTool):
         remote_path: str,
         also_send_to_user: bool = True,
     ) -> ToolExecResult:
+        subcall = current_subcall.get()
         if permission_error := check_admin_permission(context, "File upload/download"):
+            if subcall:
+                subcall.error = "PERMISSION_DENIED"
             return permission_error
         sb = await get_booter(
             context.context.context,
@@ -2161,6 +2354,7 @@ class FileDownloadTool(FunctionTool):
             await sb.download_file(remote_path, local_path)
             logger.info(f"File {remote_path} downloaded from sandbox to {local_path}")
 
+            sent_as = None
             if also_send_to_user:
                 try:
                     name = _remote_basename(remote_path) or os.path.basename(local_path)
@@ -2174,18 +2368,21 @@ class FileDownloadTool(FunctionTool):
                         MessageChain(chain=[message_component])
                     )
                 except Exception as e:
+                    if subcall:
+                        subcall.error = "SEND_FAILED"
                     logger.error(f"Error sending file message: {e}")
                     return (
                         f"File downloaded successfully to {local_path} "
                         f"but sending to user failed: {e}"
                     )
 
-                # remove
-                # try:
-                #     os.remove(local_path)
-                # except Exception as e:
-                #     logger.error(f"Error removing temp file {local_path}: {e}")
-
+            if subcall:
+                subcall.value = {
+                    "local_path": local_path,
+                    "remote_path": remote_path,
+                    "sent_as": sent_as,
+                }
+            if sent_as:
                 return (
                     f"File downloaded successfully to {local_path} "
                     f"and sent to user as {sent_as}."
@@ -2193,5 +2390,7 @@ class FileDownloadTool(FunctionTool):
 
             return f"File downloaded successfully to {local_path}"
         except Exception as e:
+            if subcall:
+                subcall.error = "DOWNLOAD_FAILED"
             logger.error(f"Error downloading file {remote_path}: {e}")
             return f"Error downloading file: {str(e)}"

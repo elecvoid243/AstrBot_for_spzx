@@ -200,6 +200,8 @@
     ></v-textarea>
 
     <v-switch
+      :disabled="configKey === 'agent_runner.config.misc.ptc_enabled'
+        && configRoot?.agent_runner?.config?.misc?.tool_schema_mode === 'skills_like'"
       v-else-if="itemMeta?.type === 'bool'"
       :model-value="modelValue"
       @update:model-value="emitUpdate"
@@ -426,9 +428,12 @@ function getTranslatedLabels(itemMeta) {
 
 function getSelectItems(itemMeta) {
   const labels = getTranslatedLabels(itemMeta)
-  if (labels && itemMeta.options) {
+  const ptcEnabled = props.configKey === 'agent_runner.config.misc.tool_schema_mode'
+    && props.configRoot?.agent_runner?.config?.misc?.ptc_enabled
+  if ((labels || ptcEnabled) && itemMeta.options) {
     return itemMeta.options.map((value, index) => ({
-      title: labels[index] || value,
+      title: labels?.[index] || value,
+      props: { disabled: !!ptcEnabled && value === 'skills_like' },
       value: value
     }))
   }

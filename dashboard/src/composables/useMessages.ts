@@ -1,3 +1,4 @@
+import { mergePtcTrace } from "@/composables/ptcTrace";
 import { computed, onBeforeUnmount, reactive, ref, watch, type Ref } from "vue";
 import { chatApi, fileApi } from "@/api/v1";
 import {
@@ -3436,6 +3437,10 @@ export function useMessages(options: UseMessagesOptions) {
         }
         return;
       }
+      if (chainType === "ptc_trace") {
+        mergePtcTrace(botRecord, parseJsonSafe(data));
+        return;
+      }
       if (chainType === "tool_call_result") {
         const parsed = parseJsonSafe(data);
         // Author: elecvoid243
@@ -3747,6 +3752,18 @@ export function messageBlocks(content: ChatContent): MessageDisplayBlock[] {
       ? { ...source, text: withoutAssistantFileDirectives(source.text, comments) }
       : source;
     if (isEmptyPlainPart(part)) continue;
+
+    // A live program has its own disclosure. Keep it outside the collapsed
+    // reasoning panel and separate from the final answer.
+    if (part.type === "tool_call" && part.tool_calls?.some((tool) => tool.ptc)) {
+      if (currentKind && currentParts.length) {
+        blocks.push({ kind: currentKind, parts: currentParts });
+      }
+      blocks.push({ kind: "content", parts: [part] });
+      currentKind = null;
+      currentParts = [];
+      continue;
+    }
 
     const nextKind: MessageDisplayBlock["kind"] = isThinkingPart(part)
       ? "thinking"

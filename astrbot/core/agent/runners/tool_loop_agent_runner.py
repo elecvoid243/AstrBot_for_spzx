@@ -105,6 +105,8 @@ from astrbot.core.provider.request_snapshot import (
     request_snapshot_scope,
     request_snapshots,
 )
+from astrbot.core.ptc.runtime import PtcRuntime
+from astrbot.core.ptc.tool import RunCodeTool, project_ptc_tools
 from astrbot.core.utils.active_event_registry import active_event_registry
 from astrbot.core.utils.async_generator import iterate_in_task
 from astrbot.core.utils.image_input import prepare_request_images
@@ -606,10 +608,14 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         tool_result_overflow_dir: str | None = None,
         read_tool: FunctionTool | None = None,
         *,
+        ptc_enabled: bool = False,
+        ptc_fork_entry: RunCodeTool | None = None,
         # None means no inherited system prompt. A fork can inherit an empty summary.
         inherited_tool_discovery_summary: str | None = None,
         **kwargs: T.Any,
     ) -> None:
+        await self.close_ptc()
+        self._ptc_runtime = PtcRuntime()
         self.req = request
         self._snapshot_turn_id = uuid.uuid4().hex
         self._snapshot_fallback_index = 0
@@ -790,6 +796,40 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self.tool_discovery_raw_tool_set = None
         self.tool_discovery_summary = ""
         self._plugin_tool_search: PluginToolSearch | None = None
+        # Request hooks may have restricted the original tools since assembly.
+        if ptc_enabled and self.req.func_tool:
+            entry = await project_ptc_tools(
+                self.req.func_tool, run_context, request.denied_tools
+            )
+            self.read_tool = entry if entry and "read_file" in entry.tools else None
+            if ptc_fork_entry is not None:
+                # The inherited system message and tool schema form the prefix.
+                # Only the new task may describe the child's narrower authority.
+                if entry:
+                    entry.description = ptc_fork_entry.description
+                    entry.signature_tools = ptc_fork_entry.tools
+                    denied = sorted(entry.signature_tools.keys() - entry.tools.keys())
+                    if denied:
+                        request.prompt = (request.prompt or "") + (
+                            "\nDenied PTC tools for this subagent: "
+                            + ", ".join(f"tools.{alias}" for alias in denied)
+                            + ". Do not call them."
+                        )
+                else:
+                    request.prompt = (
+                        request.prompt or ""
+                    ) + "\nrun_code is unavailable to this subagent."
+            elif entry:
+                request.system_prompt = (request.system_prompt or "") + (
+                    "\nUse run_code for every tools.* operation, even a single call. "
+                    "Relative paths resolve from the working directory. "
+                    "Other tools are called separately, outside JavaScript.\n"
+                )
+                if "remove_file" in entry.tools:
+                    request.system_prompt += (
+                        "Delete only when necessary using tools.remove_file. "
+                        "Do not bypass it via shell or Python.\n"
+                    )
         if tool_schema_mode == "skills_like":
             tool_set = self.req.func_tool
             if not tool_set:
@@ -1191,6 +1231,8 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         await execution.report_usage(receipt["receipt_id"], report)
 
     def _read_tool_hint(self) -> str:
+        if isinstance(self.read_tool, RunCodeTool):
+            return "`await tools.read_file({path, offset, limit})` inside `run_code`"
         if self.read_tool is not None:
             return f"`{self.read_tool.name}`"
         return "the available file-read tool"
@@ -3586,16 +3628,21 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             self._manual_revision = gate.revision
         previous_budget = self._step_budget_used
         step = self._step()
+        completed = False
         try:
             async for response in step:
                 yield response
+            completed = True
         except _AgentManualPause:
+            completed = True
             self._step_budget_used = previous_budget
             self._pending_request_usage = None
             self._context_usage_snapshot = None
             self._transition_state(AgentState.PAUSED)
         finally:
             await step.aclose()
+            if not completed or self.done() or self._is_stop_requested():
+                await self.close_ptc()
 
     async def _step(self):
         """Execute one model round and apply its tool protocol results.
@@ -4114,48 +4161,55 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self, max_step: int
     ) -> T.AsyncGenerator[AgentResponse, None]:
         """Process steps until the agent is done."""
-        if not self._resumed_attempt:
-            self._step_budget_max = max_step
-            self._step_budget_used = 0
-            self._step_budget_notified = set()
-        step_count = max(0, self._step_budget_used - int(self._restored_call))
-        while not self.done() and step_count < max_step:
-            step_count += 1
-            async for resp in self.step():
-                yield resp
-            step_count = self._step_budget_used
-
-        #  如果循环结束了但是 agent 还没有完成，说明是达到了 max_step
-        if not self.done():
-            logger.warning(
-                f"Agent reached max steps ({max_step}), forcing a final response."
-            )
-            # 拔掉所有工具的执行权限，但不在 payload 中移除工具 schema：
-            # 工具段保持字节不变，provider 侧前缀缓存不被破坏；模型若仍
-            # 尝试调用，会收到一条可感知的拒绝错误。
-            if self.req and self.req.func_tool:
-                self.req.denied_tools = set(self.req.denied_tools or ()) | set(
-                    self.req.func_tool.names()
-                )
-                if self._plugin_tool_search is not None:
-                    self.req.denied_tools.update(self._plugin_tool_search.native_tools)
-            # 注入提示词
-            self.run_context.messages.append(
-                Message(
-                    role="user",
-                    content=self.MAX_STEPS_REACHED_PROMPT,
-                )
-            )
-            # 再执行最后一步
-            async for resp in self.step():
-                yield resp
-            # 若模型在收尾轮仍尝试调用已禁用的工具（每轮都会收到拒绝错误），
-            # 给它有限的额外轮次基于拒绝反馈完成总结。
-            recovery = 0
-            while not self.done() and recovery < self.MAX_STEP_DENIAL_RECOVERY_ROUNDS:
-                recovery += 1
+        try:
+            if not self._resumed_attempt:
+                self._step_budget_max = max_step
+                self._step_budget_used = 0
+                self._step_budget_notified = set()
+            step_count = max(0, self._step_budget_used - int(self._restored_call))
+            while not self.done() and step_count < max_step:
+                step_count += 1
                 async for resp in self.step():
                     yield resp
+                step_count = self._step_budget_used
+
+            #  如果循环结束了但是 agent 还没有完成，说明是达到了 max_step
+            if not self.done():
+                logger.warning(
+                    f"Agent reached max steps ({max_step}), forcing a final response."
+                )
+                # 拔掉所有工具的执行权限，但不在 payload 中移除工具 schema：
+                # 工具段保持字节不变，provider 侧前缀缓存不被破坏；模型若仍
+                # 尝试调用，会收到一条可感知的拒绝错误。
+                if self.req and self.req.func_tool:
+                    self.req.denied_tools = set(self.req.denied_tools or ()) | set(
+                        self.req.func_tool.names()
+                    )
+                    if self._plugin_tool_search is not None:
+                        self.req.denied_tools.update(
+                            self._plugin_tool_search.native_tools
+                        )
+                # 注入提示词
+                self.run_context.messages.append(
+                    Message(
+                        role="user",
+                        content=self.MAX_STEPS_REACHED_PROMPT,
+                    )
+                )
+                # 再执行最后一步
+                async for resp in self.step():
+                    yield resp
+                # 若模型在收尾轮仍尝试调用已禁用的工具（每轮都会收到拒绝错误），
+                # 给它有限的额外轮次基于拒绝反馈完成总结。
+                recovery = 0
+                while (
+                    not self.done() and recovery < self.MAX_STEP_DENIAL_RECOVERY_ROUNDS
+                ):
+                    recovery += 1
+                    async for resp in self.step():
+                        yield resp
+        finally:
+            await self.close_ptc()
 
     @staticmethod
     def _cache_tool_image(
@@ -4659,6 +4713,16 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                                 "name": func_tool_name,
                                 "args": func_tool_args,
                                 "ts": time.time(),
+                                **(
+                                    {"ptc": {"status": "running", "subcalls": []}}
+                                    if func_tool_name == "run_code"
+                                    and req.func_tool
+                                    and isinstance(
+                                        req.func_tool.get_tool(func_tool_name),
+                                        RunCodeTool,
+                                    )
+                                    else {}
+                                ),
                             }
                         )
                     ],
@@ -4918,6 +4982,12 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                             isError=True,
                         ).model_dump(mode="json")
                     ]
+                if isinstance(func_tool, RunCodeTool):
+                    # Keep worker handles outside copyable request/tool definitions.
+                    func_tool = copy.copy(func_tool)
+                    func_tool.runtime = self._ptc_runtime
+                    func_tool.call_id = func_tool_id
+                    func_tool.request = req
                 executor = (
                     None
                     if saved_results is not None
@@ -5160,10 +5230,17 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                             snapshot_result_chunks.append(inline_result)
                             # Discovery results carry complete JSON definitions.
                             if func_tool is not self._plugin_tool_search:
-                                inline_result = (
+                                # Only ordinary output may spill to a file. Preserve
+                                # the trusted directory notices on replay as well.
+                                notice_length = (
+                                    (res.meta or {}).get("ptc_notice_length", 0)
+                                    if isinstance(func_tool, RunCodeTool)
+                                    else 0
+                                )
+                                inline_result = inline_result[:notice_length] + (
                                     await self._materialize_large_tool_result(
                                         tool_call_id=func_tool_id,
-                                        content=inline_result,
+                                        content=inline_result[notice_length:],
                                     )
                                 )
                                 # A later inline chunk must not clear the last overflow reference.
@@ -5750,6 +5827,11 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
     def done(self) -> bool:
         """检查 Agent 是否已完成工作"""
         return self._state in (AgentState.DONE, AgentState.ERROR)
+
+    async def close_ptc(self) -> None:
+        """Release the worker on completion, interruption, or runner reuse."""
+        if getattr(self, "_ptc_runtime", None):
+            await self._ptc_runtime.close()
 
     def interrupt_session_waits(self) -> None:
         """Wake only execution observers of this runner on user input or stop."""

@@ -90,3 +90,22 @@ If there are no errors, you will see a log message similar to `🌈 Dashboard st
 
 
 Next, you need to deploy any messaging platform to use AstrBot on that platform.
+
+## PTC
+
+Programmatic Tool Calling (PTC) uses the V8 engine bundled with `mini-racer`. From the source root, run `uv sync` or use `python -m pip install -r requirements.txt` in the environment that runs AstrBot. Installation requires access to the dependencies. The first `run_code` call starts a V8 subprocess without downloading the engine. Ordinary file reads with PTC disabled do not start V8.
+
+[Prebuilt mini-racer 0.14.1 wheels](https://pypi.org/project/mini-racer/0.14.1/#files) cover x86-64 and ARM64 on Windows, macOS and Linux. Linux wheels require glibc 2.27+ or musl 1.2+. Match the architecture of the Python interpreter. Other AstrBot dependencies and desktop installers must also support the target platform.
+
+### Verify the first file read
+
+Run this from the matching source checkout. The check uses an offline provider and a temporary workspace. It needs no model key and leaves existing settings unchanged. Expect three `PASS` lines in order, for a direct read, `run_code` and another direct read.
+
+```bash
+uv run --offline --no-sync python -m scripts.smoke_ptc
+```
+
+To check an installed wheel, copy `scripts/smoke_ptc.py` outside the checkout and run it with the Python interpreter that has AstrBot installed. Verify the printed AstrBot path to rule out importing the source tree.
+
+- If `run_code` is absent, check that the local Agent Runner uses Full or Tool Discovery, PTC is enabled and the request has at least one permitted PTC tool.
+- For `mini-racer is unavailable`, run `python -c "import py_mini_racer; print(py_mini_racer.__file__)"` with the same interpreter. Sync dependencies again if missing. For unexpected worker exits, check the architecture, native libraries and subprocess permissions. Update the image or desktop package for those deployments. Until fixed, disable PTC manually to restore direct access.

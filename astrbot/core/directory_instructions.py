@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from astrbot.core.agent.message import TextPart
+from astrbot.core.ptc.result import current_subcall
 from astrbot.core.workspace import RunWorkspace
 
 if TYPE_CHECKING:
@@ -231,4 +232,9 @@ def collect_directory_instructions(
             0,
             "Operation not executed. No files were changed. Review these directory instructions and decide whether to resubmit the operation.",
         )
-    return pause, "".join(f"{part}\n\n" for part in [*blocks, *warnings])
+    notice = "".join(f"{part}\n\n" for part in [*blocks, *warnings])
+    if before_write and notice and (subcall := current_subcall.get()):
+        subcall.notices.append(notice)
+        if pause:
+            subcall.stop = "Directory instructions require review."
+    return pause, notice

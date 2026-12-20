@@ -203,6 +203,7 @@ class NeoFileSystemComponent(FileSystemComponent):
         glob: str | None = None,
         after_context: int | None = None,
         before_context: int | None = None,
+        structured: bool = False,
     ) -> dict[str, Any]:
         return await search_files_via_shell(
             self._shell,
@@ -211,6 +212,7 @@ class NeoFileSystemComponent(FileSystemComponent):
             glob=glob,
             after_context=after_context,
             before_context=before_context,
+            structured=structured,
         )
 
     async def edit_file(

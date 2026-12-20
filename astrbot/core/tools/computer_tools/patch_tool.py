@@ -14,6 +14,7 @@ from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.tool import FunctionTool, ToolExecResult
 from astrbot.core.computer.computer_client import get_booter
 from astrbot.core.directory_instructions import collect_directory_instructions
+from astrbot.core.ptc.result import current_subcall
 from astrbot.core.tools import fs_access
 from astrbot.core.tools.computer_tools.edit_engine import get_file_lock
 from astrbot.core.tools.computer_tools.edit_history import get_history_manager
@@ -195,6 +196,7 @@ class ApplyPatchTool(FunctionTool):
         encoding: str = "utf-8",
         strict_indent: bool = True,
     ) -> ToolExecResult:
+        subcall = current_subcall.get()
         patch = (patch or "").strip()
         has_patch = bool(patch)
         has_history = bool(list_history)
@@ -213,6 +215,8 @@ class ApplyPatchTool(FunctionTool):
         if not has_history and (
             fs_access.get_mode(context) is fs_access.FileAccessMode.READONLY
         ):
+            if subcall:
+                subcall.error = "PERMISSION_DENIED"
             return _READONLY_WRITE_ERROR
 
         local_env = is_local_runtime(context)
@@ -223,6 +227,8 @@ class ApplyPatchTool(FunctionTool):
                 await workspace_root_for_context(context) if local_env else None
             )
         except PermissionError as exc:
+            if subcall:
+                subcall.error = "PERMISSION_DENIED"
             return f"Error: {exc}"
 
         if has_history or has_rollback:
@@ -237,6 +243,12 @@ class ApplyPatchTool(FunctionTool):
                     extra_write_roots=extra_roots,
                 )
             except (ValueError, PermissionError) as exc:
+                if subcall:
+                    subcall.error = (
+                        "PERMISSION_DENIED"
+                        if isinstance(exc, PermissionError)
+                        else "INVALID_ARGUMENT"
+                    )
                 return f"Error: {exc}"
             if has_history:
                 return await self._list_history(real_path)
@@ -282,6 +294,12 @@ class ApplyPatchTool(FunctionTool):
                         extra_write_roots=extra_roots,
                     )
         except (ValueError, PermissionError) as exc:
+            if subcall:
+                subcall.error = (
+                    "PERMISSION_DENIED"
+                    if isinstance(exc, PermissionError)
+                    else "INVALID_ARGUMENT"
+                )
             return f"Error: {exc}"
 
         # _normalize_rw_path resolves links away, so remember the path each
@@ -357,14 +375,15 @@ class ApplyPatchTool(FunctionTool):
                 continue
             source = Path(resolved[entry.path])
             if _is_forbidden_path(source) or _is_user_blacklisted(source, blacklist):
+                if subcall:
+                    subcall.error = "PERMISSION_DENIED"
                 return f"Error: deleting or moving {entry.path} is not allowed."
 
-        if plan.destructive and not dry_run and not confirm:
+        needs_confirmation = plan.destructive and not dry_run and not confirm
+        if needs_confirmation and not subcall:
             return self._confirmation(plan)
-        if dry_run:
-            return self._preview(plan)
         notice = ""
-        if workspace_root is not None:
+        if not dry_run and workspace_root is not None:
             targets = []
             for name, real in resolved.items():
                 if name in link_deletes:
@@ -376,6 +395,8 @@ class ApplyPatchTool(FunctionTool):
                             umo, workspace_root, extra_roots
                         )
                     ):
+                        if subcall:
+                            subcall.error = "PERMISSION_DENIED"
                         return "Error: Write access is restricted for this link."
                     targets.append(target)
                 else:
@@ -385,19 +406,59 @@ class ApplyPatchTool(FunctionTool):
             )
             if pause:
                 return notice
-        return notice + await self._commit(
-            plan,
-            resolved,
-            link_paths,
-            context=context,
-            local_env=local_env,
-            sb=sb,
-        )
+        if subcall and needs_confirmation:
+            confirmation = self._confirmation(plan)
+            subcall.require_confirmation(confirmation)
+            return notice + confirmation
+        if dry_run:
+            display = self._preview(plan)
+        else:
+            display = await self._commit(
+                plan,
+                resolved,
+                link_paths,
+                context=context,
+                local_env=local_env,
+                sb=sb,
+            )
+        if subcall and not subcall.error:
+            subcall.value = {
+                "mode": "preview" if dry_run else "applied",
+                "added": plan.added,
+                "removed": plan.removed,
+                "files": [
+                    {
+                        "path": item.path,
+                        "kind": item.kind,
+                        "move_to": item.move_to,
+                        "destructive_reason": item.destructive_reason,
+                        "diff": item.diff,
+                        "added": item.added,
+                        "removed": item.removed,
+                    }
+                    for item in plan.files
+                ],
+            }
+        return notice + display
 
     @staticmethod
     async def _list_history(real_path: str) -> str:
         history = get_history_manager()
         backups = await asyncio.to_thread(history.list_backups, real_path)
+        if subcall := current_subcall.get():
+            subcall.value = {
+                "mode": "history",
+                "path": real_path,
+                "backups": [
+                    {
+                        "id": entry.id,
+                        "timestamp": entry.timestamp,
+                        "size": entry.size,
+                        "diff_preview": entry.diff_preview or "",
+                    }
+                    for entry in backups
+                ],
+            }
         if not backups:
             return f"No edit history found for: {real_path}"
 
@@ -482,6 +543,13 @@ class ApplyPatchTool(FunctionTool):
                 return f"Error: {exc}"
             _record_changed_file(context, real_path, "rollback", runtime, snapshot_id)
 
+        if subcall := current_subcall.get():
+            subcall.value = {
+                "mode": "rollback",
+                "path": real_path,
+                "backup_id": entry.id,
+            }
+
         return (
             f"Successfully rolled back {real_path} to backup "
             f"{entry.id} ({entry.timestamp}, {entry.size} bytes)."
@@ -491,7 +559,8 @@ class ApplyPatchTool(FunctionTool):
     def _confirmation(plan) -> str:
         lines = ["This patch contains destructive changes and was NOT applied."]
         for item in plan.destructive:
-            lines.append(f"- {item.destructive_reason}: {item.path}")
+            suffix = f" -> {item.move_to}" if item.move_to else ""
+            lines.append(f"- {item.destructive_reason}: {item.path}{suffix}")
         lines.append("Retry with confirm=true after the user approves.")
         return "\n".join(lines)
 
@@ -652,6 +721,8 @@ class ApplyPatchTool(FunctionTool):
 
             return self._success(plan)
         except Exception as exc:
+            if subcall := current_subcall.get():
+                subcall.error = "PATCH_FAILED"
             failures = await self._rollback(committed, write_at, remove_at)
             if failures:
                 return (

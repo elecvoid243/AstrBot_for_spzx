@@ -297,7 +297,8 @@ async function collapseThinkAnchored(
 // pinned card section, and the scroll-to-locate entry point used by the
 // ReasoningBlock chips (and the ReasoningSidebar focus hand-off).
 const rootRef = ref<HTMLElement | null>(null);
-const fileChanges = computed(() => collectFileChanges(renderParts.value));
+// Program cards already show their own changes, including when collapsed.
+const fileChanges = computed(() => collectFileChanges(renderParts.value, false));
 
 /** Scroll the pinned card for `callId` into view and flash it. */
 async function scrollToFile(callId: string): Promise<void> {
@@ -494,7 +495,7 @@ function normalizeToolCall(tool: Record<string, unknown>) {
   normalized.args = parseJsonSafe(
     normalized.args ?? normalized.arguments ?? {},
   );
-  normalized.result = parseJsonSafe(normalized.result);
+  if (!normalized.ptc) normalized.result = parseJsonSafe(normalized.result);
   normalized.ts = normalized.ts ?? Date.now() / 1000;
   if (normalized.result && typeof normalized.result === "object") {
     normalized.result = JSON.stringify(normalized.result, null, 2);

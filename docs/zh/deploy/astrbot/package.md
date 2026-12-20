@@ -22,3 +22,9 @@ uv tool install astrbot --python 3.12
 astrbot init # 只需要在第一次部署时执行，后续启动不需要执行
 astrbot run
 ```
+
+## PTC
+
+包含 PTC 的 AstrBot wheel 会声明 `mini-racer` 依赖。请在 uv 工具环境内验证首次读取。
+
+[PTC 首次读取与排障](./cli#ptc)

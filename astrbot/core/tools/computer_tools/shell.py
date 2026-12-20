@@ -16,6 +16,7 @@ from astrbot.core.computer.booters.local import (
     resolve_local_shell,
 )
 from astrbot.core.computer.computer_client import get_booter
+from astrbot.core.ptc.result import current_subcall
 from astrbot.core.tools import fs_access
 from astrbot.core.utils.astrbot_path import get_astrbot_system_tmp_path
 
@@ -103,7 +104,10 @@ class ExecuteShellTool(FunctionTool):
         env: dict[str, Any] | None = None,
         yield_time_ms: int = 10_000,
     ) -> ToolExecResult:
+        subcall = current_subcall.get()
         if permission_error := check_admin_permission(context, "Shell execution"):
+            if subcall:
+                subcall.error = "PERMISSION_DENIED"
             return permission_error
         # Windows local execution keeps working in readonly by running inside
         # the process sandbox; every other combination preserves the previous
@@ -112,6 +116,8 @@ class ExecuteShellTool(FunctionTool):
         if fs_access.get_mode(context) is fs_access.FileAccessMode.READONLY and (
             os.name != "nt" or not is_local_runtime(context)
         ):
+            if subcall:
+                subcall.error = "PERMISSION_DENIED"
             return (
                 "Error: Shell execution is disabled — this conversation is "
                 "in readonly (plan) file access mode."
@@ -141,6 +147,8 @@ class ExecuteShellTool(FunctionTool):
                     )
                 creator_id = context.context.event.get_sender_id()
                 if not creator_id:
+                    if subcall:
+                        subcall.error = "PERMISSION_DENIED"
                     return "Error executing command: sender identity is unavailable."
                 started_at = monotonic()
                 cfg = context.context.context.get_config(
@@ -176,6 +184,8 @@ class ExecuteShellTool(FunctionTool):
                     sandbox_spec=sandbox_spec,
                 )
                 elapsed_seconds = monotonic() - started_at
+                if subcall:
+                    subcall.value = result
                 if result.get("session_closed") and result.get("status") in {
                     "completed",
                     "failed",
@@ -208,6 +218,16 @@ class ExecuteShellTool(FunctionTool):
                 env=env,
                 timeout=timeout or 300,
             )
+            if subcall:
+                # A foreground command may finish normally with a nonzero exit.
+                if result.get("success") is False and (
+                    effective_background or result.get("exit_code") is None
+                ):
+                    subcall.error = "TOOL_ERROR"
+                else:
+                    subcall.value = dict(result)
+                    if stdout_file:
+                        subcall.value["stdout_file"] = stdout_file
             if stdout_file:
                 result["stdout"] = (
                     f"Command is running in the background. stdout/stderr is being "
@@ -215,6 +235,12 @@ class ExecuteShellTool(FunctionTool):
                 )
             return json.dumps(result, ensure_ascii=False)
         except Exception as e:
+            if subcall:
+                subcall.error = (
+                    "PERMISSION_DENIED"
+                    if isinstance(e, PermissionError)
+                    else "TOOL_ERROR"
+                )
             detail = str(e) or type(e).__name__
             return f"Error executing command: {detail}"
 
@@ -376,14 +402,19 @@ class ShellSessionTool(FunctionTool):
         Returns:
             JSON session operation result or a user-facing error.
         """
+        subcall = current_subcall.get()
         if permission_error := check_admin_permission(
             context,
             "Shell session management",
         ):
+            if subcall:
+                subcall.error = "PERMISSION_DENIED"
             return permission_error
         if fs_access.get_mode(context) is fs_access.FileAccessMode.READONLY and (
             os.name != "nt" or not is_local_runtime(context)
         ):
+            if subcall:
+                subcall.error = "PERMISSION_DENIED"
             return (
                 "Error: Shell sessions are disabled — this conversation is "
                 "in readonly (plan) file access mode."
@@ -402,6 +433,8 @@ class ShellSessionTool(FunctionTool):
             owner_id = context.context.event.unified_msg_origin
             requester_id = context.context.event.get_sender_id()
             if not requester_id:
+                if subcall:
+                    subcall.error = "PERMISSION_DENIED"
                 return "Error managing shell session: sender identity is unavailable."
             requester_is_admin = context.context.event.role == "admin"
             if action == "list":
@@ -412,6 +445,8 @@ class ShellSessionTool(FunctionTool):
                 )
             else:
                 if not session_id:
+                    if subcall:
+                        subcall.error = "INVALID_ARGUMENT"
                     return (
                         "Error managing shell session: session_id is required "
                         f"when action={action}."
@@ -469,8 +504,16 @@ class ShellSessionTool(FunctionTool):
                     )
                 else:
                     return f"Error managing shell session: unsupported action {action}."
+            if subcall:
+                subcall.value = result
             return json.dumps(result, ensure_ascii=False)
         except Exception as exc:
+            if subcall:
+                subcall.error = (
+                    "PERMISSION_DENIED"
+                    if isinstance(exc, PermissionError)
+                    else "TOOL_ERROR"
+                )
             detail = str(exc) or type(exc).__name__
             return f"Error managing shell session: {detail}"
 

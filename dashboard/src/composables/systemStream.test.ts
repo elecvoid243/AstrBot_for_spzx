@@ -298,6 +298,34 @@ test("tool_call chain_type produces a tool_call part with the parsed JSON", () =
   assert.deepEqual(tc0.args, { content: "hello" });
 });
 
+test("PTC updates one parent in submission order even when replies race", () => {
+  const state = createSystemStreamState();
+  const records = makeRecords();
+  const send = (chain_type: string, fields: Record<string, unknown>) =>
+    processSystemPayload(state, "s1", records, {
+      type: "plain",
+      chain_type,
+      data: JSON.stringify({ id: "program", ...fields }),
+      streaming: false,
+      message_id: "trace",
+    });
+  send("tool_call", { name: "run_code", ptc: { status: "running", subcalls: [] } });
+  for (const id of ["a", "b"]) {
+    send("ptc_trace", { status: "running", subcall: { id, status: "queued" } });
+  }
+  for (const id of ["b", "a"]) {
+    send("ptc_trace", { status: "running", subcall: { id, status: "completed", result: id } });
+  }
+  send("ptc_trace", { status: "failed" });
+  send("tool_call_result", { result: "error", ts: 12 });
+  const parts = records[0].content.message;
+  assert.equal(parts.length, 1);
+  assert.deepEqual(parts[0].tool_calls?.[0].ptc, {
+    status: "failed",
+    subcalls: ["a", "b"].map((id) => ({ id, status: "completed", result: id })),
+  });
+});
+
 test("tool_call_result merges into the matching tool_call by id", () => {
   const state = createSystemStreamState();
   const records = makeRecords();

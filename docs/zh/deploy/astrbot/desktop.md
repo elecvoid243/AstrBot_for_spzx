@@ -31,3 +31,13 @@
 - 桌面客户端：更偏向开箱即用的 GUI 体验。
 - 启动器部署：更偏向自动化脚本拉起，适合希望保持传统部署流程的用户。
 - 参考 [启动器部署](/deploy/astrbot/launcher)。
+
+## PTC
+
+桌面客户端[构建后端](https://github.com/AstrBotDevs/AstrBot-desktop/blob/main/scripts/backend/build-backend.mjs)时按核心的 `requirements.txt` 安装依赖。请使用包含 PTC 的核心版本。验证发行包时，将同版本核心源码中的 `scripts/smoke_ptc.py` 复制到临时目录。在随附后端的应用目录中，用随附的 Python 执行下方命令，将 `SCRIPT` 换成临时脚本的完整路径。系统 Python 的结果不能证明桌面版已安装 V8。
+
+```bash
+python -c "import runpy; runpy.run_path(r'SCRIPT', run_name='__main__')"
+```
+
+[PTC 首次读取与排障](./cli#ptc)

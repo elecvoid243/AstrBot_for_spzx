@@ -27,6 +27,15 @@ from astrbot.core.utils.media_utils import (
 from .booters.base import ComputerBooter
 from .local_file_security import open_file_in_allowed_roots
 
+
+class FileReadError(str):
+    """An ordinary display message with an explicit failure type."""
+
+
+class EmptyRead(str):
+    """An empty selection with a human-readable explanation."""
+
+
 _MAX_FILE_READ_BYTES = 128 * 1024
 _MAX_FILE_READ_TOKENS = 25_000
 _MAX_TEXT_FILE_FULL_READ_BYTES = 256 * 1024
@@ -795,18 +804,18 @@ async def _read_local_supported_document_result(
 ) -> ToolExecResult:
     content = parsed_document.text
     if not content:
-        return "No content found at the requested line offset."
+        return EmptyRead("No content found at the requested line offset.")
 
     if not _text_exceeds_read_thresholds(content):
         selected_content = _slice_text_by_lines(content, offset=offset, limit=limit)
         if not selected_content:
-            return "No content found at the requested line offset."
+            return EmptyRead("No content found at the requested line offset.")
         if validation_error := _validate_text_output(selected_content):
-            return validation_error
+            return FileReadError(validation_error)
         return selected_content
 
     if not workspace_dir:
-        return (
+        return FileReadError(
             "Error reading file: parsed document exceeds the read output limit and "
             "no workspace is available for storing converted text."
         )
@@ -883,7 +892,7 @@ async def read_file_tool_result(
                 local_file_descriptor,
             )
         except Exception as exc:
-            return f"Error reading file: failed to parse document: {exc}"
+            return FileReadError(f"Error reading file: failed to parse document: {exc}")
 
         if parsed_document is not None:
             return await _read_local_supported_document_result(
@@ -896,7 +905,9 @@ async def read_file_tool_result(
             )
 
     if probe.kind == "binary":
-        return "Error reading file: binary files are not supported by this tool."
+        return FileReadError(
+            "Error reading file: binary files are not supported by this tool."
+        )
 
     if probe.kind == "image":
         if local_mode:
@@ -912,12 +923,14 @@ async def read_file_tool_result(
             )
         raw_base64_data = str(image_payload.get("base64", "") or "")
         if not raw_base64_data:
-            return "Error reading file: image payload is empty."
+            return FileReadError("Error reading file: image payload is empty.")
         raw_bytes = base64.b64decode(raw_base64_data)
         compressed_payload = await _compress_image_bytes_to_base64(raw_bytes)
         compressed_base64_data = str(compressed_payload.get("base64", "") or "")
         if not compressed_base64_data:
-            return "Error reading file: compressed image payload is empty."
+            return FileReadError(
+                "Error reading file: compressed image payload is empty."
+            )
         return mcp.types.CallToolResult(
             content=[
                 mcp.types.ImageContent(
@@ -932,7 +945,7 @@ async def read_file_tool_result(
 
     if offset is None and limit is None:
         if validation_error := _validate_full_text_read_request(probe):
-            return validation_error
+            return FileReadError(validation_error)
 
     if local_mode:
         content = await read_local_text_range(
@@ -956,9 +969,9 @@ async def read_file_tool_result(
         content = str(text_payload.get("content", "") or "")
 
     if not content:
-        return "No content found at the requested line offset."
+        return EmptyRead("No content found at the requested line offset.")
 
     if validation_error := _validate_text_output(content):
-        return validation_error
+        return FileReadError(validation_error)
 
     return content

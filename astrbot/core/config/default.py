@@ -4525,10 +4525,16 @@ CONFIG_METADATA_3 = {
                             "Full（完整参数）",
                             "工具发现",
                         ],
-                        "hint": "Skills-like 分两阶段提供名称、描述和参数。Full 一次提供完整定义。工具发现直接提供内置工具，可按需搜索当前请求允许使用的插件和 MCP 工具。",
+                        "hint": "Skills-like 分两阶段提供名称、描述和参数。Full 一次提供完整定义。工具发现直接提供内置工具，可按需搜索当前请求允许使用的插件和 MCP 工具。Skills-like 无法识别 PTC 程序内的工具，需关闭 PTC 才能选择。",
                         "condition": {
                             "agent_runner.runner_type": "local",
                         },
+                    },
+                    "agent_runner.config.misc.ptc_enabled": {
+                        "description": "程序化工具调用（PTC）",
+                        "hint": "允许模型用 JavaScript 程序调用工具。请先选择 Full 或工具发现。Skills-like 无法识别程序内的工具。",
+                        "type": "bool",
+                        "condition": {"agent_runner.runner_type": "local"},
                     },
                     "agent_runner.config.misc.repeated_tool_call_notice.enable": {
                         "description": "连续工具调用提醒",

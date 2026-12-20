@@ -1,9 +1,11 @@
 import copy
 import json
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
+from astrbot.core.astrbot_config_mgr import AstrBotConfigManager
 from astrbot.core.config.agent_runner import (
     AGENT_RUNNER_CONFIG_DEFAULTS,
     get_agent_runner_config_default,
@@ -13,6 +15,7 @@ from astrbot.core.config.agent_runner import (
 from astrbot.core.config.astrbot_config import AstrBotConfig
 from astrbot.core.config.default import CONFIG_METADATA_3, DEFAULT_CONFIG
 from astrbot.core.pipeline.process_stage.stage import AgentRequestSubStage
+from astrbot.core.umop_config_router import UmopConfigRouter
 from astrbot.core.utils.migra_helper import (
     _migrate_agent_runner_config,
     finalize_config_migrations,
@@ -47,6 +50,36 @@ def test_chat_message_wait_is_in_default_timeout_exclusions():
         DEFAULT_CONFIG["agent_runner"]["config"]["misc"]["tool_call_timeout_exclude"]
         == exclusions
     )
+
+
+@pytest.mark.parametrize("mode", ["full", "tool_discovery"])
+def test_ptc_profile_round_trip(tmp_path, mode):
+    path = tmp_path / "profile.json"
+    config = copy.deepcopy(DEFAULT_CONFIG)
+    misc = config["agent_runner"]["config"]["misc"]
+    assert misc.pop("ptc_enabled") is False
+    misc["tool_schema_mode"] = mode
+    path.write_text(json.dumps(config), encoding="utf-8")
+    profile = AstrBotConfig(config_path=str(path))
+    settings = profile["agent_runner"]["config"]["misc"]
+    assert not settings["ptc_enabled"]
+    for enabled in (True, False):
+        settings["ptc_enabled"] = enabled
+        profile.save_config()
+        loaded = AstrBotConfig(config_path=str(path))
+        preferences = MagicMock()
+        router = UmopConfigRouter(preferences)
+        sessions = ("webchat:FriendMessage:a", "webchat:FriendMessage:b")
+        router.umop_to_conf_id = dict.fromkeys(sessions, "shared")
+        manager = AstrBotConfigManager(profile, router, preferences)
+        manager.abconf_data = {"shared": {"path": path.name, "name": "Shared"}}
+        manager.confs["shared"] = loaded
+        for session in sessions:
+            resolved = manager.get_conf(session)
+            assert resolved is loaded
+            saved = resolved["agent_runner"]["config"]["misc"]
+            assert saved["ptc_enabled"] is enabled
+            assert saved["tool_schema_mode"] == mode
 
 
 @pytest.mark.parametrize("saved_mode", [None, "full", "skills_like", "tool_discovery"])
@@ -211,6 +244,7 @@ def test_local_legacy_fields_are_fully_migrated():
             "misc": {
                 "max_steps": 42,
                 "tool_schema_mode": "skills_like",
+                "ptc_enabled": False,
                 "tool_call_timeout": 88,
                 "tool_call_timeout_exclude": ["wait_for_subagent", "special_tool"],
                 "repeated_tool_call_notice": {"enable": False, "threshold": 5},
@@ -348,6 +382,7 @@ def test_local_migration_replaces_default_root_inserted_before_version_bump():
             "misc": {
                 "max_steps": 48,
                 "tool_schema_mode": "full",
+                "ptc_enabled": False,
                 "tool_call_timeout": 96,
                 "tool_call_timeout_exclude": [
                     "wait_for_subagent",
@@ -701,3 +736,20 @@ def test_new_agent_runner_config_is_authoritative_and_opaque_on_reload(tmp_path)
     assert loaded["agent_runner"]["config"]["dify_api_key"] == "saved-key"
     assert loaded["agent_runner"]["config"]["variables"] == {"nested": {"value": 1}}
     assert "agent_runner_type" not in loaded["provider_settings"]
+
+
+def test_ptc_dashboard_rejects_conflict_before_save(tmp_path):
+    from astrbot.dashboard.services.config_service import save_config
+
+    path = tmp_path / "profile.json"
+    path.write_text(json.dumps(DEFAULT_CONFIG), encoding="utf-8")
+    profile = AstrBotConfig(config_path=str(path))
+    original = path.read_bytes()
+    payload = copy.deepcopy(dict(profile))
+    payload["agent_runner"]["config"]["misc"].update(
+        ptc_enabled=True, tool_schema_mode="skills_like"
+    )
+    with pytest.raises(ValueError, match="PTC and Skills-like"):
+        save_config(payload, profile, is_core=True)
+    assert path.read_bytes() == original
+    assert not profile["agent_runner"]["config"]["misc"]["ptc_enabled"]

@@ -50,6 +50,44 @@ To connect an external application, select the execution mode and enter its conn
 
 The current WebUI does not require creating an Agent Runner under **Providers** or selecting a runner provider ID. Each profile stores its own execution mode and connection settings. Use separate profiles when different bots need different applications.
 
+### Programmatic Tool Calling (PTC)
+
+Open the target profile and go to **AI → Advanced → Execution** in the built-in runner. Select **Full schema** or **Tool discovery**, enable **Programmatic Tool Calling (PTC)** and save. PTC defaults to off for new and upgraded profiles. All sessions using the profile share this setting.
+
+![PTC enabled in the execution settings](./ptc.png)
+
+Skills-like loads parameters by top-level tool name and cannot identify calls inside a program. Selecting Skills-like disables the PTC switch. To select Skills-like while PTC is on, turn off PTC first.
+
+When a program starts, ChatUI shows its description, status and elapsed time. The card counts calls by operation, listing queued and unexecuted calls separately. Expand it to see the JavaScript and program output. Select a subcall to inspect its original tool name, arguments, status and result. Numbers follow submission order even when parallel reads finish out of order.
+
+After the reply arrives, expand the work history above it to reopen the card. If the program failed or was interrupted, check operations marked **Outcome uncertain** before retrying. Subcall details are not automatically sent to the model.
+
+![Expanded program card showing the first file read](./ptc-trace.png)
+
+#### Process files in batches
+
+With the local computer environment enabled, try asking the Agent “Search five log files for errors in batches. Show me only the count and the first, middle and last examples. Write the counts by module to a report and read it back to verify it.” You don't need to write JavaScript.
+
+The model submits a description and JavaScript through `run_code`. The program can search with `tools.grep`, read with `tools.read_file` and narrow each batch if the search result reports `truncated`. The model receives ordinary output via `console.log` and `return`. AstrBot also reports directory instructions, confirmation requests and failures.
+
+| Environment | Tools the program can call when available |
+| --- | --- |
+| Local and sandbox | `shell`, `grep`, `read_file`, plus either `apply_patch` or both `write_file` and `edit_file`, depending on file editing mode |
+| Local only | `shell_session`, `python`, `remove_file` |
+| Sandbox only | `ipython`, `upload_file`, `download_file` |
+
+With PTC enabled, the model can only use these tools through a program. AstrBot hides `run_code` when the current Agent has no eligible tools. Other tools, including user plugins and MCP tools, keep their usual calling mode. Each subcall checks permissions and can use a matching session grant. Programs cannot request extra access. A write that requires reviewing new directory instructions or confirming a destructive operation stops the program.
+
+#### Limits and recovery
+
+- Each program can issue 128 subcalls, including invalid, failed and queued calls. The 129th stops the program. Reads and searches share four parallel slots. Other operations run exclusively in submission order.
+- The overall timeout defaults to 120 seconds. The model can extend it to 600 seconds using `timeout_ms`. Each tool keeps its own timeout. Returning with queued or running subcalls fails the program. A background shell can keep running after returning a session ID. Check its status and exit code.
+- JavaScript cannot directly access files, connect to the network or launch processes. The V8 heap limit is 128 MiB. Total worker memory can be higher. Binary buffers and WebAssembly are unavailable.
+- Programs can store records in `state` for a later call in the same Agent run. The entire object must fit within 16 MiB of UTF-8 JSON. Only successful programs commit changes. Local variables expire after each call. Each Agent, including each subagent, has separate state that clears when its run ends.
+- After reading images or generating them with Python, the program selects images for the model with `emit_image(ref)`. References come from the tool result's `images` array and can be saved in `state`. They work only within the same Agent run. File paths cannot substitute for references.
+
+**Check actual changes after a failure.** If the sixth edit fails, the first five may already be on disk. Even after a V8 crash, the next call restores only the last committed state. AstrBot neither replays the program nor rolls back external actions automatically. Reopen the history to review diffs and undo eligible changes. Each subcall keeps up to 64 KiB of result text in history, retaining the start and end with a truncation notice. Diffs, undo data and image attachments are saved separately.
+
 ## Integration Guides
 
 - [Dify](../providers/agent-runners/dify.md)

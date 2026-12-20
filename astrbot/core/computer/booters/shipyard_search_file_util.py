@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import shlex
 from typing import Any
 
@@ -34,13 +35,17 @@ def _build_rg_command(
     glob: str | None,
     after_context: int | None,
     before_context: int | None,
+    structured: bool = False,
 ) -> list[str]:
     command = [
         "rg",
         "--color=never",
         "-n",
-        "--max-columns",
-        str(_MAX_SEARCH_LINE_COLUMNS),
+        *(
+            ["-H", "-0"]
+            if structured
+            else ["--max-columns", str(_MAX_SEARCH_LINE_COLUMNS)]
+        ),
         "-e",
         pattern,
     ]
@@ -61,8 +66,11 @@ def _build_grep_command(
     glob: str | None,
     after_context: int | None,
     before_context: int | None,
+    structured: bool = False,
 ) -> list[str]:
     command = ["grep", "-R", "-H", "-n", "-e", pattern]
+    if structured:
+        command.extend(["-Z", "-I"])
     if glob:
         command.append(f"--include={glob}")
     if after_context is not None:
@@ -84,25 +92,26 @@ def build_search_command(
     glob: str | None,
     after_context: int | None,
     before_context: int | None,
+    structured: bool = False,
 ) -> str:
-    rg_command = _quote_command(
-        _build_rg_command(
-            pattern=pattern,
-            path=path,
-            glob=glob,
-            after_context=after_context,
-            before_context=before_context,
-        )
+    rg_args = _build_rg_command(
+        pattern=pattern,
+        path=path,
+        glob=glob,
+        after_context=after_context,
+        before_context=before_context,
+        structured=structured,
     )
-    grep_command = _quote_command(
-        _build_grep_command(
-            pattern=pattern,
-            path=path,
-            glob=glob,
-            after_context=after_context,
-            before_context=before_context,
-        )
+    grep_args = _build_grep_command(
+        pattern=pattern,
+        path=path,
+        glob=glob,
+        after_context=after_context,
+        before_context=before_context,
+        structured=structured,
     )
+    rg_command = _quote_command(rg_args)
+    grep_command = _quote_command(grep_args)
     return (
         "if command -v rg >/dev/null 2>&1; then "
         f"{rg_command}; "
@@ -123,6 +132,7 @@ async def search_files_via_shell(
     glob: str | None = None,
     after_context: int | None = None,
     before_context: int | None = None,
+    structured: bool = False,
     timeout: int = 30,
 ) -> dict[str, Any]:
     command = build_search_command(
@@ -131,14 +141,19 @@ async def search_files_via_shell(
         glob=glob,
         after_context=after_context,
         before_context=before_context,
+        structured=structured,
     )
     result = await shell.exec(command, timeout=timeout)
-    stdout = _truncate_long_lines(str(result.get("stdout", "") or ""))
+    stdout = str(result.get("stdout", "") or "")
     stderr = str(result.get("stderr", "") or "")
     exit_code = result.get("exit_code")
     if exit_code in (0, None):
-        return {"success": True, "content": stdout}
+        if structured:
+            return {"success": True, "matches": decode_search_records(stdout)}
+        return {"success": True, "content": _truncate_long_lines(stdout)}
     if exit_code == 1:
+        if structured:
+            return {"success": True, "matches": []}
         return {"success": True, "content": ""}
     return {
         "success": False,
@@ -146,3 +161,41 @@ async def search_files_via_shell(
         "error": stderr or f"command exited with code {exit_code}",
         "exit_code": exit_code,
     }
+
+
+def decode_search_records(output: str, *, single_path: str | None = None) -> list[dict]:
+    """Decode NUL-delimited rg/grep records before display formatting.
+
+    Args:
+        output: Raw output with NUL after each filename. The Python binding
+            also repeats its match or context separator after the line number.
+        single_path: Explicit filename omitted by single-file Python searches.
+
+    Returns:
+        Matching and surrounding lines, in search order.
+
+    Raises:
+        ValueError: The backend did not preserve the record delimiters.
+    """
+    records = []
+    for row in output.split("\n"):
+        if not row or row == "--":
+            continue
+        if single_path is None:
+            path, delimiter, row = row.partition("\0")
+            if not delimiter:
+                raise ValueError("Missing search path separator")
+        else:
+            path = single_path
+        match = re.match(r"[:\-]?(\d+)\x00?([:\-])", row)
+        if not match:
+            raise ValueError("Missing search line separator")
+        records.append(
+            {
+                "path": path,
+                "line": int(match[1]),
+                "context": match[2] == "-",
+                "text": row[match.end() :].removesuffix("\r"),
+            }
+        )
+    return records

@@ -9,6 +9,7 @@ from astrbot.core.agent.tool import ToolExecResult
 from astrbot.core.astr_agent_context import AstrAgentContext, AstrMessageEvent
 from astrbot.core.computer.computer_client import get_booter, get_local_booter
 from astrbot.core.message.message_event_result import MessageChain
+from astrbot.core.ptc.result import current_subcall
 from astrbot.core.tools import fs_access
 
 from ..registry import builtin_tool
@@ -59,6 +60,7 @@ async def handle_result(result: dict, event: AstrMessageEvent) -> ToolExecResult
     images: list[dict] = output.get("images", [])
     text: str = output.get("text", "")
 
+    subcall = current_subcall.get()
     resp = mcp.types.CallToolResult(content=[])
 
     if error:
@@ -72,7 +74,7 @@ async def handle_result(result: dict, event: AstrMessageEvent) -> ToolExecResult
                 )
             )
 
-            if event.get_platform_name() == "webchat":
+            if not subcall and event.get_platform_name() == "webchat":
                 await event.send(message=MessageChain().base64_image(img["image/png"]))
     if text:
         resp.content.append(mcp.types.TextContent(type="text", text=text))
@@ -80,6 +82,12 @@ async def handle_result(result: dict, event: AstrMessageEvent) -> ToolExecResult
     if not resp.content:
         resp.content.append(mcp.types.TextContent(type="text", text="No output."))
 
+    if subcall and ("output" in data or error):
+        subcall.value = {
+            "text": text or "",
+            "error": str(error or ""),
+            "success": bool(result.get("success", not error)),
+        }
     return resp
 
 
@@ -98,6 +106,8 @@ class PythonTool(FunctionTool):
         timeout: int = _DEFAULT_TIMEOUT_SECONDS,
     ) -> ToolExecResult:
         if permission_error := check_admin_permission(context, "Python execution"):
+            if subcall := current_subcall.get():
+                subcall.error = "PERMISSION_DENIED"
             return permission_error
         sb = await get_booter(
             context.context.context,
@@ -122,6 +132,8 @@ class PythonTool(FunctionTool):
             )
             return await handle_result(result, context.context.event)
         except Exception as e:
+            if isinstance(e, PermissionError) and (subcall := current_subcall.get()):
+                subcall.error = "PERMISSION_DENIED"
             return f"Error executing code: {str(e)}"
 
 
@@ -145,6 +157,8 @@ class LocalPythonTool(FunctionTool):
         timeout: int = _DEFAULT_TIMEOUT_SECONDS,
     ) -> ToolExecResult:
         if permission_error := check_admin_permission(context, "Python execution"):
+            if subcall := current_subcall.get():
+                subcall.error = "PERMISSION_DENIED"
             return permission_error
         sb = get_local_booter()
         if self.name in context.tool_call_timeout_exclude:
@@ -174,4 +188,6 @@ class LocalPythonTool(FunctionTool):
             )
             return await handle_result(result, context.context.event)
         except Exception as e:
+            if isinstance(e, PermissionError) and (subcall := current_subcall.get()):
+                subcall.error = "PERMISSION_DENIED"
             return f"Error executing code: {str(e)}"

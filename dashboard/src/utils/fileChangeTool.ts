@@ -16,6 +16,7 @@
  */
 
 import { findSystemNoticeIndex } from "@/utils/systemNotice";
+import type { PtcTrace } from "@/composables/ptcTrace";
 
 export const FILE_EDIT_TOOL_NAME = "astrbot_file_edit_tool";
 export const FILE_WRITE_TOOL_NAME = "astrbot_file_write_tool";
@@ -418,6 +419,7 @@ export function normalizeToolArgs(
  */
 export function collectFileChanges(
     parts: Array<Record<string, unknown>> | undefined | null,
+    includePrograms = true,
 ): FileChangeEntry[] {
     const entries: FileChangeEntry[] = [];
     if (!Array.isArray(parts)) return entries;
@@ -431,6 +433,10 @@ export function collectFileChanges(
             if (!tool || typeof tool !== "object") return;
             const call = tool as Record<string, unknown>;
             const name = String(call.name ?? "");
+            if (name === "run_code" && includePrograms && call.ptc) {
+                entries.push(...collectProgramChanges(call.ptc as PtcTrace));
+                return;
+            }
             if (!isFileChangeToolName(name)) return;
 
             const args = normalizeToolArgs(call.args ?? call.arguments);
@@ -519,6 +525,49 @@ export function collectFileChanges(
         });
     });
 
+    return entries;
+}
+
+/** Use committed subcall data even when the parent failed or history text was clipped. */
+export function collectProgramChanges(trace: PtcTrace): FileChangeEntry[] {
+    const entries: FileChangeEntry[] = [];
+    for (const call of trace.subcalls) {
+        if (call.status !== "completed" || !isFileChangeToolName(call.name)) continue;
+        const change = call.file_diff;
+        const base = { callId: call.id, status: "done" as const, tool: { ...call } };
+        if (change?.mode === "preview") continue;
+        if (change && "files" in change) {
+            for (const [i, file] of change.files.entries()) {
+                const kind = file.kind === "delete" ? "remove"
+                    : file.kind === "add" || file.move_to ? "write" : "edit";
+                entries.push({
+                    ...base,
+                    callId: `${call.id}:${i}`,
+                    kind,
+                    filePath: file.move_to || file.path,
+                    renamedFrom: file.move_to ? file.path : undefined,
+                    diff: file.diff,
+                    diffStat: kind === "edit" ? { adds: file.added, dels: file.removed } : null,
+                    lineCount: file.kind === "add" ? file.added : null,
+                });
+            }
+            continue;
+        }
+        // Earlier traces only stored arguments for writes and removals.
+        const args = normalizeToolArgs(call.args);
+        const mode = change?.mode ?? (call.name === FILE_WRITE_TOOL_NAME ? "write"
+            : FILE_REMOVE_TOOL_NAMES.has(call.name) ? "remove" : null);
+        if (!mode) continue;
+        const diff = change?.mode === "edit" ? change.diff : undefined;
+        entries.push({
+            ...base,
+            kind: mode === "rollback" ? "edit" : mode,
+            filePath: change?.path ?? String(args.path ?? ""),
+            diff,
+            diffStat: diff ? computeDiffStat(diff) : null,
+            lineCount: mode === "write" && args.content ? String(args.content).split("\n").length : null,
+        });
+    }
     return entries;
 }
 

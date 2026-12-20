@@ -73,6 +73,40 @@ function railMark(wrapper: ReturnType<typeof mountList>) {
 }
 
 describe("ChatMessageList generation mark", () => {
+  it("shows a running program directly and folds it separately from the reply", async () => {
+    const program = {
+      id: "program", name: "run_code", ts: Date.now() / 1000,
+      args: { code: "return 7", description: "检查数据" },
+      ptc: { status: "running", subcalls: [
+        { id: "1", name: "astrbot_file_read_tool", args: { path: "sample" }, status: "completed", result: "private text" },
+        { id: "2", name: "astrbot_grep_tool", args: {}, status: "running" },
+      ] },
+    };
+    const wrapper = mountList([botRecord("b", {
+      message: [{ type: "tool_call", tool_calls: [program] }],
+    })], true);
+    expect(wrapper.findAll(".ptc")).toHaveLength(1);
+    expect(wrapper.get(".ptc").text()).toContain("检查数据");
+    expect(wrapper.get(".ptc .counts").text().match(/× 1/g)).toHaveLength(2);
+    expect(wrapper.find(".ptc .details").exists()).toBe(false);
+    await wrapper.get(".ptc button").trigger("click");
+    expect(wrapper.get(".ptc .details").text()).toContain("return 7");
+    expect(wrapper.get("details").text()).toContain("private text");
+    await wrapper.setProps({ messages: [botRecord("b", {
+      message: [
+        { type: "tool_call", tool_calls: [{ ...program, result: "error", finished_ts: program.ts + 1, ptc: { ...program.ptc, status: "failed" } }] },
+        { type: "plain", text: "Final answer" },
+      ],
+    })], isStreaming: false });
+    expect(wrapper.find(".ptc").exists()).toBe(false);
+    await wrapper.get(".agent-work-pill").trigger("click");
+    expect(wrapper.find(".ptc [data-state=failed]").exists()).toBe(true);
+    expect(wrapper.get(".ptc .time").text()).toBe("1.0s");
+    await wrapper.get(".ptc button").trigger("click");
+    expect(wrapper.get(".ptc .details").text()).toContain("error");
+    wrapper.unmount();
+  });
+
   it("only enables tool timers for the live reply, including after history recovery", async () => {
     const messages = ["old", "live"].map((id) => botRecord(id, {
       message: [{ type: "tool_call", tool_calls: [{ id, name: "astrbot_shell_session", ts: 1 }] }],

@@ -679,6 +679,25 @@
   "subagentCollapse": {
     "hint": "Collapse the subagent card"
   },
+  "ptc": {
+    "running": "Running",
+    "completed": "Completed",
+    "failed": "Failed",
+    "interrupted": "Interrupted",
+    "queued": "Queued",
+    "not_started": "Not executed",
+    "uncertain": "Outcome uncertain",
+    "arguments": "Arguments",
+    "result": "Result",
+    "output": "Program output",
+    "read": "Read",
+    "grep": "Search",
+    "shell": "Shell",
+    "python": "Python",
+    "write": "File operation",
+    "transfer": "Transfer",
+    "other": "Other"
+  },
   "toolStatus": {
     "interrupted": "Interrupted",
     "done": "Done",

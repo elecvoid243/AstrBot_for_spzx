@@ -434,8 +434,12 @@
         "max_steps": { "description": "Maximum Tool Call Rounds" },
         "tool_schema_mode": {
           "description": "Tool Schema Mode",
-          "hint": "Skills-like sends names and descriptions before requesting parameters. Full sends complete definitions. Tool discovery sends built-in tools and lets the model search for available plugin and MCP tools.",
+          "hint": "Skills-like sends names and descriptions before requesting parameters. Full sends complete definitions. Tool discovery sends built-in tools and lets the model search for available plugin and MCP tools. Skills-like cannot identify tools inside a PTC program. Turn off PTC to select it.",
           "labels": ["Skills-like (two-stage)", "Full schema", "Tool discovery"]
+        },
+        "ptc_enabled": {
+          "description": "Programmatic Tool Calling (PTC)",
+          "hint": "Let the model call tools from a JavaScript program. Select Full or Tool discovery first. Skills-like cannot identify tools inside a program."
         },
         "tool_call_timeout": {
           "description": "Tool Call Timeout (seconds)"

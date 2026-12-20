@@ -125,6 +125,7 @@ AGENT_RUNNER_CONFIG_DEFAULTS: dict[str, dict[str, Any]] = {
         "misc": {
             "max_steps": 128,
             "tool_schema_mode": "full",
+            "ptc_enabled": False,
             "tool_call_timeout": 120,
             "tool_call_timeout_exclude": [
                 "wait_for_subagent",
@@ -299,6 +300,9 @@ def normalize_agent_runner(agent_runner: object) -> dict[str, Any]:
     default = AGENT_RUNNER_CONFIG_DEFAULTS[runner_type]
     normalized = _normalize_value(config, default)
     if runner_type == "local":
+        misc = normalized["misc"]
+        if misc["ptc_enabled"] and misc["tool_schema_mode"] == "skills_like":
+            raise ValueError("PTC and Skills-like cannot be enabled together.")
         # Rewrite legacy values (e.g. the deprecated ``truncate_by_turns``) so
         # the select never shows a raw strategy name the runtime cannot run.
         if (

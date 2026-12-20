@@ -156,3 +156,13 @@ If the proxy runs on the host, or in another container with the port published t
 If AstrBot and the proxy share a Docker network, use the proxy container name, for example `http://clash:7890`.
 
 Clash-style clients commonly use HTTP on `7890` and SOCKS on `7891`. Use `http://` or `socks5://` to match the protocol. For a host-installed proxy, it must listen on a host interface reachable from Docker, such as `0.0.0.0` or the Docker gateway interface, rather than only `127.0.0.1`; publish the proxy port to the host.
+
+## PTC
+
+This repository’s Dockerfile exports and installs dependencies from `pyproject.toml` at build time. Replace `IMAGE` with the candidate image to verify the first read offline without mounting any data directory.
+
+```bash
+docker run --rm --network none IMAGE python -m scripts.smoke_ptc
+```
+
+[PTC first read and troubleshooting](./cli#ptc)

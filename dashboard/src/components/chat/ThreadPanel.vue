@@ -88,6 +88,7 @@
 </template>
 
 <script setup lang="ts">
+import { mergePtcTrace } from "@/composables/ptcTrace";
 import {
   computed, nextTick, onBeforeUnmount, provide, reactive, ref, watch,
 } from "vue";
@@ -729,6 +730,10 @@ function processPayload(
     }
     if (chainType === "tool_call") {
       upsertToolCall(botRecord, parseJsonSafe(data));
+      return;
+    }
+    if (chainType === "ptc_trace") {
+      mergePtcTrace(botRecord, parseJsonSafe(data));
       return;
     }
     if (chainType === "tool_call_result") {

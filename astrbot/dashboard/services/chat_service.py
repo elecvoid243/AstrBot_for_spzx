@@ -852,6 +852,37 @@ class BotMessageAccumulator:
             self._store_tool_call(result_text)
             return
 
+        if chain_type == "ptc_trace":
+            update = self._parse_json_object(result_text) or {}
+            parent = self.pending_tool_calls.get(str(update.get("id"))) or {}
+            if trace := parent.get("ptc"):
+                trace["status"] = update["status"]
+                if update.get("image_attachment_ids"):
+                    parent["image_attachment_ids"] = update["image_attachment_ids"]
+                if update.get("finished_ts"):
+                    trace["finished_ts"] = update["finished_ts"]
+                if call := update.get("subcall"):
+                    # Only trim the decoded history copy, never the live event.
+                    if isinstance(result := call.get("result"), str):
+                        raw = result.encode("utf-8")
+                        limit = 64 * 1024
+                        if len(raw) > limit:
+                            marker = "\n… [结果已截断 / result truncated] …\n"
+                            half = (limit - len(marker.encode("utf-8"))) // 2
+                            call["result"] = (
+                                raw[:half].decode("utf-8", errors="ignore")
+                                + marker
+                                + raw[-half:].decode("utf-8", errors="ignore")
+                            )
+                    calls = trace["subcalls"]
+                    for previous in calls:
+                        if previous["id"] == call["id"]:
+                            previous.update(call)
+                            break
+                    else:
+                        calls.append(call)
+            return
+
         if chain_type == "tool_call_result":
             self._flush_pending_text()
             self._store_tool_call_result(result_text)
@@ -1202,6 +1233,9 @@ class BotMessageAccumulator:
         tool_call = self.pending_tool_calls.pop(tool_call_id, None) or {
             "id": tool_call_id
         }
+        if tool_call.get("ptc", {}).get("status") == "running":
+            # Invalid entry arguments can fail before the worker starts.
+            tool_call["ptc"]["status"] = "failed"
         tool_call["result"] = tool_result.get("result")
         tool_call["finished_ts"] = tool_result.get("ts")
         if tool_result.get("image_attachment_ids"):
@@ -3304,7 +3338,7 @@ class ChatService:
                         or pending_file_changes
                     )
                 elif (streaming and msg_type == "complete") or not streaming:
-                    if chain_type not in ("tool_call", "tool_call_result"):
+                    if chain_type not in ("tool_call", "tool_call_result", "ptc_trace"):
                         should_save = True
 
                 if should_save:

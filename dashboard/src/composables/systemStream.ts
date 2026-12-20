@@ -28,6 +28,7 @@
 // chain_types flush any trailing plain part first so the part order
 // matches the wire order, then dispatch into their own part types.
 
+import { mergePtcTrace } from "./ptcTrace.ts";
 import {
   isAskUserChoiceToolCall,
   isAskUserChoiceToolCallResult,
@@ -359,6 +360,9 @@ function dispatchPlainPayload(
     case "tool_call":
       pushOrMergeToolCall(entry, safeJsonParse(data));
       return;
+    case "ptc_trace":
+      mergePtcTrace(entry.record, safeJsonParse(data));
+      return;
     case "tool_call_result":
       mergeToolCallResult(entry, safeJsonParse(data));
       return;
@@ -500,6 +504,7 @@ export function processSystemPayload(
     if (
       chainType === "reasoning" ||
       chainType === "tool_call" ||
+      chainType === "ptc_trace" ||
       chainType === "tool_call_result" ||
       chainType === "interactive_choice" ||
       chainType === "agent_stats"

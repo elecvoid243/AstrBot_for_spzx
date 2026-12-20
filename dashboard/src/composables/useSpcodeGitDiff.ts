@@ -28,6 +28,9 @@ export const DEFAULT_SCOPE: GitDiffScope = "unstaged";
 /** Page size for the metadata list (server clamps to its own cap). */
 export const GIT_DIFF_PAGE_LIMIT = 200;
 
+/** Server-side cap for a single metadata page (mirrors MAX_PAGE_LIMIT). */
+export const GIT_DIFF_MAX_LIMIT = 1000;
+
 export type GitDiffFetchState =
   | { kind: "idle" }
   | { kind: "loading" }
@@ -58,6 +61,9 @@ export function useSpcodeGitDiff(
   let abortController: AbortController | null = null;
   let pollTimer: ReturnType<typeof setInterval> | null = null;
   let isMounted = true;
+  // How many files the user has chosen to load (200, 400, ...). Polling
+  // refreshes must keep this depth instead of collapsing to page one.
+  let loadedLimit = GIT_DIFF_PAGE_LIMIT;
 
   function currentSnapshot(): SpcodeGitDiffSnapshot | undefined {
     const s = state.value;
@@ -78,6 +84,7 @@ export function useSpcodeGitDiff(
   async function fetchPage(
     offset: number,
     signal: AbortSignal,
+    limit: number = GIT_DIFF_PAGE_LIMIT,
   ): Promise<SpcodeGitDiffSnapshot> {
     const umo = session.umo.value;
     if (!umo) throw new Error("no_project_loaded");
@@ -90,7 +97,7 @@ export function useSpcodeGitDiff(
           umo,
           scope,
           offset,
-          limit: GIT_DIFF_PAGE_LIMIT,
+          limit,
           ...(worktree ? { worktree } : {}),
         },
         signal,
@@ -111,16 +118,33 @@ export function useSpcodeGitDiff(
 
   async function refresh(): Promise<void> {
     if (!isMounted) return;
+    // Never interrupt an in-flight "load more": its appended result would
+    // otherwise be replaced by this refresh's first page.
+    if (state.value.kind === "ok-loading-more") return;
     if (!session.umo.value) {
       setPrevError("no_project_loaded");
       return;
     }
     abortController?.abort();
     abortController = new AbortController();
+    const signal = abortController.signal;
     const isFirst = currentSnapshot() === undefined;
     if (isFirst) state.value = { kind: "loading" };
     try {
-      state.value = { kind: "ok", snapshot: await fetchPage(0, abortController.signal) };
+      // Re-fetch at the depth the user already expanded to so a poll
+      // does not shrink the list back to the first page.
+      const target = loadedLimit;
+      let snapshot = await fetchPage(
+        0,
+        signal,
+        Math.min(target, GIT_DIFF_MAX_LIMIT),
+      );
+      while (snapshot.files.length < target && snapshot.hasMore) {
+        const page = await fetchPage(snapshot.nextOffset, signal);
+        if (!page.files.length) break;
+        snapshot = appendSpcodeGitDiffPage(snapshot, page);
+      }
+      state.value = { kind: "ok", snapshot };
     } catch (err) {
       if (!isMounted) return;
       if ((err as { name?: string })?.name === "CanceledError") return;
@@ -134,19 +158,20 @@ export function useSpcodeGitDiff(
     if (!snap || !snap.hasMore) return;
     if (state.value.kind === "ok-loading-more") return;
     state.value = { kind: "ok-loading-more", snapshot: snap };
+    // Cancel an in-flight first-page refresh so it cannot overwrite the
+    // appended list when it resolves later.
+    abortController?.abort();
+    abortController = new AbortController();
     try {
       // Snapshot switching invalidates the in-flight guard; re-check.
       const s = state.value;
       if (s.kind !== "ok-loading-more") return;
-      const signal = abortController?.signal;
-      if (!signal) return;
-      state.value = {
-        kind: "ok",
-        snapshot: appendSpcodeGitDiffPage(
-          s.snapshot,
-          await fetchPage(s.snapshot.nextOffset, signal),
-        ),
-      };
+      const merged = appendSpcodeGitDiffPage(
+        s.snapshot,
+        await fetchPage(s.snapshot.nextOffset, abortController.signal),
+      );
+      loadedLimit = merged.files.length;
+      state.value = { kind: "ok", snapshot: merged };
     } catch (err) {
       if (!isMounted) return;
       if ((err as { name?: string })?.name === "CanceledError") return;
@@ -179,6 +204,7 @@ export function useSpcodeGitDiff(
   watch(
     [() => toValue(worktreeRef), () => toValue(scopeRef)],
     () => {
+      loadedLimit = GIT_DIFF_PAGE_LIMIT;
       if (isMounted && toValue(enabled)) void refresh();
     },
     { flush: "post" },
@@ -188,10 +214,10 @@ export function useSpcodeGitDiff(
     () => session.umo.value,
     (newUmo, oldUmo) => {
       if (!isMounted) return;
-      // v3.10: 侧栏关闭时不跟会话切换发请求(GitDiffSidebar 打开时会主动 refresh)。
-      if (!toValue(enabled)) return;
       if (newUmo && newUmo !== oldUmo) {
-        void refresh();
+        loadedLimit = GIT_DIFF_PAGE_LIMIT;
+        // v3.10: 侧栏关闭时不跟会话切换发请求(GitDiffSidebar 打开时会主动 refresh)。
+        if (toValue(enabled)) void refresh();
       }
     },
   );
@@ -199,9 +225,9 @@ export function useSpcodeGitDiff(
     () => session.directory.value,
     (newDir, oldDir) => {
       if (!isMounted) return;
-      if (!toValue(enabled)) return;
       if (newDir && newDir !== oldDir && session.umo.value) {
-        void refresh();
+        loadedLimit = GIT_DIFF_PAGE_LIMIT;
+        if (toValue(enabled)) void refresh();
       }
     },
   );

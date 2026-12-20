@@ -583,6 +583,30 @@
   "subagentCollapse": {
     "hint": "Свернуть карточку субагента"
   },
+  "ptc": {
+    "running": "Выполняется",
+    "subcalls": "Подвызовы",
+    "completedBeforeFailure": "Программа завершилась с ошибкой. Все подвызовы выполнены ({count}).",
+    "noSubcalls": "Нет подвызовов",
+    "pendingOutput": "Ожидание вывода…",
+    "noOutput": "Нет вывода программы",
+    "completed": "Готово",
+    "failed": "Ошибка",
+    "interrupted": "Прервано",
+    "queued": "В очереди",
+    "not_started": "Не выполнено",
+    "uncertain": "Результат неизвестен",
+    "arguments": "Параметры",
+    "result": "Результат",
+    "output": "Вывод",
+    "read": "Чтение",
+    "grep": "Поиск",
+    "shell": "Shell",
+    "python": "Python",
+    "write": "Файлы",
+    "transfer": "Передача",
+    "other": "Другое"
+  },
   "toolStatus": {
     "interrupted": "Прервано",
     "done": "Готово",

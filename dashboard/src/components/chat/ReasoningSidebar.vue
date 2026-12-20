@@ -49,6 +49,7 @@
           v-if="parts.length || reasoning"
           :key="focusKey || undefined"
           ref="timelineRef"
+          :message-id="messageId"
           :parts="parts"
           :reasoning="reasoning"
           :is-dark="isDark"
@@ -76,6 +77,7 @@ import ReasoningTimeline from "@/components/chat/message_list_comps/ReasoningTim
 
 const props = defineProps<{
   modelValue: boolean;
+  messageId?: string | number;
   parts: MessagePart[];
   reasoning?: string;
   isDark?: boolean;

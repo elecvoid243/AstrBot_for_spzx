@@ -117,6 +117,7 @@ These paths use the current default sidebar. If you customized it, open `Setting
 
 | Previous entry point or name | Current entry point |
 | --- | --- |
+| Inline PTC card in the chat | [Tool activity summary → reasoning sidebar → `run_code`](./agent-runner.md#programmatic-tool-calling-ptc) |
 | Providers → Add Provider → Agent Runner | Config → Select a profile → AI → `…` beside the AI heading → Change execution mode |
 | Data / Dashboard | Data & Logs → Statistics |
 | Conversation Management / Conversations | Data & Logs → Conversations |

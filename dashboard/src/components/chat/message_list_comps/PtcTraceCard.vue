@@ -1,29 +1,62 @@
 <template>
-  <section class="ptc">
-    <button type="button" :aria-expanded="expanded" @click="emit('update:expanded', !expanded)">
-      <span class="purpose">{{ toolCall.args?.description?.trim?.() || "run_code" }}</span>
-      <span class="status" :data-state="status">{{ tm("ptc." + status) }}</span>
-      <span class="time">{{ duration }}</span>
-      <v-icon size="18">{{ expanded ? "mdi-chevron-down" : "mdi-chevron-right" }}</v-icon>
-      <span v-if="counts.size" class="counts">
-        <span v-for="[kind, count] in counts" :key="kind">{{ tm("ptc." + kind) }} × {{ count }}</span>
-      </span>
-    </button>
-    <FileChangeCard
-      v-for="change in changes"
-      :key="change.callId"
-      :entry="change"
-      :is-dark="isDark"
-      :read-only="inert"
-    />
-    <div v-if="expanded" class="details">
-      <strong>JavaScript</strong>
-      <pre>{{ toolCall.args?.code }}</pre>
+  <button
+    v-if="description || counts.size"
+    type="button"
+    class="program-summary"
+    :aria-expanded="expanded"
+    @click="emit('update:expanded', !expanded)"
+  >
+    <span v-if="description" class="purpose">{{ description }}</span>
+    <span v-if="counts.size" class="counts">
+      <span v-for="[kind, count] in counts" :key="kind">{{ tm("ptc." + kind) }} × {{ count }}</span>
+    </span>
+  </button>
+
+  <FileChangeCard
+    v-for="change in changes"
+    :key="change.callId"
+    :entry="change"
+    :is-dark="isDark"
+    :read-only="inert"
+  />
+
+  <div v-if="expanded" class="details">
+    <div class="sections" role="group" aria-label="run_code">
+      <button
+        v-for="tab in tabs"
+        :key="tab"
+        type="button"
+        :data-tab="tab"
+        :aria-pressed="selected === tab"
+        @click="selection = tab"
+      >
+        {{ tab === "code" ? "JavaScript" : tm("ptc." + tab) }}
+        <span v-if="tab === 'subcalls'">{{ trace.subcalls.length }}</span>
+      </button>
+    </div>
+
+    <div v-if="selected === 'output'">
+      <pre :class="{ error: error || status === 'failed' }">{{ outputText }}</pre>
+      <div v-if="allCompletedBeforeFailure" class="retained">
+        <CircleCheck :size="14" aria-hidden="true" />
+        {{ tm("ptc.completedBeforeFailure", { count: trace.subcalls.length }) }}
+      </div>
+    </div>
+    <pre v-else-if="selected === 'code'">{{ toolCall.args?.code }}</pre>
+    <dl v-else-if="selected === 'arguments'" class="args">
+      <template v-if="toolCall.id"><dt>ID</dt><dd>{{ toolCall.id }}</dd></template>
+      <template v-for="[key, value] in parameters" :key="key">
+        <dt>{{ key }}</dt><dd>{{ value }}</dd>
+      </template>
+    </dl>
+    <template v-else>
+      <div v-if="!trace.subcalls.length" class="empty">{{ tm("ptc.noSubcalls") }}</div>
       <details v-for="(call, index) in trace.subcalls" :key="call.id">
         <summary>
-          <span class="time">#{{ index + 1 }}</span>
-          {{ call.name }}
+          <span class="index">#{{ index + 1 }}</span>
+          <span class="name">{{ call.name }}</span>
           <span class="status" :data-state="call.status">{{ tm("ptc." + call.status) }}</span>
+          <ChevronRight :size="14" aria-hidden="true" />
         </summary>
         <strong>{{ tm("ptc.arguments") }}</strong>
         <pre>{{ JSON.stringify(call.args, null, 2) }}</pre>
@@ -50,16 +83,13 @@
           />
         </template>
       </details>
-      <template v-if="toolCall.finished_ts || output || error || loading">
-        <strong>{{ tm("ptc.output") }}</strong>
-        <pre>{{ loading ? "…" : error || output }}</pre>
-      </template>
-    </div>
-  </section>
+    </template>
+  </div>
 </template>
 
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref } from "vue";
+import { ChevronRight, CircleCheck } from "@lucide/vue";
 import ToolCallImage from "./ToolCallImage.vue";
 import DiffPreview from "./DiffPreview.vue";
 import FileChangeCard from "./FileChangeCard.vue";
@@ -72,10 +102,9 @@ const emit = defineEmits<{ "update:expanded": [expanded: boolean] }>();
 const props = defineProps<{
   toolCall: Record<string, any>;
   expanded: boolean;
-  active: boolean;
+  status: string;
   inert: boolean;
   isDark?: boolean;
-  duration: string;
   output?: string;
   loading: boolean;
   error?: string;
@@ -83,12 +112,27 @@ const props = defineProps<{
 
 const trace = computed(() => props.toolCall.ptc as PtcTrace);
 const changes = computed(() => collectProgramChanges(trace.value));
-const status = computed(() => {
-  if (props.toolCall.status === "interrupted") return "interrupted";
-  if (trace.value.status !== "running") return trace.value.status;
-  if (props.toolCall.finished_ts) return "failed";
-  return props.active ? "running" : "interrupted";
+const description = computed(() => props.toolCall.args?.description?.trim?.() || "");
+const parameters = computed(() =>
+  Object.entries(props.toolCall.args ?? {}).filter(([key]) => key !== "code"),
+);
+const tabs = ["output", "subcalls", "code", "arguments"] as const;
+const selection = ref<(typeof tabs)[number]>();
+// Surface a failure immediately unless the reader has already picked a section.
+const selected = computed(() => {
+  if (selection.value) return selection.value;
+  if (props.status === "failed" || props.status === "interrupted" || props.error) return "output";
+  return trace.value.subcalls.length || props.status === "running" ? "subcalls" : "output";
 });
+const outputText = computed(() => {
+  if (props.loading) return "…";
+  return props.error || props.output ||
+    tm(props.status === "running" ? "ptc.pendingOutput" : "ptc.noOutput");
+});
+const allCompletedBeforeFailure = computed(() =>
+  props.status === "failed" && trace.value.subcalls.length > 0 &&
+  trace.value.subcalls.every(call => call.status === "completed"),
+);
 
 const kinds: Record<string, string> = {
   astrbot_file_read_tool: "read",
@@ -118,50 +162,99 @@ const counts = computed(() => {
 </script>
 
 <style scoped>
-.ptc {
-  margin: 6px 0;
+.program-summary, .details {
+  margin-left: 24px;
+  overflow-wrap: anywhere;
   font-size: 13px;
   line-height: 1.6;
-  border: 1px solid rgba(var(--v-theme-on-surface), 0.13);
-  border-radius: 10px;
-  color: rgba(var(--v-theme-on-surface), 0.85);
-  overflow-wrap: anywhere;
 }
-button {
-  display: grid;
-  width: 100%;
-  grid-template-columns: minmax(0, 1fr) auto auto auto;
-  align-items: center;
-  gap: 5px 10px;
-  padding: 10px 14px;
-  text-align: left;
-  color: inherit;
-}
-button, summary { cursor: pointer; }
-.purpose { font-size: 14px; font-weight: 600; }
-.counts {
+.program-summary {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 16px;
-  grid-column: 1 / -1;
+  align-items: baseline;
+  gap: 2px 6px;
+  max-width: calc(100% - 24px);
+  text-align: left;
+  margin-top: 2px;
+  color: inherit;
 }
-.time, .counts { opacity: 0.72; font-variant-numeric: tabular-nums; }
-.status { font-size: 12px; margin-left: 4px; }
+.purpose { color: rgba(var(--v-theme-on-surface), 0.78); }
+.program-summary:hover .purpose { color: rgb(var(--v-theme-primary)); }
+.counts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0 6px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: rgba(var(--v-theme-on-surface), 0.6);
+}
+.counts span { white-space: nowrap; }
+.counts span + span::before, .purpose + .counts::before { content: "·"; }
+.counts span + span::before { margin-right: 6px; }
+.details { margin-top: 7px; }
+.sections {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 14px;
+  margin-bottom: 9px;
+  border-bottom: 1px solid rgba(var(--v-theme-on-surface), 0.1);
+}
+.sections button {
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  padding: 3px 0 6px;
+  font-size: 12px;
+  color: inherit;
+}
+.sections button:hover, .sections button[aria-pressed="true"] {
+  color: rgb(var(--v-theme-primary));
+}
+.sections button[aria-pressed="true"] { border-color: currentColor; font-weight: 600; }
+.retained, summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.retained svg { color: rgb(var(--v-theme-success)); }
+summary { cursor: pointer; padding: 5px 0; }
+summary::-webkit-details-marker { display: none; }
+summary:hover { color: rgb(var(--v-theme-primary)); }
+svg, .status, .index { flex-shrink: 0; }
+details[open] summary svg { transform: rotate(90deg); }
+.index { opacity: 0.72; font-variant-numeric: tabular-nums; }
 [data-state="completed"] { color: rgb(var(--v-theme-success)); }
 [data-state="running"] { color: rgb(var(--v-theme-primary)); }
 [data-state="failed"], [data-state="uncertain"] { color: rgb(var(--v-theme-error)); }
-.details { padding: 0 14px 6px; }
-strong { display: block; margin: 8px 0 4px; font-weight: 500; }
-details { border-top: 1px solid rgba(var(--v-theme-on-surface), 0.1); }
-summary { padding: 7px 0; }
+strong { display: block; font-size: 11.5px; margin: 5px 0; }
+.args {
+  margin: 0;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  border: 1px solid rgba(var(--v-theme-on-surface), 0.08);
+  border-radius: 4px;
+}
+.args > * { margin: 0; padding: 3px 8px; font: 12px/1.6 monospace; }
+.args > :nth-child(n+3) { border-top: 1px solid rgba(var(--v-theme-on-surface), 0.06); }
+dd { color: rgb(var(--v-theme-on-surface)); }
 pre {
   background: rgba(var(--v-theme-on-surface), 0.045);
-  border-radius: 6px;
+  color: rgba(var(--v-theme-on-surface), 0.84);
+  border-radius: 5px;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
   max-height: 22rem;
   overflow: auto;
-  padding: 10px;
-  font: 12px/1.55 monospace;
+  padding: 7px 9px;
+  font: 12px/1.6 monospace;
   margin: 0 0 8px;
+}
+pre.error {
+  color: rgb(var(--v-theme-error));
+  background: rgba(var(--v-theme-error), 0.07);
+}
+@container (max-width: 330px) {
+  .details { margin-left: 8px; }
+  .sections { gap: 0 9px; }
 }
 </style>

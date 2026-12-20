@@ -10,7 +10,8 @@ import { mount } from "@vue/test-utils";
 import { defineComponent, h } from "vue";
 import ChatMessageList from "@/components/chat/ChatMessageList.vue";
 import ToolCallCard from "@/components/chat/message_list_comps/ToolCallCard.vue";
-import type { ChatContent, ChatRecord } from "@/composables/useMessages";
+import ReasoningSidebar from "@/components/chat/ReasoningSidebar.vue";
+import { messageBlocks, type ChatContent, type ChatRecord } from "@/composables/useMessages";
 
 // The list mirrors pending interactive choices into Pinia on mount; this
 // spec only cares about the generation mark.
@@ -73,7 +74,7 @@ function railMark(wrapper: ReturnType<typeof mountList>) {
 }
 
 describe("ChatMessageList generation mark", () => {
-  it("shows a running program directly and folds it separately from the reply", async () => {
+  it("groups PTC with ordinary tools in the same reasoning sidebar during and after a turn", async () => {
     const program = {
       id: "program", name: "run_code", ts: Date.now() / 1000,
       args: { code: "return 7", description: "检查数据" },
@@ -82,28 +83,52 @@ describe("ChatMessageList generation mark", () => {
         { id: "2", name: "astrbot_grep_tool", args: {}, status: "running" },
       ] },
     };
-    const wrapper = mountList([botRecord("b", {
-      message: [{ type: "tool_call", tool_calls: [program] }],
-    })], true);
-    expect(wrapper.findAll(".ptc")).toHaveLength(1);
-    expect(wrapper.get(".ptc").text()).toContain("检查数据");
-    expect(wrapper.get(".ptc .counts").text().match(/× 1/g)).toHaveLength(2);
-    expect(wrapper.find(".ptc .details").exists()).toBe(false);
-    await wrapper.get(".ptc button").trigger("click");
-    expect(wrapper.get(".ptc .details").text()).toContain("return 7");
-    expect(wrapper.get("details").text()).toContain("private text");
-    await wrapper.setProps({ messages: [botRecord("b", {
+    const message = botRecord("b", {
       message: [
+        { type: "plain", text: "Starting" },
+        { type: "think", think: "Check the files" },
+        { type: "tool_call", tool_calls: [{ id: "normal", name: "todo_manage", ts: 1 }] },
+        { type: "tool_call", tool_calls: [program] },
+      ],
+    });
+    const wrapper = mountList([message], true);
+    expect(wrapper.find(".ptc").exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("private text");
+    expect(wrapper.findAll(".reasoning-header")).toHaveLength(1);
+    await wrapper.get(".reasoning-header").trigger("click");
+    const target = wrapper.emitted("openReasoning")![0][0] as { message: ChatRecord; blockIndex: number };
+    expect(target.blockIndex).toBe(1);
+    const parts = messageBlocks(target.message.content)[target.blockIndex].parts;
+    const sidebar = mount(ReasoningSidebar, {
+      props: { modelValue: true, parts, isStreaming: true, messageId: message.id },
+      global: { stubs: { "v-btn": true, "v-icon": true } },
+    });
+    expect(sidebar.findAllComponents(ToolCallCard)).toHaveLength(2);
+    expect(sidebar.findAllComponents(ToolCallCard)[1].props("messageId")).toBe("b");
+    expect(sidebar.get(".ptc .tool-call-title").text()).toContain("run_code");
+    expect(sidebar.get(".ptc .program-status").attributes("data-state")).toBe("running");
+    expect(sidebar.get(".ptc .purpose").text()).toBe("检查数据");
+    expect(sidebar.get(".ptc .counts").text().match(/× 1/g)).toHaveLength(2);
+    expect(sidebar.find(".ptc .details").exists()).toBe(false);
+    await sidebar.get(".ptc .tool-call-header").trigger("click");
+    expect(sidebar.get("details").text()).toContain("private text");
+    await sidebar.get('[data-tab="code"]').trigger("click");
+    expect(sidebar.get(".ptc .details").text()).toContain("return 7");
+    sidebar.unmount();
+
+    const finished = botRecord("b", {
+      message: [
+        { type: "plain", text: "Starting" },
         { type: "tool_call", tool_calls: [{ ...program, result: "error", finished_ts: program.ts + 1, ptc: { ...program.ptc, status: "failed" } }] },
         { type: "plain", text: "Final answer" },
       ],
-    })], isStreaming: false });
+    });
+    await wrapper.setProps({ messages: [finished], isStreaming: false });
     expect(wrapper.find(".ptc").exists()).toBe(false);
     await wrapper.get(".agent-work-pill").trigger("click");
-    expect(wrapper.find(".ptc [data-state=failed]").exists()).toBe(true);
-    expect(wrapper.get(".ptc .time").text()).toBe("1.0s");
-    await wrapper.get(".ptc button").trigger("click");
-    expect(wrapper.get(".ptc .details").text()).toContain("error");
+    expect(wrapper.find(".ptc").exists()).toBe(false);
+    await wrapper.get(".reasoning-header").trigger("click");
+    expect(wrapper.emitted("openReasoning")![1][0]).toMatchObject({ blockIndex: 1 });
     wrapper.unmount();
   });
 

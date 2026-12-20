@@ -109,7 +109,14 @@
               />
             </template>
           </ToolCallItem>
-          <ToolCallCard v-else :tool-call="entry.tool" :is-dark="isDark" :is-active="isStreaming" :inert="inert" />
+          <ToolCallCard
+            v-else
+            :tool-call="entry.tool"
+            :message-id="messageId"
+            :is-dark="isDark"
+            :is-active="isStreaming"
+            :inert="inert"
+          />
         </div>
 
         <button
@@ -160,6 +167,7 @@ import { useModuleI18n } from "@/i18n/composables";
 
 const props = defineProps<{
   parts?: MessagePart[];
+  messageId?: string | number;
   reasoning?: string;
   isDark?: boolean;
   isStreaming?: boolean;

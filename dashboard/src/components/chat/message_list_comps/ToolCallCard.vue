@@ -1,17 +1,5 @@
 <template>
-  <PtcTraceCard
-    v-if="toolCall.ptc"
-    v-model:expanded="isExpanded"
-    :tool-call="toolCall"
-    :inert="inert"
-    :active="isActive"
-    :is-dark="isDark"
-    :duration="toolCallDuration"
-    :output="resolvedResult || toolCall.result || resultPreview"
-    :loading="resultLoading"
-    :error="resultError"
-  />
-  <div v-else class="tool-call-card" :class="{ expanded: isExpanded, 'session-call': session }">
+  <div class="tool-call-card" :class="{ expanded: isExpanded, 'session-call': session, ptc: toolCall.ptc }">
     <button
       class="tool-call-header"
       type="button"
@@ -23,14 +11,26 @@
         <span class="tool-call-title" :title="session.title">{{ session.title }}</span>
         <span class="session-call-state">{{ session.label }}</span>
       </template>
-      <v-icon v-else size="16" class="tool-call-icon">{{ toolCallIcon }}</v-icon>
-      <span v-if="!session" class="tool-call-title">
-        {{
-          imageAttachmentIds.length
-            ? tm("actions.toolCallViewedImage")
-            : tm("actions.toolCallUsed", { name: displayToolName })
-        }}
-      </span>
+      <template v-else-if="toolCall.ptc">
+        <CodeXml :size="16" class="tool-call-icon" aria-hidden="true" />
+        <span class="tool-call-title">
+          <span>{{ programLabel[0] }}</span><strong>run_code</strong><span>{{ programLabel[1] }}</span>
+        </span>
+        <span class="program-status" :data-state="programStatus">
+          <LoaderCircle v-if="programStatus === 'running'" :size="13" aria-hidden="true" />
+          {{ tm("ptc." + programStatus) }}
+        </span>
+      </template>
+      <template v-else>
+        <v-icon size="16" class="tool-call-icon">{{ toolCallIcon }}</v-icon>
+        <span class="tool-call-title">
+          {{
+            imageAttachmentIds.length
+              ? tm("actions.toolCallViewedImage")
+              : tm("actions.toolCallUsed", { name: displayToolName })
+          }}
+        </span>
+      </template>
       <span v-if="!session || toolCall.finished_ts || isRunning" class="tool-call-duration">{{ toolCallDuration }}</span>
       <v-icon
         size="22"
@@ -41,8 +41,19 @@
       </v-icon>
     </button>
 
+    <PtcTraceCard
+      v-if="toolCall.ptc"
+      v-model:expanded="isExpanded"
+      :tool-call="toolCall"
+      :inert="inert"
+      :status="programStatus"
+      :is-dark="isDark"
+      :output="resolvedResult || toolCall.result || resultPreview"
+      :loading="resultLoading"
+      :error="resultError"
+    />
     <SessionActivity
-      v-if="session && isExpanded"
+      v-else-if="session && isExpanded"
       :tools="[sessionTool]"
       :inert="inert"
       expanded
@@ -64,7 +75,7 @@
       {{ collapsedResultPreview }}
     </div>
 
-    <div v-if="isExpanded && !sessionTools.has(toolCall.name)" class="tool-call-details">
+    <div v-if="isExpanded && !toolCall.ptc && !sessionTools.has(toolCall.name)" class="tool-call-details">
       <div v-if="toolCall.id" class="tool-call-detail-row">
         <span class="detail-label">ID:</span>
         <code class="detail-value">
@@ -199,7 +210,7 @@
 
 <script setup>
 import { computed, inject, onUnmounted, reactive, ref, watch } from "vue";
-import { Send, Clock3, BookOpen, MessageSquarePlus, List, Inbox } from "@lucide/vue";
+import { Send, Clock3, BookOpen, MessageSquarePlus, List, Inbox, CodeXml, LoaderCircle } from "@lucide/vue";
 import { useModuleI18n } from "@/i18n/composables";
 import { fetchWithAuth } from "@/api/http";
 import { chatApi } from "@/api/v1";
@@ -255,6 +266,16 @@ const props = defineProps({
 });
 
 const { tm } = useModuleI18n("features/chat");
+const programLabel = computed(() =>
+  tm("actions.toolCallUsed", { name: "run_code" }).split("run_code"),
+);
+const programStatus = computed(() => {
+  if (props.toolCall.status === "interrupted") return "interrupted";
+  const status = props.toolCall.ptc?.status;
+  if (status !== "running") return status;
+  if (props.toolCall.finished_ts) return "failed";
+  return props.isActive ? "running" : "interrupted";
+});
 const isExpanded = ref(props.initialExpanded);
 const resolvedResult = ref("");
 const destinations = inject(sessionDestinations, null);
@@ -602,6 +623,65 @@ onUnmounted(() => {
 .tool-call-header:hover {
   color: rgba(var(--v-theme-on-surface), 0.88);
 }
+
+.ptc {
+  container-type: inline-size;
+}
+
+.ptc .tool-call-header {
+  display: flex;
+  align-items: center;
+  line-height: 22px;
+}
+
+.ptc .tool-call-title,
+.ptc .program-status,
+.ptc .tool-call-duration {
+  display: inline-flex;
+  align-items: center;
+  line-height: inherit;
+  white-space: nowrap;
+}
+
+.ptc .tool-call-title span { white-space: pre; }
+
+.ptc .tool-call-title strong {
+  font-weight: 600;
+  color: rgba(var(--v-theme-on-surface), 0.86);
+}
+
+.ptc .program-status,
+.ptc .tool-call-duration {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.ptc .tool-call-duration { font-size: 13px; }
+
+.program-status {
+  gap: 4px;
+}
+
+.program-status[data-state="completed"] { --state-color: var(--v-theme-success); }
+.program-status[data-state="running"] { --state-color: var(--v-theme-primary); }
+.program-status[data-state="failed"] { --state-color: var(--v-theme-error); }
+.program-status[data-state] {
+  color: color-mix(in srgb, rgb(var(--state-color, var(--v-theme-on-surface))) 72%, rgb(var(--v-theme-on-surface)));
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .program-status svg { animation: ptc-spin 1.5s linear infinite; }
+}
+
+@keyframes ptc-spin {
+  to { transform: rotate(360deg); }
+}
+
+@container (max-width: 330px) {
+  .ptc .tool-call-header { gap: 5px; }
+  .ptc .tool-call-title span { display: none; }
+}
+
 .session-call {
   margin: 0;
 }

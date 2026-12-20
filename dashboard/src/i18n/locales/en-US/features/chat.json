@@ -681,6 +681,11 @@
   },
   "ptc": {
     "running": "Running",
+    "subcalls": "Subcalls",
+    "completedBeforeFailure": "Program failed. All subcalls completed ({count}).",
+    "noSubcalls": "No subcalls yet",
+    "pendingOutput": "Waiting for output…",
+    "noOutput": "No program output",
     "completed": "Completed",
     "failed": "Failed",
     "interrupted": "Interrupted",

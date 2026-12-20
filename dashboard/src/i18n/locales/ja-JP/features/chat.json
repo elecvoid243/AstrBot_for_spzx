@@ -352,6 +352,30 @@
   "ipython": {
     "output": "出力"
   },
+  "ptc": {
+    "running": "実行中",
+    "subcalls": "サブ呼び出し",
+    "completedBeforeFailure": "プログラムが失敗しました。{count} 件のサブ呼び出しはすべて完了しています。",
+    "noSubcalls": "サブ呼び出しはありません",
+    "pendingOutput": "出力を待っています…",
+    "noOutput": "プログラムの出力はありません",
+    "completed": "完了",
+    "failed": "失敗",
+    "interrupted": "中断",
+    "queued": "待機中",
+    "not_started": "未実行",
+    "uncertain": "結果不明",
+    "arguments": "引数",
+    "result": "結果",
+    "output": "プログラム出力",
+    "read": "読み取り",
+    "grep": "検索",
+    "shell": "Shell",
+    "python": "Python",
+    "write": "ファイル操作",
+    "transfer": "転送",
+    "other": "その他"
+  },
   "toolStatus": {
     "interrupted": "中断",
     "done": "完了",

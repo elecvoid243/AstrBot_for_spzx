@@ -350,6 +350,7 @@
                 >
                   <ReasoningBlock
                     v-if="entry.block.kind === 'thinking'"
+                    :message-id="msg.id"
                     :parts="entry.block.parts"
                     :is-dark="isDark"
                     :initial-expanded="false"

@@ -69,6 +69,7 @@
     >
       <ReasoningTimeline
         ref="timelineRef"
+        :message-id="messageId"
         :parts="renderParts"
         :reasoning="reasoning"
         :is-dark="isDark"
@@ -112,6 +113,7 @@ import {
 
 const props = defineProps<{
   parts?: MessagePart[];
+  messageId?: string | number;
   reasoning?: string;
   isDark?: boolean;
   initialExpanded?: boolean;

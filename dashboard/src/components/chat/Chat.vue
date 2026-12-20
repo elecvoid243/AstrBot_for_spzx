@@ -1518,6 +1518,7 @@
     <ReasoningSidebar
       v-model="reasoningPanelOpen"
       :parts="activeReasoningParts"
+      :message-id="activeReasoningTarget?.message.id"
       :is-streaming="activeReasoningIsStreaming"
       :is-dark="isDark"
       :focus-call-id="activeReasoningTarget?.callId ?? null"

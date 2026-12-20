@@ -3753,18 +3753,6 @@ export function messageBlocks(content: ChatContent): MessageDisplayBlock[] {
       : source;
     if (isEmptyPlainPart(part)) continue;
 
-    // A live program has its own disclosure. Keep it outside the collapsed
-    // reasoning panel and separate from the final answer.
-    if (part.type === "tool_call" && part.tool_calls?.some((tool) => tool.ptc)) {
-      if (currentKind && currentParts.length) {
-        blocks.push({ kind: currentKind, parts: currentParts });
-      }
-      blocks.push({ kind: "content", parts: [part] });
-      currentKind = null;
-      currentParts = [];
-      continue;
-    }
-
     const nextKind: MessageDisplayBlock["kind"] = isThinkingPart(part)
       ? "thinking"
       : "content";

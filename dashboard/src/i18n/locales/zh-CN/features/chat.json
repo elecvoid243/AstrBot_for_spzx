@@ -680,7 +680,12 @@
     "hint": "折叠执行卡片"
   },
   "ptc": {
-    "running": "运行中",
+    "running": "执行中",
+    "subcalls": "子调用",
+    "completedBeforeFailure": "程序执行失败，{count} 个子调用均已完成",
+    "noSubcalls": "暂无子调用",
+    "pendingOutput": "等待程序输出…",
+    "noOutput": "程序没有输出",
     "completed": "已完成",
     "failed": "失败",
     "interrupted": "已中断",

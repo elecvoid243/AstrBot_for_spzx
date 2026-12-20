@@ -58,11 +58,13 @@ Open the target profile and go to **AI → Advanced → Execution** in the built
 
 Skills-like loads parameters by top-level tool name and cannot identify calls inside a program. Selecting Skills-like disables the PTC switch. To select Skills-like while PTC is on, turn off PTC first.
 
-When a program starts, ChatUI shows its description, status and elapsed time. The card counts calls by operation, listing queued and unexecuted calls separately. Expand it to see the JavaScript and program output. Select a subcall to inspect its original tool name, arguments, status and result. Numbers follow submission order even when parallel reads finish out of order.
+**Previous entry → New entry**　Inline PTC card in the chat → select the tool activity summary → expand `run_code` in the reasoning sidebar. After the reply arrives, expand the completed work above it first. On narrow screens, the reasoning panel opens full screen.
 
-After the reply arrives, expand the work history above it to reopen the card. If the program failed or was interrupted, check operations marked **Outcome uncertain** before retrying. Subcall details are not automatically sent to the model.
+The first line shows the tool name, status and elapsed time. The second line shows the description and operation counts. Select either line to expand the card. Switch between **Program output**, **Subcalls**, **JavaScript** and **Arguments**. Subcalls are numbered in submission order. Expand one to inspect its original name, arguments, status, result and images. Select a file next to the activity summary to locate its changes.
 
-![Expanded program card showing the first file read](./ptc-trace.png)
+Failed and interrupted programs open on **Program output**. Earlier operations may already have taken effect. Before retrying, check their results, especially operations marked **Outcome uncertain**. Subcall details are not automatically sent to the model.
+
+![The reasoning sidebar shows run_code status and program output beside the tool activity summary](./ptc-trace.png)
 
 #### Process files in batches
 

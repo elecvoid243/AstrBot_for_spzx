@@ -53,6 +53,8 @@ it("shows each committed file once after a failed program reload, independent of
     expect(cards[i].get("diff-preview-stub").attributes("content")).toBe(diff);
   }
   await wrapper.get(".ptc > button").trigger("click");
+  expect(wrapper.get('[data-tab="output"]').attributes("aria-pressed")).toBe("true");
+  await wrapper.get('[data-tab="subcalls"]').trigger("click");
   expect(wrapper.findAll("details diff-preview-stub")).toHaveLength(4);
   expect(wrapper.findAllComponents(FileChangeCard)).toHaveLength(7);
   wrapper.unmount();

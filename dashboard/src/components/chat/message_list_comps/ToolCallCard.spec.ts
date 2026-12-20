@@ -100,6 +100,64 @@ describe("ToolCallCard apply_patch result", () => {
   });
 });
 
+describe("PTC preview in the reasoning timeline", () => {
+  it("keeps run_code in the header and the description and counts below it", async () => {
+    const toolCall = {
+      name: "run_code", id: "program", ts: 10, finished_ts: 11.1,
+      args: { description: "Inspect files", code: "return 7", timeout_ms: 300000 },
+      result: "Program failed",
+      ptc: {
+        status: "failed",
+        subcalls: [{ id: "sub-1", name: "astrbot_file_read_tool", status: "completed", result: "file text" }],
+      },
+    };
+    const card = mount(ToolCallCard, { props: { toolCall }, global: { stubs: STUBS } });
+    const header = card.get(".tool-call-header");
+    expect(header.get(".tool-call-title").text()).toContain("run_code");
+    expect(header.text()).not.toContain("Inspect files");
+    expect(header.get(".program-status").attributes("data-state")).toBe("failed");
+    expect(header.get(".tool-call-duration").text()).toBe("1.1s");
+    expect(card.get(".program-summary").text()).toContain("Inspect files");
+    expect(card.get(".counts").text()).toContain("ptc.read × 1");
+    await card.get(".program-summary").trigger("click");
+    expect(card.get('[data-tab="output"]').attributes("aria-pressed")).toBe("true");
+    expect(card.get(".details").text()).toContain("Program failed");
+    expect(card.get(".retained").text()).toContain("ptc.completedBeforeFailure:1");
+    await card.get('[data-tab="subcalls"]').trigger("click");
+    expect(card.get("summary").text()).toContain("astrbot_file_read_tool");
+    await card.get('[data-tab="code"]').trigger("click");
+    expect(card.get(".details pre").text()).toBe("return 7");
+    await card.get('[data-tab="arguments"]').trigger("click");
+    expect(card.get(".args").text()).toContain("300000");
+    await header.trigger("click");
+    expect(card.find(".details").exists()).toBe(false);
+    card.unmount();
+  });
+
+  it("keeps the reader's section when a live program fails", async () => {
+    const toolCall = {
+      id: "live", name: "run_code", ts: 10, args: { code: "return 7" },
+      ptc: { status: "running", subcalls: [] },
+    };
+    const card = mount(ToolCallCard, {
+      props: { toolCall, initialExpanded: true, isActive: true },
+      global: { stubs: STUBS },
+    });
+    expect(card.get(".program-status").attributes("data-state")).toBe("running");
+    expect(card.find(".purpose").exists()).toBe(false);
+    await card.get('[data-tab="code"]').trigger("click");
+    await card.setProps({
+      toolCall: { ...toolCall, ptc: { status: "failed", finished_ts: 12, subcalls: [] } },
+      isActive: false,
+    });
+    expect(card.get(".program-status").attributes("data-state")).toBe("failed");
+    expect(card.get(".tool-call-duration").text()).toBe("2.0s");
+    expect(card.get('[data-tab="code"]').attributes("aria-pressed")).toBe("true");
+    expect(card.find(".retained").exists()).toBe(false);
+    card.unmount();
+  });
+});
+
 describe("ToolCallCard execution lifetime", () => {
   afterEach(() => { vi.useRealTimers(); });
 

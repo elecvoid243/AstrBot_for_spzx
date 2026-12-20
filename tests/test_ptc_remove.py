@@ -65,6 +65,7 @@ async def test_directory_and_batch_stop_before_retry(program):
             + "}"
         )
         notice = result.content[0].text
+        assert "run_code interrupted: User confirmation required." in notice
         assert "Deletion not executed" in notice and str(folder) in notice
         assert option in notice
         assert folder.exists() and not extra.get("changed_files")
@@ -115,6 +116,8 @@ async def test_unreviewed_rules_stop_removal(program):
     result = await run(
         'try {await tools.remove_file({path:"src/file",confirm:true})} catch {} await tools.remove_file({path:"later"})'
     )
-    assert "Review before deleting" in result.content[0].text
+    notice = result.content[0].text
+    assert "Review before deleting" in notice
+    assert "run_code interrupted: Directory instructions require review." in notice
     assert not extra.get("changed_files")
     assert (root / "src/file").exists() and (root / "later").exists()

@@ -154,6 +154,26 @@ describe("PTC preview in the reasoning timeline", () => {
     card.unmount();
   });
 
+  it("shows an interrupted program's confirmation request without failure styling", () => {
+    const toolCall = {
+      name: "run_code", id: "program", ts: 10, finished_ts: 11,
+      result: "run_code interrupted: User confirmation required.",
+      ptc: {
+        status: "interrupted",
+        subcalls: [{ id: "sub-1", name: "astrbot_apply_patch", status: "not_started" }],
+      },
+    };
+    const card = mount(ToolCallCard, {
+      props: { toolCall, initialExpanded: true },
+      global: { stubs: STUBS },
+    });
+    expect(card.get(".program-status").text()).toBe("ptc.interrupted");
+    expect(card.get('[data-tab="output"]').attributes("aria-pressed")).toBe("true");
+    expect(card.get(".details pre").text()).toBe(toolCall.result);
+    expect(card.get(".details pre").classes()).not.toContain("error");
+    card.unmount();
+  });
+
   it("keeps the reader's section when a live program fails", async () => {
     const toolCall = {
       id: "live", name: "run_code", ts: 10, args: { code: "return 7" },

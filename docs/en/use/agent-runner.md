@@ -78,7 +78,9 @@ The model submits a description and JavaScript through `run_code`. The program c
 | Local only | `shell_session`, `python`, `remove_file` |
 | Sandbox only | `ipython`, `upload_file`, `download_file` |
 
-With PTC enabled, the model can only use these tools through a program. AstrBot hides `run_code` when the current Agent has no eligible tools. Other tools, including user plugins and MCP tools, keep their usual calling mode. Each subcall checks permissions and can use a matching session grant. An eligible subcall can also [request extra access](#file-access-approval-in-chatui). A write that requires reviewing new directory instructions or confirming a destructive operation stops the program.
+With PTC enabled, the model can only use these tools through a program. AstrBot hides `run_code` when the current Agent has no eligible tools. Other tools, including user plugins and MCP tools, keep their usual calling mode. Each subcall checks permissions and can use a matching session grant. An eligible subcall can also [request extra access](#file-access-approval-in-chatui).
+
+ChatUI marks `run_code` as **Interrupted** when the Agent must review directory instructions before writing or a destructive operation needs your confirmation. Open **Program output** to see why. The blocked operation and later queued calls do not run. Earlier changes remain in effect.
 
 #### Limits and recovery
 

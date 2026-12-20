@@ -2,6 +2,7 @@
 
 import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
@@ -20,7 +21,10 @@ async def program(workspace):  # noqa: F811
     context = _context(mode="workspace")
     context.context.extra = {}
     context.context.event.get_extra = lambda key: None
+    context.context.event.get_platform_name = lambda: "webchat"
+    context.context.event.send = AsyncMock()
     tool = RunCodeTool({"read_file": FileReadTool(), "apply_patch": ApplyPatchTool()})
+    tool.call_id = "program"
     tool.request = SimpleNamespace(denied_tools=[])
     tool.runtime = PtcRuntime()
 
@@ -75,6 +79,9 @@ async def test_review_all_targets_before_writing(program):
         r'await tools.apply_patch({patch:"*** Add File: later\n+later"});'
     )
     notice = result.content[0].text
+    assert "run_code interrupted: Directory instructions require review." in notice
+    final_event = context.context.event.send.await_args.args[0]
+    assert final_event.chain[0].data["status"] == "interrupted"
     assert "Operation not executed" in notice
     for folder in ("src", "lib"):
         assert "Rules for " + folder in notice
@@ -87,7 +94,7 @@ async def test_review_all_targets_before_writing(program):
 
 
 async def test_confirmation_cannot_be_caught_or_replayed(program):
-    root, _, run = program
+    root, context, run = program
     (root / "victim").write_bytes(b"data")
     await run("state.saved=1")
     result = await run(r"""
@@ -102,6 +109,9 @@ async def test_confirmation_cannot_be_caught_or_replayed(program):
         } catch {await tools.apply_patch({patch,confirm:true})}
     """)
     notice = result.content[0].text
+    assert "run_code interrupted: User confirmation required." in notice
+    final_event = context.context.event.send.await_args.args[0]
+    assert final_event.chain[0].data["status"] == "interrupted"
     assert "delete: victim" in notice and "NOT applied" in notice
     assert (root / "victim").exists() and (root / "kept").exists()
     assert not (root / "queued").exists()

@@ -61,7 +61,7 @@ class PtcRuntime:
             selected: Receives explicitly selected images on successful commit.
 
         Returns:
-            Selected output or a program failure notice.
+            Selected output or a program interruption or failure notice.
 
         Raises:
             asyncio.CancelledError: The Agent was interrupted.
@@ -331,7 +331,11 @@ class PtcRuntime:
                 call = active.pop(task)
                 result = task.result()
                 if "stop" in result:
-                    raise RuntimeError(result["stop"])
+                    # A review or confirmation must end the program before JS can retry.
+                    await self._stop_worker()
+                    if trace is not None:
+                        trace.interrupted = True
+                    return f"run_code interrupted: {result['stop']}", None, {}, []
                 request = {"id": call["id"], **result}
         except (BrokenPipeError, ConnectionResetError) as exc:
             raise RuntimeError("V8 worker exited unexpectedly") from exc

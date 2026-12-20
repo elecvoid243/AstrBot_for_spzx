@@ -193,13 +193,18 @@ async def test_ptc_file_changes(messaging, action, monkeypatch):
             for frame in frames
             if frame["type"] == "message_saved"
         ]
-        calls = [
-            call
+        traces = [
+            tool["ptc"]
             for row in history
             for part in row.content["message"]
             for tool in part.get("tool_calls", [])
-            for call in tool.get("ptc", {}).get("subcalls", [])
+            if "ptc" in tool
         ]
+        calls = [call for trace in traces for call in trace["subcalls"]]
+        if action in ("confirm", "instructions"):
+            assert traces[0]["status"] == "interrupted"
+            assert calls[0]["status"] == "not_started"
+            assert "run_code interrupted:" in str(provider.calls[-1])
         if action != "protected":
             assert calls[1]["status"] == "not_started"
         if action == "edit":

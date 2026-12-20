@@ -46,7 +46,14 @@
         {{ tm("ptc.completedBeforeFailure", { count: trace.subcalls.length }) }}
       </div>
     </div>
-    <pre v-else-if="selected === 'code'">{{ toolCall.args?.code }}</pre>
+    <template v-else-if="selected === 'code'">
+      <div
+        v-if="highlightedCode"
+        class="code-highlight"
+        v-html="highlightedCode"
+      ></div>
+      <pre v-else>{{ toolCall.args?.code }}</pre>
+    </template>
     <dl v-else-if="selected === 'arguments'" class="args">
       <template v-if="toolCall.id"><dt>ID</dt><dd>{{ toolCall.id }}</dd></template>
       <template v-for="[key, value] in parameters" :key="key">
@@ -92,12 +99,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { ChevronRight, CircleCheck } from "@lucide/vue";
 import ToolCallImage from "./ToolCallImage.vue";
 import DiffPreview from "./DiffPreview.vue";
 import FileChangeCard from "./FileChangeCard.vue";
 import { collectProgramChanges } from "@/utils/fileChangeTool";
+import { getShikiHighlighter, renderShikiCode } from "@/utils/shiki";
 import { useModuleI18n } from "@/i18n/composables";
 import type { PtcTrace } from "@/composables/ptcTrace";
 
@@ -136,6 +144,32 @@ const outputText = computed(() => {
 const allCompletedBeforeFailure = computed(() =>
   props.status === "failed" && trace.value.subcalls.length > 0 &&
   trace.value.subcalls.every(call => call.status === "completed"),
+);
+
+const codeSource = computed(() => String(props.toolCall.args?.code ?? ""));
+const highlightedCode = ref("");
+let shikiHighlighter: unknown = null;
+let highlightToken = 0;
+
+watch(
+  [codeSource, () => props.isDark],
+  async () => {
+    const code = codeSource.value;
+    if (!code) {
+      highlightedCode.value = "";
+      return;
+    }
+    const token = ++highlightToken;
+    if (!shikiHighlighter) shikiHighlighter = await getShikiHighlighter();
+    if (token !== highlightToken) return;
+    highlightedCode.value = renderShikiCode(
+      shikiHighlighter,
+      code,
+      "javascript",
+      props.isDark ? "dark" : "light",
+    );
+  },
+  { immediate: true },
 );
 
 const kinds: Record<string, string> = {
@@ -256,6 +290,26 @@ pre {
 pre.error {
   color: rgb(var(--v-theme-error));
   background: rgba(var(--v-theme-error), 0.07);
+}
+.code-highlight {
+  margin: 0 0 8px;
+  max-height: 22rem;
+  overflow: auto;
+  border-radius: 5px;
+  background: rgba(var(--v-theme-on-surface), 0.045);
+}
+.code-highlight :deep(pre) {
+  margin: 0;
+  padding: 7px 9px;
+  background: transparent !important;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  tab-size: 2;
+}
+.code-highlight :deep(pre code) {
+  font: inherit;
+  white-space: inherit;
 }
 @container (max-width: 330px) {
   .details { margin-left: 8px; }

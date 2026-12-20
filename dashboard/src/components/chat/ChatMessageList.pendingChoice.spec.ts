@@ -16,6 +16,11 @@
 // a submitted / cancelled / ignored box is terminal and may fold.
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createPinia, setActivePinia } from "pinia";
+import axios from "axios";
+import FileApprovalQueue from "./FileApprovalQueue.vue";
+import { useAuthStore } from "@/stores/auth";
+import { useFileApprovalStore } from "@/stores/fileApproval";
 import { mount } from "@vue/test-utils";
 import { defineComponent, h } from "vue";
 import ChatMessageList from "@/components/chat/ChatMessageList.vue";
@@ -99,9 +104,101 @@ function mountList() {
 
 describe("ChatMessageList capsule vs a pending choice box", () => {
   beforeEach(() => {
+    setActivePinia(createPinia());
     vi.clearAllMocks();
     storeMock.isCancelled.mockReturnValue(false);
     storeMock.getSubmissionState.mockReturnValue(undefined);
+  });
+
+  it("pins a pending approval and shows the result only on its matching message", async () => {
+    const wrapper = mountList();
+    const store = useFileApprovalStore();
+    const card = {
+      session_id: "c", request_id: "nonce", run_id: "run", call_id: "invocation",
+      tool: "astrbot_file_write_tool", operation: "create", initiator: "admin",
+      cwd: "C:/work", mode: "readonly", decision: "pending", execution: "not_started",
+      details: { path: "C:/work/report.txt", content: "<b>exact</b>", encoding: "utf-8", reason: "report" },
+      expires_at: Date.now() / 1000 + 1800,
+    };
+    store.receive("c", card);
+    await wrapper.setProps({ sessionId: "c" });
+    expect(wrapper.find(".file-approval").exists()).toBe(false);
+    const msg = botRecordWithChoice(8);
+    msg.id = "local-bot-run";
+    await wrapper.setProps({ messages: [msg] });
+    expect(wrapper.find(".file-approval").exists()).toBe(false);
+    useAuthStore().role = "admin";
+    const queue = mount(FileApprovalQueue, {
+      props: { sessionId: "c" },
+      global: { components: vuetifyStubs },
+    });
+    expect(queue.get(".file-approval pre").text()).toBe("<b>exact</b>");
+    expect(queue.findAll(".file-approval__actions button")).toHaveLength(2);
+    store.receive("c", {
+      ...card, operation: "patch", mode: "workspace",
+      details: { changes: [
+        { operation: "edit", path: "C:/work/local.txt", diff: "-a", requires_approval: false },
+        { operation: "move_destination", path: "C:/outside/new.txt", diff: "+<b>text</b>" },
+      ] },
+    });
+    await wrapper.vm.$nextTick();
+    expect(queue.get(".file-approval").text()).toContain("C:/outside/new.txt");
+    expect(queue.findAll(".file-approval pre").map(block => block.text())).toEqual(["-a", "+<b>text</b>"]);
+    expect(queue.find(".file-approval pre b").exists()).toBe(false);
+    store.receive("c", { ...card, decision: "once", execution: "succeeded" });
+    await wrapper.vm.$nextTick();
+    expect(queue.find(".file-approval").exists()).toBe(false);
+    expect(wrapper.get(".file-approval").text()).toContain("report.txt");
+    expect(wrapper.find(".file-approval__actions").exists()).toBe(false);
+    await wrapper.setProps({ messages: [botRecordWithChoice(8)] });
+    expect(wrapper.find(".file-approval").exists()).toBe(false);
+    queue.unmount();
+  });
+
+  it("restores a second page, switches sessions and clears stale actions after restart", async () => {
+    const card = {
+      session_id: "c", request_id: "nonce", run_id: "run", call_id: "invocation",
+      tool: "astrbot_file_write_tool", operation: "create", initiator: "admin",
+      cwd: "C:/work", mode: "readonly", decision: "pending", execution: "not_started",
+      details: { path: "C:/work/report.txt" }, expires_at: Date.now() / 1000 + 1800,
+    };
+    const first = mountList();
+    const firstStore = useFileApprovalStore();
+    const message = botRecordWithChoice(42);
+    message.content.approvalRunId = "run";
+    await first.setProps({ sessionId: "c", messages: [message] });
+    firstStore.receive("c", card);
+    setActivePinia(createPinia());
+    useAuthStore().role = "admin";
+    const second = mount(FileApprovalQueue, {
+      props: { sessionId: "c" },
+      global: { components: vuetifyStubs },
+    });
+    const secondStore = useFileApprovalStore();
+    const get = vi.spyOn(axios, "get").mockResolvedValue({
+      data: { data: { cards: [card], results: {} } },
+    });
+    try {
+      expect(second.find(".file-approval").exists()).toBe(false);
+      await secondStore.refresh();
+      await second.vm.$nextTick();
+      expect(second.get(".file-approval").text()).toContain("report.txt");
+      await second.setProps({ sessionId: "other" });
+      expect(second.find(".file-approval").exists()).toBe(false);
+      await second.setProps({ sessionId: "c" });
+      expect(second.findAll(".file-approval__actions button")).toHaveLength(2);
+      firstStore.receive("c", { ...card, decision: "deny" });
+      get.mockResolvedValue({ data: { data: { cards: [], results: {} } } });
+      await secondStore.refresh();
+      await second.vm.$nextTick();
+      expect(first.get(".file-approval").text()).toContain("report.txt");
+      expect(first.find(".file-approval__actions").exists()).toBe(false);
+      expect(second.find(".file-approval").exists()).toBe(false);
+    } finally {
+      get.mockRestore();
+      first.unmount();
+      second.unmount();
+    }
   });
 
   it("keeps the box on screen while it still waits for an answer", () => {

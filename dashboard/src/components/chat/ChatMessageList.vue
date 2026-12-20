@@ -567,6 +567,13 @@
                   </template>
                 </template>
 
+                <template v-if="!remoteHistory && sessionId && messageContent(msg).type === 'bot'">
+                  <FileApprovalCard
+                    v-for="card in fileApprovals.forMessage(sessionId, msg.id, messageContent(msg).approvalRunId)"
+                    :key="card.request_id"
+                    :card="card"
+                  />
+                </template>
                 <AssistantFileCommentsCard
                   v-if="comments.length"
                   :comments="comments"
@@ -884,6 +891,8 @@ import UserPlainMessagePart from "@/components/chat/message_list_comps/UserPlain
 import RemoteMessageResource from "./RemoteMessageResource.vue";
 import type { RemoteResourceScope } from "@/api/remoteConnections";
 import type { ChatSessionCompletion } from "@/api/generated/openapi-v1/types.gen";
+import FileApprovalCard from "@/components/chat/message_list_comps/FileApprovalCard.vue";
+import { useFileApprovalStore } from "@/stores/fileApproval";
 import InteractiveChoiceBox from "@/components/chat/message_list_comps/InteractiveChoiceBox.vue";
 import LlmRequestInjectionsPanel from "@/components/chat/LlmRequestInjectionsPanel.vue";
 import {
@@ -1133,6 +1142,7 @@ const listRoot = ref<HTMLElement | null>(null);
 // until the user actually submits. Submit is handled in-place (Task 15):
 // parent no longer needs to receive a bubbled submit event — the store
 // action does the actual POST to /api/chat/interactive-choice/{request_id}.
+const fileApprovals = useFileApprovalStore();
 const interactiveChoiceStore = useInteractiveChoiceStore();
 // Clears the sidebar highlight once a pending choice is resolved locally.
 const choiceAttention = useInteractiveChoiceAttentionStore();

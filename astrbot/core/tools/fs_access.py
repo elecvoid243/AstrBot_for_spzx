@@ -23,9 +23,11 @@ from __future__ import annotations
 import os
 import sys
 from collections.abc import Sequence
+from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING
+from weakref import WeakSet
 
 from astrbot.api import logger
 from astrbot.core import sp
@@ -75,6 +77,19 @@ def is_tightening(previous: FileAccessMode | None, new: FileAccessMode) -> bool:
     return _MODE_RESTRICTIVENESS[new] < _MODE_RESTRICTIVENESS[previous]
 
 
+@dataclass(eq=False)
+class ApprovedHostLaunch:
+    """Track tightening even if access is restored before a suspended launch resumes."""
+
+    owner: str
+    baseline: FileAccessMode
+    revoked: bool = False
+
+    def __post_init__(self):
+        _host_launches.add(self)
+
+
+_host_launches: WeakSet[ApprovedHostLaunch] = WeakSet()
 _mode_overrides: dict[str, FileAccessMode] = {}
 _mode_hydration_attempted: set[str] = set()
 _last_writable: dict[str, FileAccessMode] = {}
@@ -182,8 +197,29 @@ def get_mode_for_umo(
     return override if override is not None else default
 
 
+def invalidate_file_approvals(umo: str) -> None:
+    """Invalidate existing approvals before a permission change takes effect.
+
+    Args:
+        umo: Origin whose policy is changing.
+    """
+    from astrbot.core.workspace import parse_webchat_umo
+
+    if parsed := parse_webchat_umo(umo):
+        from .file_approval import registry
+
+        registry.invalidate(session_id=parsed[1], reason="file access policy changed")
+
+
 def set_mode_for_umo(umo: str, mode: FileAccessMode) -> None:
     """Set the explicit per-umo mode, remembering the last writable one."""
+    if _mode_overrides.get(umo) != mode:
+        invalidate_file_approvals(umo)
+        for launch in _host_launches:
+            if launch.owner == umo and is_tightening(
+                get_mode_for_umo(umo, default=launch.baseline), mode
+            ):
+                launch.revoked = True
     if mode is not FileAccessMode.READONLY:
         _last_writable[umo] = mode
     _mode_overrides[umo] = mode
@@ -213,6 +249,8 @@ async def load_mode_for_umo(umo: str) -> FileAccessMode | None:
     except Exception as exc:
         logger.warning("Failed to load file access mode for %s: %s", umo, exc)
         return None
+    if umo in _mode_overrides:
+        return _mode_overrides[umo]
     if not isinstance(raw, str):
         return None
     try:
@@ -263,12 +301,14 @@ def restore_writable_for_umo(umo: str, *, default: FileAccessMode) -> FileAccess
         mode = (
             default if default is not FileAccessMode.READONLY else FileAccessMode.FULL
         )
-    _mode_overrides[umo] = mode
+    set_mode_for_umo(umo, mode)
     return mode
 
 
 def clear_mode_for_umo(umo: str) -> None:
     """Drop the explicit override (falls back to the config default)."""
+    if umo in _mode_overrides:
+        invalidate_file_approvals(umo)
     _mode_overrides.pop(umo, None)
     _last_writable.pop(umo, None)
 
@@ -294,12 +334,13 @@ def set_dynamic_roots(umo: str, roots: Sequence[Path | str] | None) -> None:
         umo: Unified message origin.
         roots: Absolute roots to allow, or None/empty to clear.
     """
-    if not roots:
+    updated = tuple(Path(r).expanduser().resolve(strict=False) for r in roots or ())
+    if updated != get_dynamic_roots(umo):
+        invalidate_file_approvals(umo)
+    if updated:
+        _dynamic_roots[umo] = updated
+    else:
         _dynamic_roots.pop(umo, None)
-        return
-    _dynamic_roots[umo] = tuple(
-        Path(r).expanduser().resolve(strict=False) for r in roots
-    )
 
 
 def get_dynamic_roots(umo: str) -> tuple[Path, ...]:
@@ -323,6 +364,11 @@ def _normalize_roots(roots: Sequence[Path | str] | None) -> tuple[Path, ...]:
     return tuple(normalized)
 
 
+def cached_custom_roots(umo: str) -> tuple[Path, ...]:
+    """Return already hydrated roots without yielding during process launch."""
+    return _custom_roots_cache.get(umo, ())
+
+
 async def get_custom_roots(umo: str) -> tuple[Path, ...]:
     """Per-umo user-defined whitelist roots (persisted in SharedPreferences).
 
@@ -342,7 +388,7 @@ async def get_custom_roots(umo: str) -> tuple[Path, ...]:
             # than breaking every workspace-mode tool call.
             raw = []
         cached = _normalize_roots(raw if isinstance(raw, list) else [])
-        _custom_roots_cache[umo] = cached
+        cached = _custom_roots_cache.setdefault(umo, cached)
     return cached
 
 
@@ -360,6 +406,16 @@ async def set_custom_roots(
         The normalized custom roots now in effect.
     """
     normalized = _normalize_roots(roots)
+    if normalized != cached_custom_roots(umo):
+        invalidate_file_approvals(umo)
+    if set(cached_custom_roots(umo)).difference(normalized):
+        for launch in _host_launches:
+            if (
+                launch.owner == umo
+                and get_mode_for_umo(umo, default=launch.baseline)
+                is FileAccessMode.WORKSPACE
+            ):
+                launch.revoked = True
     _custom_roots_cache[umo] = normalized
     await sp.session_put(umo, _CUSTOM_ROOTS_KEY, [str(p) for p in normalized])
     return normalized

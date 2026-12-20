@@ -115,7 +115,7 @@ async def test_ptc_handoff(
     state.owner = "child"
     let denial = typeof tools.shell
     if (tools.shell) {
-        try { await tools.shell({command:"echo blocked"}) } catch(e) { denial = e.code }
+        try { await tools.shell({command:"echo blocked",full_access:true,justification:"test"}) } catch(e) { denial = e.code }
     }
     return [before, denial, (await tools.read_file({path:"file"})).content]
     """
@@ -151,6 +151,7 @@ async def test_ptc_handoff(
                 messages[-1]
             )
             assert "PERMISSION_DENIED" in output
+            assert f"{shell.name}: Tool is outside this Agent" in output
         else:
             assert "tools.shell(" not in description
             assert "undefined" in output

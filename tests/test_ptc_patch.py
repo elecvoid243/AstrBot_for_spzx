@@ -122,5 +122,5 @@ async def test_confirm_does_not_expand_workspace(program):
     result = await run(
         'try { await tools.apply_patch({patch:"*** Delete File: ../private",confirm:true}) } catch (e) {return e.code}'
     )
-    assert result == "PERMISSION_DENIED"
+    assert result.content[0].text.endswith("\nPERMISSION_DENIED")
     assert target.read_bytes() == b"data"

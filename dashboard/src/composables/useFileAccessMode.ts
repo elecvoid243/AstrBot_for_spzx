@@ -9,6 +9,7 @@
 // chip's whitelist dialog edits.
 
 import { ref } from 'vue'
+import { useToast } from '@/utils/toast'
 import {
   fileAccessApi,
   type FileAccessFixedRoot,
@@ -60,7 +61,10 @@ export function useFileAccessMode() {
     try {
       const res = await fileAccessApi.set(umo, mode)
       const data = res.data?.data
-      if (!data) return false
+      if (!data) {
+        if (res.data?.message) useToast().error(res.data.message)
+        return false
+      }
       state.value = {
         ...state.value,
         mode: data.mode,
@@ -81,7 +85,10 @@ export function useFileAccessMode() {
     try {
       const res = await fileAccessApi.setRoots(umo, roots)
       const data = res.data?.data
-      if (!data) return false
+      if (!data) {
+        if (res.data?.message) useToast().error(res.data.message)
+        return false
+      }
       state.value = { ...state.value, customRoots: data.custom_roots ?? [] }
       return true
     } catch (err) {

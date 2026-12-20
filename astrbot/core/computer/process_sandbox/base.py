@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import sys
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
+from weakref import WeakSet
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +59,10 @@ class SandboxSpec:
         readable_roots: Additional directories that may be read in workspace scope.
         writable_roots: Additional directories that may be read and modified in
             workspace scope. Missing writable directories are created before launch.
+        temporary_writable_roots: Existing Windows directories approved only for this launch.
+        approved_host_execution: One host launch under the reviewed baseline policy.
+        process_grant: Revocable session decision for this directory launch.
+        temporary_root_identities: Reviewed volume and file IDs in matching root order.
     """
 
     workspace: Path
@@ -66,6 +72,18 @@ class SandboxSpec:
     limits: SandboxLimits = field(default_factory=SandboxLimits)
     readable_roots: tuple[Path, ...] = ()
     writable_roots: tuple[Path, ...] = ()
+    temporary_writable_roots: tuple[Path, ...] = ()
+    temporary_root_identities: tuple[tuple[int, int], ...] = ()
+    approved_host_execution: bool = False
+    process_grant: ProcessGrant | None = None
+
+
+@dataclass(eq=False)
+class ProcessGrant:
+    """Bind a directory decision to its own live process trees."""
+
+    revoked: bool = False
+    processes: WeakSet[SandboxProcess] = field(default_factory=WeakSet)
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,6 +197,8 @@ class ProcessSandbox(ABC):
             RuntimeError: If the workspace does not exist.
             ValueError: If the command, scope, or environment is invalid.
         """
+        if spec.temporary_writable_roots and sys.platform != "win32":
+            raise RuntimeError("Temporary writable roots require the Windows sandbox.")
         if not argv:
             raise ValueError("A sandbox command is required.")
         if spec.filesystem_scope not in {"workspace", "host"}:

@@ -206,6 +206,7 @@ describe("ThreadPanel", () => {
       const bot = list.props("messages").at(-1);
       expect(bot.content.fileChangeSummary).toEqual(files);
       expect(bot.content.fileChangeRunId).toBe("server-thread-run");
+      expect(bot.content.approvalRunId).toBe("server-thread-run");
       controller.enqueue(
         new TextEncoder().encode(
           `data: ${JSON.stringify({
@@ -227,6 +228,7 @@ describe("ThreadPanel", () => {
       expect(bot.content.fileChangeSummary).toEqual(files);
       expect(bot.content.fileChangeSourceUnavailable).toBe(true);
       expect(bot.content.fileChangeRunId).toBe("server-thread-run");
+      expect(bot.content.approvalRunId).toBe("server-thread-run");
       controller.close();
       await flushPromises();
       wrapper.unmount();

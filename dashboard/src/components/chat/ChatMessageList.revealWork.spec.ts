@@ -42,6 +42,9 @@ const storeMock = vi.hoisted(() => ({
   cancelChoice: vi.fn(),
 }));
 
+vi.mock("@/stores/fileApproval", () => ({
+  useFileApprovalStore: () => ({ forMessage: () => [] }),
+}));
 vi.mock("@/stores/interactiveChoice", () => ({
   useInteractiveChoiceStore: () => storeMock,
 }));

@@ -34,6 +34,13 @@
           <span class="project-emoji">{{ project.emoji || "📁" }}</span>
           <span class="project-title-wrap">
             <span class="project-title">{{ project.title }}</span>
+            <span
+              v-if="!isProjectExpanded(project.project_id) && fileApprovals.projects.has(project.project_id)"
+              class="project-session-choice-dot"
+              role="img"
+              :aria-label="tm('fileApproval.pending')"
+              :title="tm('fileApproval.pending')"
+            />
             <ChevronDown
               v-if="isProjectExpanded(project.project_id)"
               :size="16"
@@ -220,6 +227,7 @@
                 <span
                   v-if="projectChoiceCount(project.project_id, session) > 0"
                   class="project-session-choice-dot"
+                  :title="fileApprovals.sessions.has(session.session_id) ? tm('fileApproval.pending') : undefined"
                   aria-hidden="true"
                 />
                 <span
@@ -559,6 +567,7 @@ import {
 } from "@/components/chat/sessionStarColors";
 import SessionExportButton from "@/components/chat/SessionExportButton.vue";
 import { useInteractiveChoiceAttentionStore } from "@/stores/interactiveChoiceAttention";
+import { useFileApprovalStore } from "@/stores/fileApproval";
 import { useRunFinishedAttentionStore } from "@/stores/runFinishedAttention";
 import { useSessionUnreadStore } from "@/stores/sessionUnread";
 
@@ -711,6 +720,7 @@ function boardTitle(projectId: string): string {
 // project sessions, so this component is their only sidebar renderer and
 // must mirror Chat.vue's `needs-choice` highlight on its own.
 const choiceAttention = useInteractiveChoiceAttentionStore();
+const fileApprovals = useFileApprovalStore();
 // Same story for the calmer run-finished marker: project sessions would
 // never show it unless this component consumes the store itself.
 const finishedAttention = useRunFinishedAttentionStore();
@@ -977,11 +987,11 @@ function projectChoiceCount(
   projectId: string,
   session: ProjectSession,
 ): number {
-  const own = choiceAttention.hasAttention(session.session_id) ? 1 : 0;
+  const own = choiceAttention.hasAttention(session.session_id) || fileApprovals.sessions.has(session.session_id) ? 1 : 0;
   if (!projectFoldsChildren(projectId, session)) return own;
   let count = own;
   for (const id of projectDescendantIds(projectId, session.session_id)) {
-    if (choiceAttention.hasAttention(id)) count += 1;
+    if (choiceAttention.hasAttention(id) || fileApprovals.sessions.has(id)) count += 1;
   }
   return count;
 }

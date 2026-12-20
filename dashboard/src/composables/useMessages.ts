@@ -1,3 +1,4 @@
+import { useFileApprovalStore } from "@/stores/fileApproval";
 import { mergePtcTrace } from "@/composables/ptcTrace";
 import { computed, onBeforeUnmount, reactive, ref, watch, type Ref } from "vue";
 import { chatApi, fileApi } from "@/api/v1";
@@ -197,6 +198,7 @@ const UNIFIED_CONTROL_TYPES = new Set([
   "interactive_choice",
   "interactive_choice_resolved",
   "goal_state_changed",
+  "file_approval",
   "shell_sessions_changed",
   "chat_session_created",
   "session_state",
@@ -304,6 +306,7 @@ export interface ChatContent {
    * delivered via the `file_changes` stream event and persisted as
    * `content.file_changes`. */
   fileChangeSummary?: FileChangeSummaryFile[];
+  approvalRunId?: string;
   fileChangeRunId?: string;
   fileChangeSourceUnavailable?: boolean;
   /** Plugin context injections observed on `on_llm_request`, delivered via
@@ -698,6 +701,7 @@ export function useMessages(options: UseMessagesOptions) {
             // Feature disabled or unavailable: stay silent, no retry.
             return;
           }
+          if (options.accountRole === "admin") void useFileApprovalStore().refresh();
           await readSseStream(response.body, (payload) => {
             // 2026-08-27: first-class run announcements — attach the page to
             // the run's own stream (snapshot + live chunks through the exact
@@ -734,6 +738,10 @@ export function useMessages(options: UseMessagesOptions) {
                 | { goal?: SessionGoalState | null }
                 | undefined;
               options.onGoalStateChanged?.(sessionId, data?.goal ?? null);
+              return;
+            }
+            if (payload?.type === "file_approval") {
+              receiveApproval(sessionId, payload.data);
               return;
             }
             if (payload?.type === "shell_sessions_changed") {
@@ -940,6 +948,7 @@ export function useMessages(options: UseMessagesOptions) {
   ) {
     if (!sessionId) return;
     if (showLoading) loadingMessages.value = true;
+    if (options.accountRole === "admin") void useFileApprovalStore().refresh();
     // Todo snapshot freshness cutoff: any snapshot written by a live
     // tool_call_result event AFTER this moment is fresher than the
     // history snapshot in flight and must not be overwritten by the
@@ -1321,6 +1330,7 @@ export function useMessages(options: UseMessagesOptions) {
       created_at: new Date().toISOString(),
     });
     botRecord.content.isLoading = botRecord.content.message.length === 0;
+    botRecord.content.approvalRunId = run.run_id;
     records.push(botRecord);
     messagesBySession[sessionId] = records;
     const restoredRecords = messagesBySession[sessionId];
@@ -1595,6 +1605,17 @@ export function useMessages(options: UseMessagesOptions) {
     return true;
   }
 
+  function receiveApproval(sessionId: string, data: any) {
+    if (accountRevision !== accountSessionRevision.value || data?.session_id !== sessionId) return;
+    useFileApprovalStore().receive(sessionId, data);
+    bumpStreamRevision(sessionId);
+    const connection = activeConnections[data?.run_id];
+    if (connection?.sessionId === sessionId && connection.botRecord) {
+      messageContent(connection.botRecord).approvalRunId = data.run_id;
+      ensureBotRecordVisible(connection);
+    }
+  }
+
   async function handleUnifiedFrame(payload: any, abort?: AbortController) {
     if (!payload || typeof payload !== "object") return;
     const sessionId = String(payload.session_id || "");
@@ -1619,6 +1640,10 @@ export function useMessages(options: UseMessagesOptions) {
     }
     if (msgType === "goal_state_changed") {
       options.onGoalStateChanged?.(sessionId, payload.data?.goal ?? null);
+      return;
+    }
+    if (msgType === "file_approval") {
+      receiveApproval(sessionId, payload.data);
       return;
     }
     if (msgType === "shell_sessions_changed") {
@@ -1786,6 +1811,7 @@ export function useMessages(options: UseMessagesOptions) {
               });
             }
             unifiedEpoch = epoch;
+            if (options.accountRole === "admin") void useFileApprovalStore().refresh();
             unifiedReconnectAttempt = 0;
             // A reconnect is authoritative: the server re-announces every
             // live run right after this frame. Anything still marked running
@@ -2309,6 +2335,7 @@ export function useMessages(options: UseMessagesOptions) {
     // their extra fields; known keys are normalized below.
     const normalizedContent: ChatContent = {
       ...content,
+      approvalRunId: undefined,
       type: content.type || (record.sender_id === "bot" ? "bot" : "user"),
       message: normalizedMessage,
       reasoning: extractReasoningText(
@@ -3178,6 +3205,7 @@ export function useMessages(options: UseMessagesOptions) {
         connection.precedingPlainText = snapshot.preceding_plain_text || "";
       botRecord.content = snapshotRecord.content;
       botRecord.content.fileChangeRunId = snapshot.run_id;
+      botRecord.content.approvalRunId = snapshot.run_id;
       botRecord.llm_checkpoint_id = snapshotRecord.llm_checkpoint_id;
       if (
         connection &&

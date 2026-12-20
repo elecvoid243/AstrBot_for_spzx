@@ -34,6 +34,7 @@ from astrbot.core.utils.astrbot_path import (
     get_astrbot_system_tmp_path,
 )
 
+from ..execution_policy import LaunchPolicy, launch_policy
 from ..olayer import FileSystemComponent, PythonComponent, ShellComponent
 from ..process_sandbox import create_process_sandbox
 from ..process_sandbox.base import (
@@ -42,6 +43,9 @@ from ..process_sandbox.base import (
 )
 from .base import ComputerBooter
 from .shipyard_search_file_util import _truncate_long_lines, decode_search_records
+
+if sys.platform == "win32":
+    from ..process_sandbox.windows_job import spawn_managed
 
 _BLOCKED_COMMAND_PATTERNS = [
     " rm -rf ",
@@ -735,6 +739,8 @@ class _LocalShellSession:
     reader_task: asyncio.Task[None]
     wait_task: asyncio.Task[int]
     shell_family: str
+    policy: LaunchPolicy | None = None
+    input_locked: bool = False
     command: str = ""
     timeout_task: asyncio.Task[None] | None = None
     cursor: int = 0
@@ -990,6 +996,7 @@ class LocalShellComponent(ShellComponent):
         command: str,
         *,
         owner_id: str,
+        permission_owner_id: str | None = None,
         creator_id: str,
         creator_is_admin: bool,
         sandboxed: bool,
@@ -1006,6 +1013,7 @@ class LocalShellComponent(ShellComponent):
         Args:
             command: Shell command to execute.
             owner_id: Unified message origin containing the process.
+            permission_owner_id: Parent authority for a side chat.
             creator_id: Sender ID that created the session.
             creator_is_admin: Whether the creator was an administrator.
             sandboxed: Whether the process is isolated from the host.
@@ -1047,6 +1055,22 @@ class LocalShellComponent(ShellComponent):
         output_path = output_dir / f"{session_id}.log"
         output_path.touch()
 
+        # Keep the reviewed baseline for revocation even when launching on the host.
+        policy = LaunchPolicy.capture(permission_owner_id or owner_id, sandbox_spec)
+        input_locked = bool(
+            sandbox_spec
+            and (
+                sandbox_spec.temporary_writable_roots
+                or sandbox_spec.approved_host_execution
+            )
+        )
+        if (
+            sys.platform == "win32"
+            and sandbox_spec
+            and sandbox_spec.approved_host_execution
+        ):
+            sandbox_spec = None
+            sandboxed = False
         process_kwargs: dict[str, Any] = {}
         if sandbox_spec is None and sys.platform == "win32":
             # CREATE_NEW_PROCESS_GROUP keeps CTRL_BREAK_EVENT interrupt
@@ -1070,6 +1094,7 @@ class LocalShellComponent(ShellComponent):
 
         spec = shell_spec or resolve_local_shell()
 
+        token = launch_policy.set(policy)
         try:
             if sandbox_spec is not None:
                 sandbox = create_process_sandbox()
@@ -1079,7 +1104,7 @@ class LocalShellComponent(ShellComponent):
                     env=self._sandboxed_env(env),
                 )
             elif sys.platform == "win32":
-                process = await asyncio.create_subprocess_exec(
+                process = await spawn_managed(
                     spec.executable,
                     *spec.prefix_args,
                     command,
@@ -1100,9 +1125,11 @@ class LocalShellComponent(ShellComponent):
                     stderr=asyncio.subprocess.STDOUT,
                     **process_kwargs,
                 )
-        except Exception:
+        except BaseException:
             output_path.unlink(missing_ok=True)
             raise
+        finally:
+            launch_policy.reset(token)
 
         output_event = asyncio.Event()
 
@@ -1142,7 +1169,11 @@ class LocalShellComponent(ShellComponent):
             wait_task=wait_task,
             shell_family=spec.family,
             command=command,
+            policy=policy,
+            input_locked=input_locked,
         )
+        if session.input_locked and process.stdin is not None:
+            process.stdin.close()
 
         if timeout is not None:
 
@@ -1166,8 +1197,8 @@ class LocalShellComponent(ShellComponent):
                 name=f"local_shell_timeout_{session_id}",
             )
 
-        async with self._sessions_lock:
-            self._sessions[session_id] = session
+        # Publish in the same event-loop turn as resume, before any await.
+        self._sessions[session_id] = session
         self._notify_change(owner_id)
 
         if yield_time_ms > 0:
@@ -1366,6 +1397,8 @@ class LocalShellComponent(ShellComponent):
                     self._read_output_range, session, read_cursor, max_output_chars
                 )
 
+        if session.wait_task.done() and not session.wait_task.cancelled():
+            session.wait_task.result()
         exit_code = session.process.returncode
         if exit_code is not None and not reader_stuck:
             reader_stuck = not await _bounded_await(session.reader_task, timeout=5)
@@ -1532,6 +1565,10 @@ class LocalShellComponent(ShellComponent):
             requester_is_admin,
             session_id,
         )
+        if session.input_locked:
+            raise PermissionError(
+                "Sessions started with extra permissions do not accept input."
+            )
         if session.process.returncode is not None or session.process.stdin is None:
             raise ValueError(f"Shell session {session_id} is not accepting input.")
         session.process.stdin.write(chars.encode("utf-8"))
@@ -1724,10 +1761,12 @@ class LocalShellComponent(ShellComponent):
         *,
         keep_family: str | None = None,
         owner_id: str | None = None,
+        revoked_only: bool = False,
     ) -> None:
         """Terminate and remove managed local shell sessions.
 
         Args:
+            revoked_only: Preserve executions still covered by the new policy.
             keep_family: When set, sessions started with this shell family are
                 left running and only the remaining ones are terminated. The
                 dashboard uses it to invalidate sessions that a shell-type
@@ -1740,7 +1779,16 @@ class LocalShellComponent(ShellComponent):
                 session
                 for session in self._sessions.values()
                 if (keep_family is None or session.shell_family != keep_family)
-                and (owner_id is None or session.owner_id == owner_id)
+                and (
+                    owner_id is None
+                    or session.owner_id == owner_id
+                    or (
+                        revoked_only
+                        and session.policy
+                        and session.policy.owner == owner_id
+                    )
+                )
+                and (not revoked_only or not session.policy or session.policy.revoked())
             ]
         for session in sessions:
             session.terminated = True
@@ -1748,13 +1796,16 @@ class LocalShellComponent(ShellComponent):
             *(self._terminate_process(session) for session in sessions),
             return_exceptions=True,
         )
+        failures = []
         for session, result in zip(sessions, termination_results, strict=True):
             if isinstance(result, BaseException):
+                failures.append(session)
                 logger.warning(
                     "Failed to terminate managed local shell session %s: %s",
                     session.session_id,
                     result,
                 )
+        sessions = [session for session in sessions if session not in failures]
         for session in sessions:
             # The reader only ends at pipe EOF, which a detached grandchild
             # can postpone indefinitely; cancel it rather than blocking the
@@ -1762,6 +1813,10 @@ class LocalShellComponent(ShellComponent):
             await _bounded_await(session.reader_task, timeout=5, cancel_on_timeout=True)
         for session in sessions:
             await self._remove_session(session)
+        if failures:
+            raise RuntimeError(
+                f"Could not confirm termination of {len(failures)} shell process trees."
+            )
 
     async def _get_owned_session(
         self,
@@ -1803,6 +1858,11 @@ class LocalShellComponent(ShellComponent):
         Args:
             session: Managed shell session to terminate.
         """
+        if getattr(session.process, "managed_tree", False):
+            if session.process.returncode is None:
+                session.process.kill()
+            await asyncio.wait_for(asyncio.shield(session.wait_task), timeout=10)
+            return
         if session.process.returncode is not None:
             return
         if os.name == "nt" and session.shell_family == "git_bash":
@@ -1918,6 +1978,9 @@ class LocalPythonComponent(PythonComponent):
         init=False,
         repr=False,
     )
+    _process_policies: dict[SandboxProcess, LaunchPolicy] = field(
+        default_factory=dict, init=False, repr=False
+    )
     _active_host_processes: dict[str, list[subprocess.Popen[bytes]]] = field(
         default_factory=dict,
         init=False,
@@ -1933,6 +1996,7 @@ class LocalPythonComponent(PythonComponent):
         cwd: str | None = None,
         sandbox_spec: SandboxSpec | None = None,
         owner_id: str | None = None,
+        permission_owner_id: str | None = None,
     ) -> dict[str, Any]:
         # The child interpreter must be the console-subsystem ``python.exe``:
         # together with ``CREATE_NO_WINDOW`` below it gets a windowless
@@ -1946,14 +2010,15 @@ class LocalPythonComponent(PythonComponent):
             if sibling_console_exe.exists():
                 python_exe = str(sibling_console_exe)
 
-        if sandbox_spec is not None:
-            return await self._exec_sandboxed_python(
+        if sandbox_spec is not None or (owner_id and sys.platform == "win32"):
+            return await self._exec_managed_python(
                 code,
                 python_exe,
                 timeout,
                 silent,
                 sandbox_spec,
-                owner_id,
+                permission_owner_id or owner_id,
+                cwd,
             )
 
         tracked = (
@@ -2001,33 +2066,71 @@ class LocalPythonComponent(PythonComponent):
 
         return await asyncio.to_thread(_run)
 
-    async def _exec_sandboxed_python(
+    async def _exec_managed_python(
         self,
         code: str,
         python_exe: str,
         timeout: int,
         silent: bool,
-        sandbox_spec: SandboxSpec,
+        sandbox_spec: SandboxSpec | None,
         owner_id: str | None,
+        cwd: str | None,
     ) -> dict[str, Any]:
-        """Run one Python snippet through the platform process sandbox.
+        """Track restricted and Windows host Python through tree completion.
 
-        The process is tracked by owner so a file-access tightening can kill
-        it before its old writable policy expires.
+        Args:
+            code: Python snippet.
+            python_exe: Console interpreter.
+            timeout: Maximum execution time in seconds.
+            silent: Suppress stdout.
+            sandbox_spec: Restriction policy or None for host access.
+            owner_id: Permission authority of the caller.
+            cwd: Host execution directory.
+
+        Returns:
+            Output and execution error information.
         """
-        sandbox = create_process_sandbox()
-        process = await sandbox.spawn_argv([python_exe, "-c", code], sandbox_spec)
+        policy = LaunchPolicy.capture(owner_id or "", sandbox_spec)
+        if (
+            sys.platform == "win32"
+            and sandbox_spec
+            and sandbox_spec.approved_host_execution
+        ):
+            sandbox_spec = None
+        token = launch_policy.set(policy)
+        try:
+            if sandbox_spec is None:
+                process = await spawn_managed(
+                    python_exe,
+                    "-c",
+                    code,
+                    cwd=cwd or get_astrbot_root(),
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    **_NO_WINDOW_KWARGS,
+                )
+            else:
+                sandbox = create_process_sandbox()
+                process = await sandbox.spawn_argv(
+                    [python_exe, "-c", code], sandbox_spec
+                )
+        finally:
+            launch_policy.reset(token)
         if owner_id:
             self._active_sandbox_processes.setdefault(owner_id, set()).add(process)
+            self._process_policies[process] = policy
 
-        chunks: list[bytes] = []
-
-        async def _drain() -> None:
-            stream = process.stdout
-            if stream is None:
-                return
-            while chunk := await stream.read(65536):
-                chunks.append(chunk)
+        async def _drain():
+            if sandbox_spec is None:
+                return await asyncio.gather(
+                    process.stdout.read(), process.stderr.read()
+                )
+            chunks = []
+            if process.stdout is not None:
+                while chunk := await process.stdout.read(65536):
+                    chunks.append(chunk)
+            output = b"".join(chunks)
+            return output, output
 
         reader = asyncio.create_task(_drain())
         timed_out = False
@@ -2037,30 +2140,15 @@ class LocalPythonComponent(PythonComponent):
             except asyncio.TimeoutError:
                 timed_out = True
                 process.kill()
-                try:
-                    await process.wait()
-                except Exception:
-                    pass
+                await asyncio.wait_for(process.wait(), 10)
             except asyncio.CancelledError:
                 process.kill()
-                try:
-                    await process.wait()
-                except Exception:
-                    pass
-                raise
-            except Exception:
-                process.kill()
-                try:
-                    await process.wait()
-                except Exception:
-                    pass
+                await asyncio.wait_for(process.wait(), 10)
                 raise
             else:
-                try:
-                    await reader
-                except Exception:
-                    pass
+                out, err = await reader
         finally:
+            self._process_policies.pop(process, None)
             if owner_id:
                 active = self._active_sandbox_processes.get(owner_id)
                 if active is not None:
@@ -2069,10 +2157,7 @@ class LocalPythonComponent(PythonComponent):
                         self._active_sandbox_processes.pop(owner_id, None)
             if not reader.done():
                 reader.cancel()
-                try:
-                    await reader
-                except Exception:
-                    pass
+                await asyncio.gather(reader, return_exceptions=True)
         if timed_out:
             return {
                 "data": {
@@ -2080,32 +2165,51 @@ class LocalPythonComponent(PythonComponent):
                     "error": "Execution timed out.",
                 }
             }
-        text = _decode_shell_output(b"".join(chunks))
-        stdout = "" if silent else text
-        stderr = text if returncode != 0 else ""
+        stdout = "" if silent else _decode_shell_output(out)
+        stderr = _decode_shell_output(err) if returncode != 0 else ""
         return {
             **({"success": False} if returncode and not stderr else {}),
             "data": {
+                "exit_code": returncode,
                 "output": {"text": stdout, "images": []},
                 "error": stderr,
             },
         }
 
-    async def terminate_owner_processes(self, owner_id: str) -> None:
-        """Kill in-flight sandboxed Python executions owned by one conversation.
+    async def terminate_owner_processes(
+        self, owner_id: str, *, revoked_only: bool = False
+    ) -> None:
+        """Stop matching executions without losing track of new arrivals.
 
         Args:
-            owner_id: Unified message origin whose executions must stop.
+            owner_id: Permission authority whose executions must stop.
+            revoked_only: Preserve executions covered by the new policy.
         """
-        processes = list(self._active_sandbox_processes.get(owner_id, ()))
-        for process in processes:
+        processes = [
+            p
+            for p in self._active_sandbox_processes.get(owner_id, ())
+            if not revoked_only
+            or p not in self._process_policies
+            or self._process_policies[p].revoked()
+        ]
+
+        async def stop(process: SandboxProcess) -> None:
             process.kill()
-        for process in processes:
-            try:
-                await process.wait()
-            except Exception:
-                pass
-        self._active_sandbox_processes.pop(owner_id, None)
+            await asyncio.wait_for(process.wait(), timeout=10)
+            active = self._active_sandbox_processes.get(owner_id)
+            if active is not None:
+                active.discard(process)
+                if not active:
+                    self._active_sandbox_processes.pop(owner_id, None)
+
+        results = await asyncio.gather(
+            *(stop(p) for p in processes), return_exceptions=True
+        )
+        for result in results:
+            if isinstance(result, BaseException):
+                raise RuntimeError(
+                    "Could not confirm Python process tree termination."
+                ) from result
 
         host_processes = self._active_host_processes.pop(owner_id, [])
         for host_process in host_processes:

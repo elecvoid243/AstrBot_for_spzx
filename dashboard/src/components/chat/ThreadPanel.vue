@@ -64,6 +64,7 @@
           :show-provider-selector="true"
           :show-file-comments="false"
           :show-workspace-chip="false"
+          :side-chat-grants="thread.kind !== 'draft'"
           :workspace-panel-open="false"
           send-shortcut="enter"
           @send="sendFromChatInput"
@@ -81,7 +82,14 @@
           @paste-image="handlePaste"
           @file-select="handleFilesSelected"
           @clear-reply="() => {}"
-        />
+        >
+          <template #above-status>
+            <FileApprovalQueue
+              v-if="thread.kind !== 'draft'"
+              :session-id="thread.thread_id"
+            />
+          </template>
+        </ChatInput>
       </div>
     </aside>
   </transition>
@@ -117,6 +125,7 @@ import {
 } from "@/composables/useMessages";
 import { useModuleI18n } from "@/i18n/composables";
 import ChatMessageList from "@/components/chat/ChatMessageList.vue";
+import FileApprovalQueue from "./FileApprovalQueue.vue";
 import ChatInput from "@/components/chat/ChatInput.vue";
 import ProviderModelMenu from "@/components/chat/ProviderModelMenu.vue";
 import {
@@ -326,6 +335,7 @@ async function loadThread(threadId: string) {
       const resumedBot =
         state.messages[existing >= 0 ? existing : state.messages.length - 1];
       resumedBot.content.fileChangeRunId = run.run_id;
+      resumedBot.content.approvalRunId = run.run_id;
       const userRecord =
         [...state.messages]
           .reverse()
@@ -646,6 +656,7 @@ function processPayload(
     botRecord.id = snapshot.id;
     botRecord.content = snapshot.content;
     botRecord.content.fileChangeRunId = data.run_id;
+    botRecord.content.approvalRunId = data.run_id;
     botRecord.llm_checkpoint_id = data.llm_checkpoint_id;
     return;
   }
@@ -656,6 +667,7 @@ function processPayload(
   ) {
     botRecord.content.fileChangeRunId =
       normalized.run_id || data?.run_id || botRecord.content.fileChangeRunId;
+    botRecord.content.approvalRunId = botRecord.content.fileChangeRunId;
     return;
   }
 

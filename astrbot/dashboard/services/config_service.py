@@ -677,6 +677,24 @@ def save_config(
 
     if is_core:
         _log_computer_config_changes(dict(config), post_config)
+        settings = post_config.get("provider_settings", {})
+        if post_config.get("admins_id", config.get("admins_id")) != config.get(
+            "admins_id"
+        ) or any(
+            key in settings
+            and settings[key] != config.get("provider_settings", {}).get(key)
+            for key in (
+                "computer_use_runtime",
+                "computer_use_require_admin",
+                "file_tool_mode",
+                "file_access_default_mode",
+                "file_access_extra_roots",
+                "file_access_readonly_blocked_tools",
+            )
+        ):
+            from astrbot.core.tools.file_approval import registry
+
+            registry.invalidate(config=config, reason="access configuration changed")
     config.save_config(post_config)
 
 

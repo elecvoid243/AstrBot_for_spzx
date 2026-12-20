@@ -412,6 +412,7 @@ class Sandbox:
         self.workspace_sids: list[int] = []
         self.temp_sid = None
         self.temp_sid_str = None
+        self.execution_sid: str | None = None
 
     def _well_known(self, kind: int) -> int:
         buf = ctypes.create_string_buffer(SECURITY_MAX_SID_SIZE)
@@ -729,6 +730,8 @@ class Sandbox:
                     write_sids.append(self.temp_sid)
                     self.grant_write(self.temp_dir, self.temp_sid)
 
+            if self.execution_sid:
+                write_sids.append(self._parse_sid(self.execution_sid))
             restricting = [logon_sid, self.world_sid, *write_sids]
             arr = (SID_AND_ATTRIBUTES * len(restricting))()
             for index, sid in enumerate(restricting):
@@ -814,9 +817,8 @@ class Sandbox:
         finally:
             LocalFree(new_dacl)
 
-    def _create_job(
-        self, max_processes: int | None, max_memory_bytes: int | None
-    ) -> int:
+    @staticmethod
+    def _create_job(max_processes: int | None, max_memory_bytes: int | None) -> int:
         job = CreateJobObjectW(None, None)
         if not job:
             raise Win32Error("CreateJobObjectW", ctypes.get_last_error())
@@ -959,6 +961,7 @@ def _parse_args(argv: list[str]):
     mode = None
     temp = None
     writable: list[str] = []
+    execution_sid = None
     max_processes = None
     max_memory = None
     index = 0
@@ -978,6 +981,8 @@ def _parse_args(argv: list[str]):
             mode = value
         elif token == "--temp":
             temp = value
+        elif token == "--execution-id":
+            execution_sid = temp_write_sid(value)
         elif token == "--writable":
             writable.append(value)
         elif token == "--max-processes":
@@ -1011,15 +1016,23 @@ def _parse_args(argv: list[str]):
         [os.path.abspath(root) for root in writable],
         max_processes,
         max_memory,
+        execution_sid,
         command,
     )
 
 
 def main(argv: list[str]) -> int:
     try:
-        workspace, mode, temp, writable, max_processes, max_memory, command = (
-            _parse_args(argv)
-        )
+        (
+            workspace,
+            mode,
+            temp,
+            writable,
+            max_processes,
+            max_memory,
+            execution_sid,
+            command,
+        ) = _parse_args(argv)
     except Exception as exc:
         return _fail(str(exc))
     exe = command[0]
@@ -1028,6 +1041,7 @@ def main(argv: list[str]) -> int:
         if resolved:
             exe = resolved
     sandbox = Sandbox(workspace, mode, temp, writable)
+    sandbox.execution_sid = execution_sid
     try:
         SetConsoleCtrlHandler(None, 1)
         sandbox.init()

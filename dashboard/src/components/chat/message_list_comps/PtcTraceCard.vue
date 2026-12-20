@@ -7,6 +7,10 @@
     @click="emit('update:expanded', !expanded)"
   >
     <span v-if="description" class="purpose">{{ description }}</span>
+    <span v-for="call in trace.subcalls.filter(item => item.approval)" :key="call.id">
+      <bdi dir="ltr">run_code {{ call.id.slice(0, 8) }} · #{{ call.id.split(":")[1] }}</bdi>
+      {{ tm("fileApproval." + call.approval) }}
+    </span>
     <span v-if="counts.size" class="counts">
       <span v-for="[kind, count] in counts" :key="kind">{{ tm("ptc." + kind) }} × {{ count }}</span>
     </span>

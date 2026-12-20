@@ -14,6 +14,8 @@ from mcp.types import ImageContent
 
 from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
 
+from .result import ApprovalHandoff, approval_handoff
+
 
 class PtcRuntime:
     def __init__(self) -> None:
@@ -45,7 +47,7 @@ class PtcRuntime:
             await process.communicate()
 
     async def execute(
-        self, code, names, dispatch, timeout_ms, trace=None, selected=None
+        self, code, names, dispatch, timeout_ms, trace=None, selected=None, notices=None
     ) -> str:
         """Run one program with a wall-clock deadline including tool calls.
 
@@ -55,6 +57,7 @@ class PtcRuntime:
             dispatch: Main-process validator and tool executor.
             timeout_ms: Overall deadline in milliseconds.
             trace: Optional observer of subcall status and successful commits.
+            notices: Receives mandatory permission denials in subcall order.
             selected: Receives explicitly selected images on successful commit.
 
         Returns:
@@ -67,11 +70,23 @@ class PtcRuntime:
             calls = []
             start = self._image_file.seek(0, 2) if self._image_file else 0
             committed = False
+            parked = []
+            approval_result = None
+            deadline = asyncio.get_running_loop().time() + timeout_ms / 1000
             try:
                 output, state, images, refs = await asyncio.wait_for(
-                    self._exchange(code, names, dispatch, calls, trace),
+                    self._exchange(code, names, dispatch, calls, trace, parked),
                     timeout_ms / 1000,
                 )
+                if parked:
+                    task, handoff = parked[0]
+                    if asyncio.get_running_loop().time() >= deadline:
+                        raise asyncio.TimeoutError
+                    handoff.release.set()
+                    result = await task
+                    approval_result = result.get("_approval_result")
+                    if selected is not None:
+                        selected.extend(result.get("_images", ()))
                 if state is not None:
                     if len(state.encode("utf-8")) > 16 * 1024 * 1024:
                         output = "run_code failed: state exceeds 16 MiB."
@@ -116,6 +131,17 @@ class PtcRuntime:
                 await self._stop_worker()
                 output = f"run_code failed: {exc}"
             finally:
+                if parked:
+                    task, _ = parked[0]
+                    if not task.done():
+                        task.cancel()
+                        await asyncio.gather(task, return_exceptions=True)
+                if notices is not None:
+                    notices.extend(
+                        f"Permission denied #{call['id']} {call['denial']}"
+                        for call in calls
+                        if "denial" in call
+                    )
                 if not committed and self._image_file is not None:
                     self._image_file.truncate(start)
 
@@ -130,10 +156,13 @@ class PtcRuntime:
                 ]
                 if entries:
                     output += f"\n{label}: " + ", ".join(entries)
+            if approval_result:
+                # Bulk output is subject to the ordinary tool result size limit.
+                output += f"\nReviewed operation result: {approval_result}"
             return output
 
     async def _exchange(
-        self, code, names, dispatch, calls, trace
+        self, code, names, dispatch, calls, trace, parked
     ) -> tuple[str, str | None, dict[str, tuple[int, int, str]], list[str]]:
         images = {}
         if self.process is not None and self.process.returncode is not None:
@@ -160,14 +189,24 @@ class PtcRuntime:
         queued = deque()
         active = {}
         completed = asyncio.Queue()
+        pending_handoff = None
 
         async def run_call(call):
             call["status"] = "running"
             if trace is not None:
                 trace.update(call)
+            handoff = None
+            if trace is not None and call["name"] not in reads:
+                handoff = ApprovalHandoff(
+                    f"{trace.program_id}:{call['id']}", completed, asyncio.Event()
+                )
+            token = approval_handoff.set(handoff)
             try:
                 result = await dispatch(call["name"], call.get("args"))
-                if contents := result.pop("_images", None):
+                if denial := result.pop("_denial", None):
+                    call["denial"] = denial
+                detached = handoff is not None and handoff.release.is_set()
+                if not detached and (contents := result.pop("_images", None)):
                     if self._image_file is None:
                         directory = Path(get_astrbot_temp_path())
                         directory.mkdir(parents=True, exist_ok=True)
@@ -192,6 +231,18 @@ class PtcRuntime:
                     call["status"] = "completed"
                 return result
             finally:
+                approval_handoff.reset(token)
+                if handoff and handoff.card:
+                    card = handoff.card
+                    call["approval"] = (
+                        "cancelled"
+                        if card["decision"] == "pending"
+                        else card["decision"]
+                    )
+                    if card["execution"] in ("not_started", "invalid"):
+                        call["status"] = "not_started"
+                    elif card["execution"] == "failed":
+                        call["status"] = "failed"
                 if call["status"] == "running":
                     call["status"] = "uncertain"
                 if trace is not None:
@@ -247,9 +298,34 @@ class PtcRuntime:
                     task.add_done_callback(completed.put_nowait)
                 # Timers in V8 can issue more calls or finish the program
                 # while a slow subcall is still running.
+                if pending_handoff is not None:
+                    # Only an exclusive, still-live operation can own the handoff.
+                    # Leave the original stack (including validation) intact.
+                    (active_task,) = active
+                    await self._stop_worker()
+                    if active_task.done():
+                        raise RuntimeError("Approval preflight expired")
+                    parked.append((active_task, pending_handoff))
+                    call = active.pop(active_task)
+                    trace.interrupted = True
+                    call["approval"] = "pending"
+                    trace.update(call)
+                    return (
+                        f"run_code interrupted for approval of #{call['id']} {call['name']}. "
+                        "State changes discarded. Program will not resume.",
+                        None,
+                        {},
+                        [],
+                    )
                 try:
                     task = await asyncio.wait_for(completed.get(), timeout=0.05)
                 except asyncio.TimeoutError:
+                    request = None
+                    continue
+                if isinstance(task, ApprovalHandoff):
+                    # Recheck V8 before detaching. A timer may have returned or
+                    # exceeded the call limit while preflight was running.
+                    pending_handoff = task
                     request = None
                     continue
                 call = active.pop(task)

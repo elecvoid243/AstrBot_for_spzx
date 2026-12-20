@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createPinia, setActivePinia } from "pinia";
+import { useFileApprovalStore } from "@/stores/fileApproval";
+import FileApprovalQueue from "./FileApprovalQueue.vue";
 import { flushPromises, mount } from "@vue/test-utils";
 import { defineComponent, h, ref } from "vue";
 import { remoteConnectionsApi } from "@/api/remoteConnections";
@@ -9,6 +12,7 @@ import ChatMessageList from "./ChatMessageList.vue";
 import SubAgentRunBlock from "./message_list_comps/SubAgentRunBlock.vue";
 import SubagentConfigurationDialog from "./SubagentConfigurationDialog.vue";
 
+vi.mock("@/stores/auth", () => ({ useAuthStore: () => ({ role: "admin" }) }));
 vi.mock("./SubagentConfigurationDialog.vue", () => ({
   default: {
     props: ["run", "sessionId"],
@@ -97,7 +101,7 @@ function push(url: string, payload: unknown) {
 async function page() {
   const wrapper = mount(SubagentPages, {
     props: { sessionId: "session-1" },
-    global: { stubs: { "v-icon": true, "v-menu": menuStub } },
+    global: { stubs: { "v-icon": true, "v-menu": menuStub, "v-btn": true } },
   });
   wrappers.push(wrapper);
   await flushPromises();
@@ -107,6 +111,7 @@ async function page() {
 }
 
 beforeEach(() => {
+  setActivePinia(createPinia());
   controllers.clear();
   vi.mocked(fetchWithAuth).mockImplementation(async (url, options) => {
     const stream = new ReadableStream<Uint8Array>({
@@ -513,6 +518,26 @@ describe("Subagent conversation pages", () => {
     );
   });
 
+  it("pins the active local session once even without a follow-up input", async () => {
+    const wrapper = await page();
+    const store = useFileApprovalStore();
+    for (const sessionId of ["session-1", "session-2"]) {
+      store.receive(sessionId, {
+        request_id: sessionId, session_id: sessionId, run_id: "run-1",
+        call_id: "call", operation: "edit", tool: "edit", initiator: "owner",
+        cwd: "work", mode: "readonly", details: { path: sessionId + ".txt" },
+        decision: "pending", execution: "not_started", expires_at: 5000,
+      });
+    }
+    expect(wrapper.findComponent(FileApprovalQueue).exists()).toBe(false);
+    await wrapper.vm.openRun(run);
+    await flushPromises();
+    expect(wrapper.findAll(".file-approval")).toHaveLength(1);
+    expect(wrapper.get(".file-approval").text()).toContain("session-1.txt");
+    await wrapper.find(".session-main-trigger").trigger("click");
+    expect(wrapper.findComponent(FileApprovalQueue).exists()).toBe(false);
+  });
+
   it("returns to the main page on session switch and aborts the previous detail subscription", async () => {
     const wrapper = await page();
     wrapper.vm.openRun(run);
@@ -673,6 +698,7 @@ it("reads remote subagent pages through the binding and clears traces on revocat
     data: { ...snapshot, text: "Remote delegated output" },
   });
   await flushPromises();
+  expect(wrapper.findComponent(FileApprovalQueue).exists()).toBe(false);
   expect(remoteConnectionsApi.subagentEvents).toHaveBeenCalledWith(
     scope,
     "run-1",

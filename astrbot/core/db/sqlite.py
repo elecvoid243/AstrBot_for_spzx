@@ -1862,6 +1862,18 @@ class SQLiteDatabase(BaseDatabase):
             result = await session.execute(query)
             return result.scalar_one_or_none()
 
+    @staticmethod
+    def _invalidate_thread_approvals(thread_ids: list[str]) -> None:
+        """Invalidate approvals after bulk SQL deletes bypass ORM row events.
+
+        Args:
+            thread_ids: Deleted side chat identifiers.
+        """
+        from astrbot.core.tools.file_approval import registry
+
+        for thread_id in thread_ids:
+            registry.invalidate(session_id=thread_id, reason="side chat deleted")
+
     async def delete_webchat_thread(self, thread_id: str) -> None:
         """Delete a WebChat side thread."""
         async with self.get_db() as session:
@@ -1872,6 +1884,7 @@ class SQLiteDatabase(BaseDatabase):
                         col(WebChatThread.thread_id) == thread_id
                     )
                 )
+        self._invalidate_thread_approvals([thread_id])
 
     async def delete_webchat_threads_by_parent_session(
         self,
@@ -1902,6 +1915,7 @@ class SQLiteDatabase(BaseDatabase):
                         col(WebChatThread.thread_id).in_(thread_ids)
                     )
                 )
+        self._invalidate_thread_approvals(thread_ids)
         return thread_ids
 
     async def delete_webchat_threads_by_parent_message_ids(
@@ -1943,6 +1957,7 @@ class SQLiteDatabase(BaseDatabase):
                         col(WebChatThread.thread_id).in_(thread_ids)
                     )
                 )
+        self._invalidate_thread_approvals(thread_ids)
         return thread_ids
 
     async def insert_attachment(self, path, type, mime_type):
@@ -2574,6 +2589,19 @@ class SQLiteDatabase(BaseDatabase):
                 )
                 result = await session.execute(query)
                 existing_preference = result.scalar_one_or_none()
+                if (
+                    scope == "chat_workspace"
+                    and key == "active_worktree"
+                    and (
+                        existing_preference is None
+                        or existing_preference.value != value
+                    )
+                ):
+                    from astrbot.core.tools.file_approval import registry
+
+                    registry.invalidate(
+                        session_id=scope_id, reason="active worktree changed"
+                    )
                 if existing_preference:
                     existing_preference.value = value
                 else:
@@ -2714,6 +2742,12 @@ class SQLiteDatabase(BaseDatabase):
                         col(Preference.scope_id) == scope_id,
                         col(Preference.key) == key,
                     ),
+                )
+            if scope == "chat_workspace" and key == "active_worktree":
+                from astrbot.core.tools.file_approval import registry
+
+                registry.invalidate(
+                    session_id=scope_id, reason="active worktree cleared"
                 )
             await session.commit()
 
@@ -3552,6 +3586,10 @@ class SQLiteDatabase(BaseDatabase):
                     .where(col(PlatformSession.session_id) == session_id)
                     .values(**values),
                 )
+        if archived:
+            from astrbot.core.tools.file_approval import registry
+
+            registry.invalidate(session_id=session_id, reason="session archived")
 
     async def set_platform_session_starred(self, session_id: str, starred: int) -> None:
         """Set the starred flag of a Platform session.
@@ -3639,6 +3677,10 @@ class SQLiteDatabase(BaseDatabase):
                         col(PlatformSession.session_id) == session_id,
                     ),
                 )
+
+        from astrbot.core.tools.file_approval import registry
+
+        registry.invalidate(session_id=session_id, reason="session deleted")
 
     # ====
     # UMO Alias Management
@@ -3911,6 +3953,12 @@ class SQLiteDatabase(BaseDatabase):
                     .where(col(ChatUIProject.project_id) == project_id)
                     .values(**values),
                 )
+        if workspace_type is not None:
+            from astrbot.core.tools.file_approval import registry
+
+            registry.invalidate(
+                project_id=project_id, reason="project workspace changed"
+            )
 
     async def delete_chatui_project(self, project_id: str) -> None:
         """Delete a ChatUI project by its ID."""
@@ -3942,6 +3990,9 @@ class SQLiteDatabase(BaseDatabase):
                         col(ChatUIProject.project_id) == project_id,
                     ),
                 )
+        from astrbot.core.tools.file_approval import registry
+
+        registry.invalidate(project_id=project_id, reason="project deleted")
 
     async def add_session_to_project(
         self,
@@ -3980,6 +4031,13 @@ class SQLiteDatabase(BaseDatabase):
                     col(SessionProjectRelation.session_id) == session_id,
                     col(SessionProjectRelation.project_id) == project_id,
                 )
+                existing = (await session.execute(same_project)).scalar_one_or_none()
+                if active_worktree is not None or existing is None:
+                    from astrbot.core.tools.file_approval import registry
+
+                    registry.invalidate(
+                        session_id=session_id, reason="project or worktree changed"
+                    )
                 if active_worktree is not None:
                     from astrbot.core.workspace import ACTIVE_WORKTREE_KEY
 
@@ -3992,9 +4050,6 @@ class SQLiteDatabase(BaseDatabase):
                             value={**active_worktree, "project_id": project_id},
                         )
                     )
-                    existing = (
-                        await session.execute(same_project)
-                    ).scalar_one_or_none()
                     if existing is not None and position is None:
                         return existing
                 else:
@@ -4073,6 +4128,9 @@ class SQLiteDatabase(BaseDatabase):
                         col(SessionProjectRelation.session_id) == session_id,
                     ),
                 )
+        from astrbot.core.tools.file_approval import registry
+
+        registry.invalidate(session_id=session_id, reason="project removed")
 
     async def get_project_sessions(
         self,

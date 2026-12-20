@@ -24,6 +24,7 @@ import {
 } from "vuetify/components";
 
 import { useInteractiveChoiceAttentionStore } from "@/stores/interactiveChoiceAttention";
+import { useFileApprovalStore, type FileApproval } from "@/stores/fileApproval";
 import { useRunFinishedAttentionStore } from "@/stores/runFinishedAttention";
 import { useSessionUnreadStore } from "@/stores/sessionUnread";
 import ProjectList, { type Project } from "./ProjectList.vue";
@@ -101,6 +102,23 @@ describe("ProjectList ask_user_choice highlight", () => {
     expect(row.exists()).toBe(true);
     expect(row.classes()).not.toContain("needs-choice");
     expect(wrapper.find(".project-session-choice-dot").exists()).toBe(false);
+  });
+
+  it("keeps the parent highlighted until every approval is settled", async () => {
+    const wrapper = mountList();
+    const store = useFileApprovalStore();
+    const card = {
+      session_id: "thread", policy_session_id: "sess-1", project_id: "p1",
+      run_id: "run", request_id: "a", decision: "pending",
+    } as FileApproval;
+    store.receive("thread", card);
+    store.receive("thread", { ...card, request_id: "b" });
+    store.receive("thread", { ...card, decision: "deny" });
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find(".project-session-row").classes()).toContain("needs-choice");
+    store.receive("thread", { ...card, request_id: "b", decision: "expired" });
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find(".project-session-row").classes()).not.toContain("needs-choice");
   });
 
   it.each([false, true])(

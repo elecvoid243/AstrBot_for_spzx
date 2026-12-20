@@ -95,7 +95,7 @@ async def test_recheck_access_after_write(workspace, monkeypatch, readonly):  # 
         )
         denied = "PERMISSION_DENIED"
         invalid = "INVALID_ARGUMENT"
-        assert json.loads(output) == [
+        assert json.loads(output.content[0].text.splitlines()[-1]) == [
             "created",
             denied,
             denied,

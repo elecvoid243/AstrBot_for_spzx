@@ -11,7 +11,7 @@ from mcp.types import CallToolResult, ImageContent, TextContent
 from astrbot.core.agent.tool import FunctionTool, ToolExecResult, ToolSet
 from astrbot.core.tools.file_tool_mode import file_tool_allowed, resolve_file_tool_mode
 
-from .result import SubcallResult, current_subcall
+from .result import SubcallResult, approval_handoff, current_subcall
 from .runtime import PtcRuntime
 from .trace import ProgramTrace
 
@@ -79,7 +79,7 @@ def _builtins() -> dict[type[FunctionTool], tuple[str, tuple[str, ...]]]:
     }
 
 
-async def _available(tool, context, denied_tools) -> bool:
+async def _denial_reason(tool, context, denied_tools) -> str | None:
     """Check the current policy both at projection and before each subcall.
 
     Args:
@@ -88,9 +88,9 @@ async def _available(tool, context, denied_tools) -> bool:
         denied_tools: Current request blacklist.
 
     Returns:
-        Whether the tool can be offered under its registered name.
+        The current denial reason, or None if allowed.
     """
-    from astrbot.core.tools import fs_access
+    from astrbot.core.tools import file_approval, fs_access
     from astrbot.core.tools.computer_tools import check_admin_permission
     from astrbot.core.workspace import WorkspaceUnavailable
 
@@ -119,36 +119,42 @@ async def _available(tool, context, denied_tools) -> bool:
         origin, default=fs_access.resolve_default(access_profile)
     )
     if mode is fs_access.FileAccessMode.READONLY:
-        denied.update(fs_access.readonly_blocked_tools(access_profile))
+        if tool.name in fs_access.readonly_blocked_tools(access_profile) and not (
+            alias in {"write_file", "edit_file", "remove_file", "apply_patch"}
+            and file_approval.eligible(agent.event, profile)
+        ):
+            return "File access is read-only."
     settings = profile.get("provider_settings", {})
     runtime = settings.get("computer_use_runtime")
-    return (
-        tool.name == type(tool).name
-        and tool.handler is None
-        and not tool.handler_module_path
-        and tool.active
-        and tool.name not in denied
-        and "run_code" not in denied
-        and runtime in runtimes
-        and not (
-            runtime == "local"
-            and isinstance(getattr(agent, "run_workspace", None), WorkspaceUnavailable)
-        )
-        and file_tool_allowed(tool.name, resolve_file_tool_mode(settings))
-        and (
-            alias
-            not in {
-                "shell",
-                "shell_session",
-                "python",
-                "ipython",
-                "upload_file",
-                "download_file",
-            }
-            or not check_admin_permission(context, tool.name)
-        )
-        and not await tool.check_permission(context)
-    )
+    if (
+        tool.name != type(tool).name
+        or tool.handler is not None
+        or tool.handler_module_path
+    ):
+        return "The registered built-in tool has been replaced."
+    if not tool.active:
+        return "Tool is disabled."
+    if tool.name in denied or "run_code" in denied:
+        return "Blocked by the current tool blacklist."
+    if runtime not in runtimes:
+        return "Tool unavailable in the current computer use runtime."
+    if runtime == "local" and isinstance(
+        getattr(agent, "run_workspace", None), WorkspaceUnavailable
+    ):
+        return "Workspace unavailable."
+    if not file_tool_allowed(tool.name, resolve_file_tool_mode(settings)):
+        return "Disabled by the current file tool mode."
+    if alias in {
+        "shell",
+        "shell_session",
+        "python",
+        "ipython",
+        "upload_file",
+        "download_file",
+    }:
+        if reason := check_admin_permission(context, tool.name):
+            return reason
+    return await tool.check_permission(context)
 
 
 async def project_ptc_tools(
@@ -171,7 +177,7 @@ async def project_ptc_tools(
         if spec is None:
             if tool.name != "run_code":
                 direct.append(tool)
-        elif await _available(tool, context, denied_tools):
+        elif not await _denial_reason(tool, context, denied_tools):
             tools[spec[0]] = tool
     tool_set.tools = direct
     if not tools:
@@ -198,6 +204,8 @@ class RunCodeTool(FunctionTool):
                     kind = " | ".join(map(json.dumps, prop["enum"]))
                 elif kind == "integer":
                     kind = "number"
+                elif kind == "array" and prop["items"]["type"] == "string":
+                    kind = "string[]"
                 elif kind == "object":
                     kind = "Record<string, string>"
                 params.append(f"{name}{optional}: {kind}")
@@ -215,6 +223,16 @@ class RunCodeTool(FunctionTool):
             signatures.append(
                 "Only download sandbox files at the user's request. also_send_to_user defaults to true. "
                 "Set it to false for a host-only copy. SEND_FAILED means the copy succeeded but delivery failed."
+            )
+        if any(
+            "writable_roots" in tool.parameters["properties"] for tool in tools.values()
+        ):
+            signatures.append(
+                "For local Windows shell or python, request extra write/delete access "
+                "to existing directory trees with writable_roots and justification. "
+                "Only if directory access is insufficient, request full_access=true "
+                "with justification instead for one launch outside the ACL sandbox. "
+                "Check side effects before retrying. Elevated shell sessions reject input."
             )
         if "python" in tools or "ipython" in tools:
             signatures.append(
@@ -276,6 +294,8 @@ class RunCodeTool(FunctionTool):
                 "At most 128 calls per program, including invalid and queued calls. "
                 "Reads and grep share 4 parallel slots. All other operations run exclusively in order. "
                 "Failure does not undo external effects. Check progress before retrying. "
+                "A new access approval request ends the program without saving state. "
+                "Only the reviewed call can proceed after approval. "
                 "Only console.log and return deliver ordinary output. Catch failures using error.code. "
                 "Only emit_image(ref: string) attaches an image. Use references from result.images "
                 "(not paths). Save references in state to reuse within this Agent run. "
@@ -324,9 +344,17 @@ class RunCodeTool(FunctionTool):
             if (
                 name not in RESULT_TYPES
                 or _builtins().get(type(tool), (None,))[0] != name
-                or not await _available(tool, context, self.request.denied_tools)
             ):
-                return {"error": "PERMISSION_DENIED", "message": "Tool unavailable."}
+                reason = "Tool is outside this Agent's permitted tool set."
+            else:
+                reason = await _denial_reason(tool, context, self.request.denied_tools)
+            if reason:
+                original = self.signature_tools[name].name
+                return {
+                    "error": "PERMISSION_DENIED",
+                    "message": reason,
+                    "_denial": f"{original}: {reason}",
+                }
             schema = {**tool.parameters, "additionalProperties": False}
             invalid = next(
                 jsonschema.Draft202012Validator(schema).iter_errors(args), None
@@ -334,6 +362,16 @@ class RunCodeTool(FunctionTool):
             if invalid:
                 return {"error": "INVALID_ARGUMENT", "message": invalid.message}
             result = SubcallResult(notices)
+            handoff = approval_handoff.get()
+            if handoff:
+
+                async def allowed():
+                    """Revalidate the original built-in against the live policy."""
+                    return self.tools.get(name) is tool and not await _denial_reason(
+                        tool, context, self.request.denied_tools
+                    )
+
+                handoff.allowed = allowed
             display = []
             images = []
             token = current_subcall.set(result)
@@ -348,7 +386,11 @@ class RunCodeTool(FunctionTool):
                                 for item in response.content
                                 if isinstance(item, ImageContent)
                             )
-                        if trace and response:
+                        if response and (
+                            trace
+                            or response.isError
+                            or result.error == "PERMISSION_DENIED"
+                        ):
                             display.extend(
                                 item.text
                                 for item in response.content
@@ -383,7 +425,24 @@ class RunCodeTool(FunctionTool):
                             ):
                                 attachments.append(attachment_id)
                         response_data["_attachments"] = attachments
-            if display:
+            if handoff and handoff.card:
+                card = handoff.card
+                actual = (
+                    json.dumps(result.value, ensure_ascii=False)
+                    if result.value is not None
+                    else "\n".join(display) or response_data.get("error", "No result")
+                )
+                message = (
+                    f"Approval #{card['ptc_subcall_id'].split(':')[-1]} {tool.name}: "
+                    f"decision={card['decision']}, execution={card['execution']}."
+                )
+                notices.append(message)
+                display = [message, actual]
+                response_data["_approval_result"] = actual
+            elif response_data.get("error") == "PERMISSION_DENIED":
+                reason = "\n".join(display) or "Tool access denied."
+                response_data["_denial"] = f"{tool.name}: {reason}"
+            if trace and display:
                 response_data["_display"] = "\n".join(display)
             return response_data
 
@@ -404,6 +463,7 @@ class RunCodeTool(FunctionTool):
                 kwargs.get("timeout_ms", 120000),
                 trace=trace,
                 selected=selected,
+                notices=notices,
             )
         except asyncio.CancelledError:
             if trace:

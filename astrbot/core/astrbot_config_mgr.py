@@ -305,6 +305,11 @@ class AstrBotConfigManager:
 
             # 从内存中移除
             if conf_id in self.confs:
+                from astrbot.core.tools.file_approval import registry
+
+                registry.invalidate(
+                    config=self.confs[conf_id], reason="configuration profile deleted"
+                )
                 del self.confs[conf_id]
 
             # 从映射中移除

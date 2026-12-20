@@ -13,6 +13,7 @@ class ProgramTrace:
         self.tools = tools
         self.success = False
         self.interrupted = False
+        self.interrupted_at = None
         self.pending = asyncio.Queue()
 
     def update(self, record):
@@ -29,6 +30,10 @@ class ProgramTrace:
             "args": record.get("args"),
         }
         value = record.get("result", {}).get("value")
+        if "approval" in record:
+            call["approval"] = record["approval"]
+            if record["approval"] == "pending":
+                self.interrupted_at = time.time()
         if record.get("attachments"):
             call["_attachments"] = record["attachments"]
         if (
@@ -68,8 +73,10 @@ class ProgramTrace:
         while True:
             call = await self.pending.get()
             data = {"id": self.call_id, "status": "running"}
+            if self.interrupted_at:
+                data.update(status="interrupted", finished_ts=self.interrupted_at)
             if call is None:
-                data["finished_ts"] = time.time()
+                data["finished_ts"] = self.interrupted_at or time.time()
                 data["status"] = (
                     "interrupted"
                     if self.interrupted

@@ -180,6 +180,7 @@ it("loads from the composer without a plugin or a previously created conversatio
 
 it("keeps workspace selection and permissions on the parent composer", async () => {
   localStorage.setItem("role", "admin");
+  localStorage.setItem("resource_owner", "owner");
   vi.spyOn(commandApi, "list").mockResolvedValue({ data: { status: "ok", data: [] } } as never);
   vi.spyOn(pluginApi, "list").mockResolvedValue({ data: { status: "ok", data: [] } } as never);
   const wrapper = mount(ChatInput, {
@@ -188,10 +189,14 @@ it("keeps workspace selection and permissions on the parent composer", async () 
       stagedImagesUrl: [], stagedAudioUrl: "", disabled: false,
       enableStreaming: true, isRecording: false, isRunning: false,
     },
-    global: { plugins: [createVuetify()], stubs },
+    global: { plugins: [createVuetify()], stubs: { ...stubs, FileAccessModeChip: true } },
   });
   expect(wrapper.findComponent({name: "SpcodeProjectIndicator"}).exists()).toBe(false);
   expect(wrapper.findComponent({name: "FileAccessModeChip"}).exists()).toBe(false);
+  await wrapper.setProps({sideChatGrants: true});
+  const chip = wrapper.getComponent({name: "FileAccessModeChip"});
+  expect(chip.props("threadId")).toBe("side");
+  expect(chip.props("umo")).toBe("webchat:FriendMessage:webchat!owner!side");
   wrapper.unmount();
   vi.restoreAllMocks();
 });

@@ -781,29 +781,19 @@ async def shutdown_local_execution_for_owner(owner_id: str) -> None:
     booter = local_booter
     if not isinstance(booter, LocalBooter):
         return
-    shell = booter.shell
-    if isinstance(shell, LocalShellComponent):
-        await shell.shutdown_sessions(owner_id=owner_id)
-    python = booter.python
-    if isinstance(python, LocalPythonComponent):
-        await python.terminate_owner_processes(owner_id)
-
-    # Side chats own their own processes but use the parent permission policy.
-    from astrbot.core import db_helper
-    from astrbot.core.workspace import parse_webchat_umo
-
-    parsed = parse_webchat_umo(owner_id)
-    if parsed:
-        creator, session_id = parsed
-        threads = await db_helper.get_webchat_threads_by_parent_session(
-            session_id, creator
+    stops = []
+    if isinstance(booter.shell, LocalShellComponent):
+        stops.append(
+            booter.shell.shutdown_sessions(owner_id=owner_id, revoked_only=True)
         )
-        for thread in threads:
-            origin = f"webchat:FriendMessage:webchat!{creator}!{thread.thread_id}"
-            if isinstance(shell, LocalShellComponent):
-                await shell.shutdown_sessions(owner_id=origin)
-            if isinstance(python, LocalPythonComponent):
-                await python.terminate_owner_processes(origin)
+    if isinstance(booter.python, LocalPythonComponent):
+        stops.append(
+            booter.python.terminate_owner_processes(owner_id, revoked_only=True)
+        )
+    results = await asyncio.gather(*stops, return_exceptions=True)
+    for result in results:
+        if isinstance(result, BaseException):
+            raise RuntimeError(f"Local execution shutdown failed: {result}") from result
 
 
 async def shutdown_all_local_execution() -> None:

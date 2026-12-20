@@ -151,11 +151,18 @@ async def test_denied_and_failed_calls_do_not_mutate(legacy):
     ]:
         previous = settings[key]
         settings[key] = value
-        assert json.loads(await run(attempt)) == ["PERMISSION_DENIED"] * 2
+        assert (
+            json.loads((await run(attempt)).content[0].text.splitlines()[-1])
+            == ["PERMISSION_DENIED"] * 2
+        )
         settings[key] = previous
     if runtime == "local":
         assert (
-            json.loads(await run(attempt.replace("{path,", '{path:"../private",')))
+            json.loads(
+                (await run(attempt.replace("{path,", '{path:"../private",')))
+                .content[0]
+                .text.splitlines()[-1]
+            )
             == ["PERMISSION_DENIED"] * 2
         )
         assert not (target.parent.parent / "private").exists()
@@ -179,10 +186,12 @@ async def test_directory_rules_stop_legacy_mutations(legacy, call):
     (src / "AGENTS.md").write_bytes(b"Review these rules")
     (src / "file").write_bytes(b"old")
     result = await run(
+        'try {await tools.write_file({path:"../private",content:"bad"})} catch {}'
         "try {await "
         + call
         + '}catch(e){} await tools.write_file({path,content:"later"})'
     )
+    assert "Permission denied #1 " in result.content[0].text
     assert "Review these rules" in result.content[0].text
     assert "Operation not executed" in result.content[0].text
     assert (src / "file").read_bytes() == b"old"

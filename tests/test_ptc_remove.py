@@ -89,14 +89,12 @@ async def test_confirmed_first_call_and_guards(program, monkeypatch):
     outside = root.parent / "outside"
     outside.mkdir()
     for path in (root / "system", root / "custom", outside):
-        assert (
-            await run(
-                "try { await tools.remove_file({confirm:true,path:"
-                + json.dumps(str(path))
-                + "}) } catch (e) {return e.code}"
-            )
-            == "PERMISSION_DENIED"
+        result = await run(
+            "try { await tools.remove_file({confirm:true,path:"
+            + json.dumps(str(path))
+            + "}) } catch (e) {return e.code}"
         )
+        assert result.content[0].text.endswith("\nPERMISSION_DENIED")
         assert path.exists()
     assert not extra.get("changed_files")
     assert (

@@ -173,16 +173,44 @@ async def inject_file_access_guidance(
     await fs_access.load_mode_for_umo(umo)
     mode = fs_access.get_mode_for_umo(umo, default=fs_access.resolve_default(cfg))
 
+    from astrbot.core.tools.file_approval import eligible
+    from astrbot.core.tools.file_tool_mode import (
+        file_tool_names,
+        resolve_file_tool_mode,
+    )
+
+    candidates = set()
+    if mode is not fs_access.FileAccessMode.FULL and eligible(event, cfg):
+        group = resolve_file_tool_mode(cfg.get("provider_settings"))
+        candidates = {*file_tool_names(group), "astrbot_file_remove"} - set(
+            req.denied_tools or ()
+        )
     if mode is fs_access.FileAccessMode.READONLY:
-        blocked = fs_access.readonly_blocked_tools(cfg)
+        blocked = set(fs_access.readonly_blocked_tools(cfg)) - candidates
         if blocked:
-            req.denied_tools = set(req.denied_tools or ()) | set(blocked)
+            req.denied_tools = set(req.denied_tools or ()) | blocked
 
     roots: tuple[str, ...] = ()
     if mode is fs_access.FileAccessMode.WORKSPACE:
         roots = await _workspace_writable_roots(cfg, umo, selected)
 
     guidance = fs_access.mode_guidance(mode, writable_roots=roots)
+    if candidates:
+        if mode is fs_access.FileAccessMode.READONLY:
+            guidance = "[File access mode: read-only]\nWrites are blocked by default."
+        else:
+            guidance = guidance.removesuffix("Writes outside these paths are rejected.")
+        guidance += (
+            "\nFor a required write outside this scope, available built-in file tools "
+            f"({', '.join(sorted(candidates))}) can request one-time approval. "
+            "Include a reason. Only Dashboard approval grants access. Do not bypass a denial."
+        )
+    if mode is not fs_access.FileAccessMode.FULL and eligible(event, cfg):
+        guidance += (
+            "\nFor local Python or Shell, request additional write/delete access before "
+            "execution with writable_roots (existing directories) and justification. "
+            "Review prior side effects before retrying. Do not bypass a refusal."
+        )
     if not _already_injected(req, guidance):
         req.extra_user_content_parts.append(TextPart(text=guidance))
         session_id = chatui_session_id_from_umo(

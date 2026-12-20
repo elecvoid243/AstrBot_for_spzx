@@ -78,7 +78,7 @@ The model submits a description and JavaScript through `run_code`. The program c
 | Local only | `shell_session`, `python`, `remove_file` |
 | Sandbox only | `ipython`, `upload_file`, `download_file` |
 
-With PTC enabled, the model can only use these tools through a program. AstrBot hides `run_code` when the current Agent has no eligible tools. Other tools, including user plugins and MCP tools, keep their usual calling mode. Each subcall checks permissions and can use a matching session grant. Programs cannot request extra access. A write that requires reviewing new directory instructions or confirming a destructive operation stops the program.
+With PTC enabled, the model can only use these tools through a program. AstrBot hides `run_code` when the current Agent has no eligible tools. Other tools, including user plugins and MCP tools, keep their usual calling mode. Each subcall checks permissions and can use a matching session grant. An eligible subcall can also [request extra access](#file-access-approval-in-chatui). A write that requires reviewing new directory instructions or confirming a destructive operation stops the program.
 
 #### Limits and recovery
 
@@ -89,6 +89,50 @@ With PTC enabled, the model can only use these tools through a program. AstrBot 
 - After reading images or generating them with Python, the program selects images for the model with `emit_image(ref)`. References come from the tool result's `images` array and can be saved in `state`. They work only within the same Agent run. File paths cannot substitute for references.
 
 **Check actual changes after a failure.** If the sixth edit fails, the first five may already be on disk. Even after a V8 crash, the next call restores only the last committed state. AstrBot neither replays the program nor rolls back external actions automatically. Reopen the history to review diffs and undo eligible changes. Each subcall keeps up to 64 KiB of result text in history, retaining the start and end with a truncation notice. Diffs, undo data and image attachments are saved separately.
+
+### File access approval in ChatUI
+
+With local execution on Windows, you can approve an Agent operation that needs write access beyond the current file access mode. Sign in to ChatUI on the instance running the tool. You must own the session and still be a Dashboard administrator. Chat messages, API keys and remote replies cannot grant permission.
+
+#### Review a request
+
+**Previous entry → New entry**　Below the requesting message → above the input in the corresponding chat. **File access approval** stays above the input as you scroll through earlier messages. For long or multiple requests, scroll within the approval area to reach the buttons. After a decision, the request leaves this area. Find the decision and execution result under the original message.
+
+1. Open the chat sidebar and look for a session with a pale amber highlight and a dot. A collapsed project shows the dot next to its name. A side chat request also marks its parent session. Open the relevant side chat to review the request above its own input.
+2. Check the agent, current mode, target and reason in the pale yellow approval bar above the input. Built-in file tools ask automatically before writing. For Shell and Python, the Agent must specify the scope and reason.
+3. Select **Details** to review the working directory, diff or complete command or code and arguments. Check the actual scope even if the reason mentions just one file. For a patch, check every path, including both ends of a move. The entire patch waits for approval of all required changes.
+4. Choose **Allow once** or **Deny**. The former **Allow for this session** button is now in the dropdown next to **Allow once**. Open the dropdown to review what can be reused before granting access. The arrow only appears for requests that support reuse.
+
+Both approval options preserve the existing mode and allowlist. After a denial, the Agent can continue other permitted work. Check the decision and execution result separately. For a started Shell command, check its output and exit code.
+
+![The approval bar above the input shows a report edit request and the approval dropdown in read-only mode](./file-approval.png)
+
+Each request stays open for up to 30 minutes. Reopen the session after refreshing, leaving the page or reconnecting to handle pending requests. Only the first valid decision across all pages counts. You cannot approve an old request after expiry, task cancellation or an AstrBot restart.
+
+#### Choose a scope
+
+| Operation | What approval allows |
+| --- | --- |
+| Create, edit or apply an ordinary patch | A session grant covers the same operation on the same files that needed approval. Later edits to `report.md` may change its content. Deleting it, editing another file or overwriting an existing file instead of creating one requires a new check. |
+| Delete, move, perform a destructive overwrite or roll back | Once only. Directory instructions, destructive action confirmation and tool restrictions still apply. |
+| Add writable directories for Shell or Python | The process retains its existing access and can write and delete throughout the listed trees. Approving a parent also makes any workspace inside it writable. Reuse requires the same tool, working directory, complete command or code, environment, timeout, other arguments and writable trees. A referenced script can change even when the command stays the same. |
+| Full access for Shell or Python | Once only. The process and its children can write outside the Windows ACL sandbox with AstrBot’s existing system permissions. This does not grant Windows administrator privileges. |
+
+**No time limit** means a Shell command may keep running even with **Allow once**. You can inspect output, interrupt or terminate a background Shell started with extra permissions. It cannot accept further input. A failed command may already have written files. Check the results before retrying.
+
+#### View and revoke session grants
+
+In the main chat composer, click the current mode (for example, **Read-only mode**). Under **File access mode → Session grants**, find the entry and click **Revoke**. In a side chat, **Session grants** appears above the input only when grants exist. It manages only that side chat’s grants. Side chats follow the main session’s mode and allowlist but keep separate grants. Branched sessions do not inherit grants. The main agent and eligible subagents in the same session can share matching grants.
+
+![Edit grant and Revoke button in the file access mode menu](./file-grants.png)
+
+Revoking a grant or tightening permissions blocks new calls using that access and attempts to stop dependent process trees. If cleanup or termination is unconfirmed, check running processes and directory permissions. Existing writes remain. Switching projects or worktrees alone invalidates pending requests and session grants while running processes continue in the original directory. Changes to mode, allowlist, ownership or approval eligibility, archiving or deleting a session and restarting AstrBot also invalidate relevant grants. Switching back does not restore them.
+
+#### Continue after a PTC request
+
+Select **Details** to check the `run_code` subcall number and tool name. If the sixth edit requests access, the first five completed writes remain. The program ends before the wait, drops the seventh and later queued calls and discards uncommitted `state` changes. Approval rechecks and runs only the sixth operation once. Denial skips it. The tool’s own time limit starts when execution begins, independently of the wait and the program’s remaining time. The Agent receives the decision and actual result. Ask it to verify the files before scheduling remaining work. The program does not resume or replay automatically.
+
+This flow leaves plugins, MCP, remote sandboxes and manual workbench file operations, Git and terminal permissions unchanged.
 
 ## Integration Guides
 

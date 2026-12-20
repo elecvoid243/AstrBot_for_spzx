@@ -59,6 +59,10 @@
             :umo="currentSessionUmo"
             @change="handleFileAccessModeChange"
           />
+          <FileAccessModeChip v-else-if="sideChatGrants && sessionId && !isOrdinaryUser"
+            :umo="buildWebchatUmoDetails(sessionId).umo"
+            :thread-id="sessionId"
+          />
           <!-- Workspace entry — standalone again (2026-10-03, elecvoid243):
                the permission menu governs writes, this opens the read view.
                Without a project, the same entry opens host files and the Agent browser.
@@ -1054,6 +1058,7 @@ interface Props {
    * sidebar, which would displace the side panel; side composers hide it.
    */
   showWorkspaceChip?: boolean;
+  sideChatGrants?: boolean;
   /** Git-diff / workspace sidebar is open — tints the workspace capsule. */
   workspacePanelOpen?: boolean;
 }
@@ -2850,12 +2855,12 @@ defineExpose({
 
 
 .input-area.is-dark .input-action-btn {
-  background: rgb(var(--v-theme-on-surface)) !important;
+  background: var(--sp-composer-action) !important;
   color: rgb(var(--v-theme-surface)) !important;
 }
 
 .input-area.is-dark .input-action-btn:hover {
-  background: rgba(var(--v-theme-on-surface), 0.86) !important;
+  background: var(--sp-composer-action-hover) !important;
 }
 
 

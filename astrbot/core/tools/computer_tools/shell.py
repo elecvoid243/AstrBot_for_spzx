@@ -2,6 +2,7 @@ import json
 import os
 import shlex
 import uuid
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from time import monotonic
@@ -21,6 +22,7 @@ from astrbot.core.tools import fs_access
 from astrbot.core.utils.astrbot_path import get_astrbot_system_tmp_path
 
 from ..registry import builtin_tool
+from .process_approval import APPROVAL_PROPERTIES, ExecutionFailed, approve_process
 from .util import (
     check_admin_permission,
     is_local_runtime,
@@ -103,6 +105,9 @@ class ExecuteShellTool(FunctionTool):
         timeout: int | None = None,
         env: dict[str, Any] | None = None,
         yield_time_ms: int = 10_000,
+        writable_roots: list[str] | None = None,
+        justification: str | None = None,
+        full_access: bool = False,
     ) -> ToolExecResult:
         subcall = current_subcall.get()
         if permission_error := check_admin_permission(context, "Shell execution"):
@@ -123,14 +128,21 @@ class ExecuteShellTool(FunctionTool):
                 "in readonly (plan) file access mode."
             )
 
+        local_runtime = is_local_runtime(context)
+        if not local_runtime and (
+            full_access is not False
+            or writable_roots is not None
+            or justification is not None
+        ):
+            if subcall:
+                subcall.error = "PERMISSION_DENIED"
+            return "Error: Shell permission requests require the local runtime."
         sb = await get_booter(
             context.context.context,
             context.context.event.unified_msg_origin,
         )
         try:
-            cwd: str | None = None
-            local_runtime = is_local_runtime(context)
-            sandbox_spec = None
+            env = dict(env or {})
             if local_runtime:
                 current_workspace_root = await workspace_root_for_context(context)
                 cwd = str(current_workspace_root)
@@ -138,9 +150,6 @@ class ExecuteShellTool(FunctionTool):
                     context,
                     current_workspace_root=current_workspace_root,
                 )
-
-            env = dict(env or {})
-            if local_runtime:
                 if not isinstance(sb.shell, LocalShellComponent):
                     return (
                         "Error executing command: local shell component is unavailable."
@@ -150,7 +159,6 @@ class ExecuteShellTool(FunctionTool):
                     if subcall:
                         subcall.error = "PERMISSION_DENIED"
                     return "Error executing command: sender identity is unavailable."
-                started_at = monotonic()
                 cfg = context.context.context.get_config(
                     umo=context.context.event.unified_msg_origin
                 )
@@ -170,19 +178,59 @@ class ExecuteShellTool(FunctionTool):
                         "using Windows PowerShell for this command."
                     )
                     shell_spec = resolve_local_shell("powershell")
-                result = await sb.shell.exec_managed(
-                    command,
-                    owner_id=context.context.event.unified_msg_origin,
-                    creator_id=creator_id,
-                    creator_is_admin=context.context.event.role == "admin",
-                    sandboxed=sandbox_spec is not None,
-                    cwd=cwd,
-                    env=env,
-                    timeout=timeout,
-                    yield_time_ms=0 if background else yield_time_ms,
-                    shell_spec=shell_spec,
-                    sandbox_spec=sandbox_spec,
-                )
+                yield_time_ms = 0 if background else yield_time_ms
+                if (
+                    full_access is not False
+                    or writable_roots is not None
+                    or justification is not None
+                ):
+                    if timeout is not None and (
+                        type(timeout) is not int or timeout <= 0
+                    ):
+                        raise ValueError("`timeout` must be a positive integer.")
+                    if (
+                        type(yield_time_ms) is not int
+                        or not 0 <= yield_time_ms <= 120_000
+                    ):
+                        raise ValueError(
+                            "`yield_time_ms` must be between 0 and 120000."
+                        )
+                    env = {str(k): str(v) for k, v in env.items()}
+                with suppress(ExecutionFailed):
+                    async with approve_process(
+                        context,
+                        self,
+                        sandbox_spec,
+                        cwd=Path(cwd),
+                        command=command,
+                        parameters={
+                            "executable": shell_spec.executable,
+                            "prefix_args": list(shell_spec.prefix_args),
+                            "env": env.copy(),
+                            "yield_time_ms": yield_time_ms,
+                        },
+                        timeout=timeout,
+                        writable_roots=writable_roots,
+                        justification=justification,
+                        full_access=full_access,
+                    ) as approved_spec:
+                        started_at = monotonic()
+                        result = await sb.shell.exec_managed(
+                            command,
+                            owner_id=context.context.event.unified_msg_origin,
+                            creator_id=creator_id,
+                            creator_is_admin=context.context.event.role == "admin",
+                            sandboxed=approved_spec is not None,
+                            cwd=cwd,
+                            env=env,
+                            timeout=timeout,
+                            yield_time_ms=yield_time_ms,
+                            shell_spec=shell_spec,
+                            permission_owner_id=fs_access.permission_origin(context),
+                            sandbox_spec=approved_spec,
+                        )
+                        if result.get("status") in {"failed", "timed_out"}:
+                            raise ExecutionFailed
                 elapsed_seconds = monotonic() - started_at
                 if subcall:
                     subcall.value = result
@@ -213,7 +261,7 @@ class ExecuteShellTool(FunctionTool):
 
             result = await sb.shell.exec(
                 command,
-                cwd=cwd,
+                cwd=None,
                 background=effective_background,
                 env=env,
                 timeout=timeout or 300,
@@ -251,7 +299,9 @@ class LocalExecuteShellTool(ExecuteShellTool):
 
     description: str = (
         "Execute a command in the shell. If it is still running after "
-        "yield_time_ms, the tool returns a managed shell session ID."
+        "yield_time_ms, the tool returns a managed shell session ID. "
+        "Sessions started with extra permissions allow polling, interruption "
+        "and termination only. Supply the complete command up front."
     )
     parameters: dict = field(
         default_factory=lambda: {
@@ -261,6 +311,7 @@ class LocalExecuteShellTool(ExecuteShellTool):
                     "type": "string",
                     "description": "The shell command to execute in the current workspace.",
                 },
+                **APPROVAL_PROPERTIES,
                 "yield_time_ms": {
                     "type": "integer",
                     "description": "Maximum time to wait for completion before returning a managed shell session. This does not stop the process.",
@@ -291,6 +342,9 @@ class LocalExecuteShellTool(ExecuteShellTool):
         yield_time_ms: int = 10_000,
         timeout: int | None = None,
         env: dict[str, Any] | None = None,
+        writable_roots: list[str] | None = None,
+        justification: str | None = None,
+        full_access: bool = False,
     ) -> ToolExecResult:
         """Execute a local command without a background-mode argument.
 
@@ -300,6 +354,9 @@ class LocalExecuteShellTool(ExecuteShellTool):
             yield_time_ms: Maximum initial wait before returning a session.
             timeout: Optional hard process lifetime.
             env: Additional environment variables.
+            writable_roots: Existing directories requiring additional write access.
+            justification: Reason for requesting that access.
+            full_access: Request one launch outside the Windows ACL sandbox.
 
         Returns:
             JSON command result or a user-facing error.
@@ -311,6 +368,9 @@ class LocalExecuteShellTool(ExecuteShellTool):
             timeout=timeout,
             env=env,
             yield_time_ms=yield_time_ms,
+            writable_roots=writable_roots,
+            justification=justification,
+            full_access=full_access,
         )
 
 
@@ -322,7 +382,7 @@ class ShellSessionTool(FunctionTool):
     name: str = "astrbot_shell_session"
     description: str = (
         "List, poll, write raw text or complete lines to, interrupt, or terminate "
-        "managed shell sessions. "
+        "managed shell sessions. Extra permissions disable write and write_line. "
         "Sessions are isolated to the current conversation and sender. "
         "Administrators can manage all sessions in the conversation."
     )

@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from astrbot.dashboard.api.chat import (
+    unified_chat_stream,
     unified_message_tool_result,
     unified_run_snapshot,
     unified_run_tool_result,
@@ -41,6 +42,28 @@ class _JsonRequest:
 
     async def json(self) -> dict:
         return self._payload
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("via", "role", "visible"),
+    [("jwt", "admin", True), ("jwt", "user", False), ("api_key", "admin", False)],
+)
+async def test_file_approval_requires_admin_dashboard_stream(via, role, visible):
+    hub = UnifiedStreamHub()
+    service = SimpleNamespace(
+        unified_stream_hub=hub, unified_initial_frames=lambda _: []
+    )
+    auth = SimpleNamespace(username="alice", via=via, role=role)
+    response = await unified_chat_stream(_JsonRequest({}), auth, service)
+    stream = response.body_iterator
+    assert _decode(await anext(stream))["type"] == "stream_ready"
+    hub.publish("alice", "s", {"type": "file_approval", "data": {"content": "private"}})
+    hub.publish("alice", "s", {"type": "end"})
+    frame = _decode(await anext(stream))
+    assert frame["type"] == ("file_approval" if visible else "end")
+    assert all(f.payload["type"] == "end" for f in hub.rings["s"].frames)
+    await stream.aclose()
 
 
 @pytest.mark.asyncio

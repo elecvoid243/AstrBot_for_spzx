@@ -1,5 +1,6 @@
 export interface PtcSubcall {
   id: string;
+  approval?: string;
   name: string;
   args: unknown;
   status: string;

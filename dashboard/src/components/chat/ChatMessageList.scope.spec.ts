@@ -1,9 +1,14 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
 import MockAdapter from "axios-mock-adapter";
 import { createVuetify } from "vuetify";
 import * as components from "vuetify/components";
+import { useAuthStore } from "@/stores/auth";
+import { useFileApprovalStore, type FileApproval } from "@/stores/fileApproval";
+import { h, ref } from "vue";
+import ChatInput from "./ChatInput.vue";
+import FileApprovalQueue from "./FileApprovalQueue.vue";
 import ThreadPanel from "./ThreadPanel.vue";
 import ChatMessageList from "./ChatMessageList.vue";
 import {
@@ -13,6 +18,7 @@ import {
   SUBMISSION_STORAGE_KEY,
   useInteractiveChoiceStore,
 } from "@/stores/interactiveChoice";
+import { pluginExtensionApi } from "@/api/v1";
 import { httpClient } from "@/api/http";
 import type { ChatRecord, ChatThread } from "@/composables/useMessages";
 import type { InteractiveChoicePart } from "@/composables/parseInteractiveChoice";
@@ -72,6 +78,102 @@ beforeEach(() => {
 afterEach(() => api.restore());
 
 describe("message lists with the real session-scoped choice store", () => {
+  it("pins only the active session's requests and keeps parent attention for a thread", async () => {
+    api.onGet("/api/v1/chat/threads/thread-a").reply(200, {
+      status: "ok",
+      data: { history: [] },
+    });
+    const memory = vi.spyOn(pluginExtensionApi, "get").mockResolvedValue({
+      data: { status: "ok", data: {} },
+    } as never);
+    api.onGet(/\/config$/).reply(200, {
+      status: "ok", data: { config_id: "default" },
+    });
+    api.onGet("/api/v1/chat/configs").reply(200, {
+      status: "ok", data: { info_list: [{ id: "default", name: "Default" }] },
+    });
+    api.onGet("/api/v1/chat/ui-settings").reply(200, {
+      status: "ok", data: { can_edit: false },
+    });
+    api.onGet().reply(200, { status: "ok", data: [] });
+    const auth = useAuthStore();
+    auth.role = "admin";
+    const approvals = useFileApprovalStore();
+    const card: FileApproval = {
+      request_id: "first",
+      session_id: "main",
+      run_id: "run",
+      call_id: "call",
+      project_id: "project",
+      operation: "edit",
+      tool: "edit",
+      initiator: "owner",
+      cwd: "work",
+      mode: "readonly",
+      details: { path: "report" },
+      decision: "pending",
+      execution: "not_started",
+      expires_at: 5000,
+    };
+    approvals.receive("main", card);
+    approvals.receive("main", { ...card, request_id: "second" });
+    const sessionId = ref("main");
+    const main = mount(ChatInput, {
+      props: {
+        sessionId: sessionId.value,
+        prompt: "",
+        stagedImagesUrl: [],
+        stagedAudioUrl: "",
+        disabled: true,
+        enableStreaming: true,
+        isRecording: false,
+        isRunning: true,
+      },
+      slots: {
+        "above-status": () => h(FileApprovalQueue, { sessionId: sessionId.value }),
+      },
+      global: { plugins: [vuetify] },
+    });
+    const side = mount(ThreadPanel, {
+      props: { modelValue: true, thread: THREAD, isDark: false },
+      global: { plugins: [vuetify], stubs: { ProviderModelMenu: true } },
+    });
+    await flushPromises();
+    expect(main.findAll(".file-approval")).toHaveLength(2);
+    expect(main.get(".file-approval__actions button").attributes("disabled")).toBeUndefined();
+    expect(side.find(".file-approval").exists()).toBe(false);
+    approvals.receive("thread-a", {
+      ...card,
+      request_id: "side",
+      session_id: "thread-a",
+      policy_session_id: "main",
+      details: { path: "side-only.txt" },
+    });
+    await flushPromises();
+    expect(side.get(".thread-chat-input .input-area .file-approval").text()).toContain("side-only.txt");
+    expect(side.find(".thread-messages .file-approval").exists()).toBe(false);
+    expect(main.text()).not.toContain("side-only.txt");
+    sessionId.value = "other";
+    await main.setProps({ sessionId: sessionId.value });
+    expect(main.find(".file-approval-queue").exists()).toBe(false);
+    approvals.receive("main", { ...card, decision: "deny" });
+    sessionId.value = "main";
+    await main.setProps({ sessionId: sessionId.value });
+    expect(main.findAll(".file-approval")).toHaveLength(1);
+    approvals.receive("main", { ...card, request_id: "second", decision: "once" });
+    await flushPromises();
+    expect(main.find(".file-approval-queue").exists()).toBe(false);
+    expect(approvals.sessions).toEqual(new Set(["main", "thread-a"]));
+    expect(approvals.projects.has("project")).toBe(true);
+    auth.role = "user";
+    await flushPromises();
+    expect(side.find(".file-approval").exists()).toBe(false);
+    approvals.receive("thread-a", { ...approvals.cards.side, decision: "deny" });
+    expect(approvals.sessions.size).toBe(0);
+    expect(approvals.projects.size).toBe(0);
+    memory.mockRestore();
+  });
+
   it.each([false, true])(
     "renders ordinary history without a live UMO, quoted=%s",
     async (quoted) => {

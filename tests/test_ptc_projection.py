@@ -155,6 +155,14 @@ async def test_main_projection(
     assert "128 calls" in desc and "4 parallel" in desc
     for alias in aliases:
         assert f"tools.{alias}(args:" in desc
+        if alias in {"shell", "python", "ipython"}:
+            signature = desc.split(f"tools.{alias}(args:", 1)[1].splitlines()[0]
+            for field in (
+                "writable_roots?: string[]",
+                "full_access?: boolean",
+                "justification?: string",
+            ):
+                assert (field in signature) == (runtime == "local")
     assert '"-C"?: number' in desc
     assert ("background?:" in desc) == (runtime == "sandbox")
     assert ("yield_time_ms?:" in desc) == (runtime == "local")

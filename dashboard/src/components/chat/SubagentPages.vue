@@ -316,6 +316,10 @@
         @update:model-value="!$event && (reasoningTarget = null)"
       />
     </div>
+    <FileApprovalQueue
+      v-if="selectedRunId && !remoteScope && detailSessionId"
+      :session-id="detailSessionId"
+    />
     <SubagentFollowUpInput
       v-if="selectedRunId && !remoteScope && canRetain && !selectedPart?.cleaned"
       v-show="retained"
@@ -369,6 +373,7 @@ import ChatScrollMarkers, {
 } from "./ChatScrollMarkers.vue";
 import ReasoningSidebar from "./ReasoningSidebar.vue";
 import SubagentConfigurationDialog from "./SubagentConfigurationDialog.vue";
+import FileApprovalQueue from "./FileApprovalQueue.vue";
 import SubagentFollowUpInput from "./SubagentFollowUpInput.vue";
 
 type RunEntry = Pick<

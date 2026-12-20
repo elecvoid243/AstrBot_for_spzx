@@ -76,6 +76,12 @@ class FileAccessCommands:
                     umo,
                     exc_info=True,
                 )
+                event.set_result(
+                    MessageEventResult().message(
+                        f"已切换为{_LABELS[target]}，但无法确认相关进程树已全部停止。已发生的写入不会回滚。"
+                    )
+                )
+                return
         event.set_result(
             MessageEventResult().message(
                 f"✅ 文件访问模式已切换为：{_LABELS[target]}（{target.value}）"

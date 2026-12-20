@@ -217,7 +217,11 @@
         @cancel-active-upload="cancelActiveUpload"
         @paste-image="handlePaste"
         @file-select="handleFilesSelected"
-      />
+      >
+        <template #above-status>
+          <FileApprovalQueue v-if="currSessionId" :session-id="currSessionId" />
+        </template>
+      </ChatInput>
     </section>
 
     <v-overlay
@@ -243,6 +247,7 @@ import {
   watch,
 } from "vue";
 import { chatApi, configRouteApi, fileApi } from "@/api/v1";
+import FileApprovalQueue from "./FileApprovalQueue.vue";
 import ChatInput from "@/components/chat/ChatInput.vue";
 import SubagentPages from "@/components/chat/SubagentPages.vue";
 import { useDragUpload } from "@/composables/useDragUpload";

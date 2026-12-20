@@ -7,6 +7,8 @@ import codecs
 import locale
 import logging
 import sys
+from contextlib import nullcontext
+from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -15,18 +17,19 @@ from astrbot.core.agent.tool import FunctionTool, ToolExecResult
 from astrbot.core.computer.computer_client import get_booter
 from astrbot.core.directory_instructions import collect_directory_instructions
 from astrbot.core.ptc.result import current_subcall
-from astrbot.core.tools import fs_access
+from astrbot.core.tools import file_approval
 from astrbot.core.tools.computer_tools.edit_engine import get_file_lock
 from astrbot.core.tools.computer_tools.edit_history import get_history_manager
 from astrbot.core.tools.computer_tools.fs import (
-    _READONLY_WRITE_ERROR,
     _is_forbidden_path,
     _is_link_path,
     _is_user_blacklisted,
     _normalize_rw_path,
+    _preflight_write,
     _read_file_bytes,
     _record_changed_file,
     _remove_link,
+    _review_diff,
     _sandbox_read_bytes,
     _sandbox_write_bytes,
     _unresolved_tool_path,
@@ -145,6 +148,10 @@ class ApplyPatchTool(FunctionTool):
         default_factory=lambda: {
             "type": "object",
             "properties": {
+                "reason": {
+                    "type": "string",
+                    "description": "Why these file changes are needed, shown for access approval.",
+                },
                 "patch": {"type": "string", "description": "Patch text."},
                 "path": {
                     "type": "string",
@@ -195,6 +202,7 @@ class ApplyPatchTool(FunctionTool):
         confirm: bool = False,
         encoding: str = "utf-8",
         strict_indent: bool = True,
+        reason: str = "",
     ) -> ToolExecResult:
         subcall = current_subcall.get()
         patch = (patch or "").strip()
@@ -211,17 +219,9 @@ class ApplyPatchTool(FunctionTool):
         if has_patch and (path or list_history or backup_id):
             return "Error: `patch` cannot be combined with history/rollback parameters."
 
-        # Listing history is read-only; applying a patch or rolling back writes.
-        if not has_history and (
-            fs_access.get_mode(context) is fs_access.FileAccessMode.READONLY
-        ):
-            if subcall:
-                subcall.error = "PERMISSION_DENIED"
-            return _READONLY_WRITE_ERROR
-
         local_env = is_local_runtime(context)
-        restricted, extra_roots = await _write_guard(context)
         umo = str(context.context.event.unified_msg_origin)
+        restricted, extra_roots = await _write_guard(context)
         try:
             workspace_root = (
                 await workspace_root_for_context(context) if local_env else None
@@ -231,14 +231,14 @@ class ApplyPatchTool(FunctionTool):
                 subcall.error = "PERMISSION_DENIED"
             return f"Error: {exc}"
 
-        if has_history or has_rollback:
+        if has_history:
             try:
                 real_path = _normalize_rw_path(
                     path,
                     restricted=restricted,
                     local_env=local_env,
                     umo=umo,
-                    write=has_rollback,
+                    write=False,
                     current_workspace_root=workspace_root,
                     extra_write_roots=extra_roots,
                 )
@@ -250,16 +250,34 @@ class ApplyPatchTool(FunctionTool):
                         else "INVALID_ARGUMENT"
                     )
                 return f"Error: {exc}"
-            if has_history:
-                return await self._list_history(real_path)
-            pause, notice = collect_directory_instructions(
-                context, workspace_root, [Path(real_path)], before_write=True
-            )
-            if pause:
-                return notice
-            return notice + await self._rollback_to_backup(
-                real_path, backup_id, context=context, local_env=local_env
-            )
+            return await self._list_history(real_path)
+
+        if has_rollback:
+            if dry_run:
+                return "Error: dry_run is only supported for patches."
+            try:
+                real_path, approval = await _preflight_write(
+                    context, path, workspace_root
+                )
+                pause, notice = collect_directory_instructions(
+                    context, workspace_root, [Path(real_path)], before_write=True
+                )
+                if pause:
+                    return notice
+                return notice + await self._rollback_to_backup(
+                    real_path,
+                    backup_id,
+                    context=context,
+                    local_env=local_env,
+                    approval=approval,
+                    path=path,
+                    workspace_root=workspace_root,
+                    reason=reason,
+                )
+            except (ValueError, OSError) as exc:
+                if subcall and isinstance(exc, PermissionError):
+                    subcall.error = "PERMISSION_DENIED"
+                return f"Error: {exc}"
 
         try:
             codec, bom_for_new = normalize_encoding(encoding)
@@ -272,27 +290,20 @@ class ApplyPatchTool(FunctionTool):
             return f"Error: invalid patch: {exc}"
 
         resolved: dict[str, str] = {}
+        required = set()
         try:
             for entry in entries:
-                resolved[entry.path] = _normalize_rw_path(
-                    entry.path,
-                    restricted=restricted,
-                    local_env=local_env,
-                    umo=umo,
-                    write=True,
-                    current_workspace_root=workspace_root,
-                    extra_write_roots=extra_roots,
-                )
-                if entry.move_to is not None:
-                    resolved[entry.move_to] = _normalize_rw_path(
-                        entry.move_to,
-                        restricted=restricted,
-                        local_env=local_env,
-                        umo=umo,
-                        write=True,
-                        current_workspace_root=workspace_root,
-                        extra_write_roots=extra_roots,
+                for name in (entry.path, entry.move_to):
+                    if name is None:
+                        continue
+                    real, approval = await _preflight_write(
+                        context, name, workspace_root
                     )
+                    if approval:
+                        if dry_run:
+                            return "Error: Preview requires existing file access."
+                        required.add(name)
+                    resolved[name] = real
         except (ValueError, PermissionError) as exc:
             if subcall:
                 subcall.error = (
@@ -306,21 +317,32 @@ class ApplyPatchTool(FunctionTool):
         # entry actually named to delete a link as itself.
         link_paths: dict[str, str] = {}
         if local_env:
-            for entry in entries:
+            for name in resolved:
                 unresolved = _unresolved_tool_path(
-                    entry.path,
+                    name,
                     local_env=True,
                     umo=umo,
                     current_workspace_root=workspace_root,
                 )
                 if _is_link_path(unresolved):
-                    link_paths[entry.path] = unresolved
+                    link_paths[name] = unresolved
             for entry in entries:
                 if entry.move_to is not None and entry.path in link_paths:
                     return (
                         f"Error: {entry.path} is a symbolic link and cannot be "
                         "moved. Delete the link explicitly or patch its target."
                     )
+
+        if required:
+            # Aliases can turn a reviewed creation into an overwrite in this patch.
+            names = [
+                name
+                for entry in entries
+                for name in (entry.path, entry.move_to)
+                if name is not None
+            ]
+            if len({Path(resolved[name]) for name in names}) != len(names):
+                return "Error: approval requires distinct patch targets."
 
         cache: dict[str, bytes | None] = {}
         sb = None
@@ -383,8 +405,9 @@ class ApplyPatchTool(FunctionTool):
         if needs_confirmation and not subcall:
             return self._confirmation(plan)
         notice = ""
+        targets = []
+        link_targets = {}
         if not dry_run and workspace_root is not None:
-            targets = []
             for name, real in resolved.items():
                 if name in link_deletes:
                     link = Path(link_paths[name])
@@ -398,6 +421,7 @@ class ApplyPatchTool(FunctionTool):
                         if subcall:
                             subcall.error = "PERMISSION_DENIED"
                         return "Error: Write access is restricted for this link."
+                    link_targets[name] = target
                     targets.append(target)
                 else:
                     targets.append(Path(real))
@@ -413,14 +437,135 @@ class ApplyPatchTool(FunctionTool):
         if dry_run:
             display = self._preview(plan)
         else:
-            display = await self._commit(
-                plan,
-                resolved,
-                link_paths,
-                context=context,
-                local_env=local_env,
-                sb=sb,
-            )
+            review = nullcontext()
+            validate_patch = None
+            if required:
+                changes = []
+                for item in plan.files:
+                    name = item.path
+                    original = item.original or b""
+                    updated = item.new_bytes or b""
+                    if item.move_to is not None:
+                        changes.append(
+                            {
+                                "operation": "move_source",
+                                "path": resolved[name],
+                                "diff": _review_diff(original, b"", codec),
+                                "requires_approval": name in required,
+                            }
+                        )
+                        name = item.move_to
+                        original = item.target_original or b""
+                        operation = (
+                            "move_overwrite"
+                            if item.target_original is not None
+                            else "move_destination"
+                        )
+                    elif item.kind == "delete":
+                        operation = "delete"
+                    elif item.kind == "add":
+                        operation = (
+                            "overwrite" if item.original is not None else "create"
+                        )
+                    else:
+                        operation = "edit"
+                    changes.append(
+                        {
+                            "operation": operation,
+                            "path": str(link_targets.get(name, resolved[name])),
+                            "diff": _review_diff(original, updated, codec),
+                            "requires_approval": name in required,
+                        }
+                    )
+
+                details = {"reason": reason, "changes": changes}
+                reviewed = deepcopy(details)
+
+                async def validate_patch():
+                    """Recheck the entire reviewed patch before any file changes."""
+                    if details != reviewed:
+                        return False
+                    for name, real in resolved.items():
+                        if await _preflight_write(context, name, workspace_root) != (
+                            real,
+                            name in required,
+                        ):
+                            return False
+                        unresolved = _unresolved_tool_path(
+                            name,
+                            local_env=True,
+                            umo=umo,
+                            current_workspace_root=workspace_root,
+                        )
+                        if _is_link_path(unresolved) != (name in link_paths):
+                            return False
+                        if name in link_deletes:
+                            link = Path(unresolved)
+                            if link.parent.resolve() / link.name != link_targets[name]:
+                                return False
+                        if (
+                            name not in link_deletes
+                            and await asyncio.to_thread(self._read_optional, real)
+                            != cache[real]
+                        ):
+                            return False
+                    manager = getattr(
+                        context.context.context, "astrbot_config_mgr", None
+                    )
+                    cfg = (
+                        manager.get_conf(umo, live=True)
+                        if manager
+                        else context.context.context.get_config(umo=umo)
+                    )
+                    blocked = (
+                        cfg.get("provider_settings", {}).get("file_remove_blacklist")
+                        or []
+                    )
+                    for change in changes:
+                        if change["operation"] in (
+                            "delete",
+                            "move_source",
+                            "move_destination",
+                            "move_overwrite",
+                            "overwrite",
+                        ):
+                            target = Path(change["path"])
+                            if _is_forbidden_path(target) or _is_user_blacklisted(
+                                target, blocked
+                            ):
+                                return False
+                    return not collect_directory_instructions(
+                        context, workspace_root, targets, before_write=True
+                    )[0]
+
+                review = file_approval.registry.request(
+                    context,
+                    self,
+                    operation="patch",
+                    details=details,
+                    validate=validate_patch,
+                )
+            try:
+                async with review:
+                    display = await self._commit(
+                        plan,
+                        resolved,
+                        link_paths,
+                        context=context,
+                        local_env=local_env,
+                        sb=sb,
+                        validate=validate_patch,
+                    )
+                    if display.startswith("Error:"):
+                        raise OSError(display)
+            except PermissionError as exc:
+                if subcall:
+                    subcall.error = "PERMISSION_DENIED"
+                return notice + f"Error: {exc}"
+            except OSError as exc:
+                if subcall:
+                    subcall.error = "PATCH_FAILED"
+                return notice + str(exc)
         if subcall and not subcall.error:
             subcall.value = {
                 "mode": "preview" if dry_run else "applied",
@@ -481,7 +626,16 @@ class ApplyPatchTool(FunctionTool):
         return "\n".join(lines)
 
     async def _rollback_to_backup(
-        self, real_path: str, backup_id: str, *, context, local_env: bool
+        self,
+        real_path: str,
+        backup_id: str,
+        *,
+        context,
+        local_env: bool,
+        approval,
+        path,
+        workspace_root,
+        reason,
     ) -> str:
         if local_env:
 
@@ -517,10 +671,51 @@ class ApplyPatchTool(FunctionTool):
         except (ValueError, FileNotFoundError) as exc:
             return f"Error: {exc}"
 
+        review = nullcontext()
+        if approval:
+            before = await read_current()
+            details = {
+                "reason": reason,
+                "backup_id": backup_id,
+                "changes": [
+                    {
+                        "operation": "rollback",
+                        "path": real_path,
+                        "diff": _review_diff(before or b"", backup_bytes),
+                    }
+                ],
+            }
+            reviewed = deepcopy(details)
+
+            async def validate_rollback():
+                """Bind the decision to both the backup and the current file."""
+                if details != reviewed or await _preflight_write(
+                    context, path, workspace_root
+                ) != (real_path, True):
+                    return False
+                if collect_directory_instructions(
+                    context, workspace_root, [Path(real_path)], before_write=True
+                )[0]:
+                    return False
+                _, latest = await asyncio.to_thread(
+                    history.read_backup, real_path, backup_id
+                )
+                return latest == backup_bytes and await read_current() == before
+
+            review = file_approval.registry.request(
+                context,
+                self,
+                operation="rollback",
+                details=details,
+                validate=validate_rollback,
+            )
+
         lock = get_file_lock(real_path)
-        async with lock:
+        async with review, lock:
             snapshot_id = ""
             current = await read_current()
+            if approval and (current != before or not await validate_rollback()):
+                raise PermissionError("Rollback target changed after approval.")
             if current is not None:
                 try:
                     snapshot = await asyncio.to_thread(
@@ -540,6 +735,8 @@ class ApplyPatchTool(FunctionTool):
             try:
                 await write_bytes(backup_bytes)
             except Exception as exc:
+                if approval:
+                    raise OSError(str(exc)) from exc
                 return f"Error: {exc}"
             _record_changed_file(context, real_path, "rollback", runtime, snapshot_id)
 
@@ -583,7 +780,7 @@ class ApplyPatchTool(FunctionTool):
         return "\n".join(lines)
 
     async def _commit(
-        self, plan, resolved, link_paths, *, context, local_env, sb
+        self, plan, resolved, link_paths, *, context, local_env, sb, validate=None
     ) -> str:
         if local_env:
 
@@ -645,21 +842,26 @@ class ApplyPatchTool(FunctionTool):
                 await lock.acquire()
                 locks.append(lock)
 
-            for item, real in writes:
-                if await read_at(real) != item.original:
-                    raise RuntimeError(f"file changed since plan: {item.path}")
-            for item, src, dst in moves:
-                if await read_at(src) != item.original:
-                    raise RuntimeError(f"file changed since plan: {item.path}")
-                if await read_at(dst) != item.target_original:
-                    raise RuntimeError(f"file changed since plan: {item.move_to}")
-            for item, real in deletes:
-                if item.path in link_paths:
-                    # The target is never touched, so there is nothing to
-                    # verify against the plan.
-                    continue
-                if await read_at(real) != item.original:
-                    raise RuntimeError(f"file changed since plan: {item.path}")
+            if validate is not None:
+                # Other writers can hold these locks after the decision arrives.
+                if not await validate():
+                    raise PermissionError("Patch changed after approval.")
+            else:
+                for item, real in writes:
+                    if await read_at(real) != item.original:
+                        raise RuntimeError(f"file changed since plan: {item.path}")
+                for item, src, dst in moves:
+                    if await read_at(src) != item.original:
+                        raise RuntimeError(f"file changed since plan: {item.path}")
+                    if await read_at(dst) != item.target_original:
+                        raise RuntimeError(f"file changed since plan: {item.move_to}")
+                for item, real in deletes:
+                    if item.path in link_paths:
+                        # The target is never touched, so there is nothing to
+                        # verify against the plan.
+                        continue
+                    if await read_at(real) != item.original:
+                        raise RuntimeError(f"file changed since plan: {item.path}")
 
             history = get_history_manager()
             for item, real in writes:

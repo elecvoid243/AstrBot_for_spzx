@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { ref } from "vue";
+import axios from "axios";
 
 vi.mock("@/api/v1", () => ({
   chatApi: {
@@ -19,6 +20,7 @@ vi.mock("@/api/http", () => ({ fetchWithAuth: vi.fn() }));
 
 import { chatApi } from "@/api/v1";
 import { fetchWithAuth } from "@/api/http";
+import { useFileApprovalStore } from "@/stores/fileApproval";
 import { useInteractiveChoiceStore } from "@/stores/interactiveChoice";
 import { useMessages, type ChatRecord } from "../useMessages";
 
@@ -51,6 +53,51 @@ beforeEach(() => {
 });
 
 describe("unified chat stream", () => {
+  it("recovers approvals by live run across pages and handles a missed decision", async () => {
+    const card = {
+      session_id: "s1", run_id: "run", request_id: "one", decision: "pending",
+      expires_at: 12345, execution: "not_started",
+    };
+    const get = vi.spyOn(axios, "get").mockResolvedValue({
+      data: { data: { cards: [card], results: {} } },
+    });
+    localStorage.setItem("chat.streamMode", "unified");
+    const original = useFileApprovalStore();
+    await original.refresh();
+    setActivePinia(createPinia());
+    const other = useFileApprovalStore();
+    const selected = ref("s1");
+    const messages = useMessages({ currentSessionId: selected, accountRole: "admin" });
+    try {
+      vi.mocked(chatApi.getSession).mockResolvedValue({
+        data: { data: {
+          history: [{ id: 22, content: { type: "bot", message: [], approvalRunId: "run" } }],
+          active_runs: [{ run_id: "run", history_record_id: 33, llm_checkpoint_id: "ck" }],
+        } },
+      } as never);
+      await messages.loadSessionMessages("s1");
+      const [history, live] = messages.messagesBySession.s1;
+      expect(other.forMessage("s1", history.id, history.content.approvalRunId)).toEqual([]);
+      expect(other.forMessage("s1", live.id, live.content.approvalRunId)).toEqual([]);
+      expect(other.pending).toEqual([card]);
+      selected.value = "s2";
+      expect(other.forMessage("s2", live.id, live.content.approvalRunId)).toEqual([]);
+      const result = { decision: "once", execution: "succeeded" };
+      original.receive("s1", { ...original.cards.one, ...result });
+      get.mockResolvedValue({ data: { data: { cards: [], results: { one: result } } } });
+      await other.refresh();
+      expect(other.cards.one).toEqual(original.cards.one);
+      expect(other.forMessage("s1", history.id, history.content.approvalRunId)).toEqual([]);
+      expect(other.forMessage("s1", live.id, live.content.approvalRunId)).toEqual([original.cards.one]);
+      expect(other.sessions.size).toBe(0);
+      other.receive("s1", { ...other.cards.one, decision: "pending" });
+      expect(other.sessions.size).toBe(0);
+    } finally {
+      messages.cleanupConnections();
+      get.mockRestore();
+    }
+  });
+
   it.each([false, true])(
     "keeps overlapping Agent inputs before the continuing reply after replay (visible reply=%s)",
     async (visibleReply) => {
@@ -752,7 +799,16 @@ describe("unified chat stream", () => {
       seq: 3,
       data: { project_id: "project-a" },
     });
+    pushSse(streamController, {
+      type: "file_approval",
+      session_id: "s1",
+      seq: 4,
+      data: { session_id: "s1", run_id: "run", request_id: "nonce", decision: "pending" },
+    });
 
+    await vi.waitFor(() =>
+      expect(useFileApprovalStore().pending[0]?.decision).toBe("pending"),
+    );
     await vi.waitFor(() =>
       expect(onShell).toHaveBeenCalledWith("s1", [
         { session_id: "sh_1", status: "terminated" },

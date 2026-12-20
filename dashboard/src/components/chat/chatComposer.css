@@ -159,12 +159,12 @@
 }
 
 .input-area:not(.is-dark) .input-action-btn {
-  background: #8fcfb4 !important;
+  background: var(--sp-composer-action) !important;
   color: #fff !important;
 }
 
 .input-area:not(.is-dark) .input-action-btn:hover {
-  background: #7fc4a8 !important;
+  background: var(--sp-composer-action-hover) !important;
 }
 
 .input-area:not(.is-dark) .input-action-btn:disabled {

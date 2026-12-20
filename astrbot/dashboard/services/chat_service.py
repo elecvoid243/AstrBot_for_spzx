@@ -1735,6 +1735,7 @@ class ChatService:
         self.chat_runs: dict[str, ChatRunState] = {}
         self.chat_runs_by_session: dict[str, set[str]] = {}
         self.unified_stream_hub = UnifiedStreamHub()
+        self.approval_results: dict[str, tuple[str, str, dict[str, str]]] = {}
         # Full payloads referenced by result_ref/snapshot_ref/text_ref. The
         # store is a short-lived transport cache; ownership is checked on every
         # read and entries expire so a long-lived dashboard process cannot grow
@@ -3439,6 +3440,8 @@ class ChatService:
         self,
         username: str,
         session_id: str,
+        *,
+        allow_file_approvals: bool = False,
     ) -> AsyncIterator[str]:
         """Stream system-driven (non-user-initiated) webchat events.
 
@@ -3452,6 +3455,7 @@ class ChatService:
         Args:
             username: Dashboard username owning the connection.
             session_id: Raw webchat conversation id.
+            allow_file_approvals: Whether the caller is a logged-in administrator.
 
         Returns:
             SSE iterator yielding ``data: {json}\\n\\n`` chunks.
@@ -3541,6 +3545,10 @@ class ChatService:
                     # shell_sessions_changed) carry no message_id by design;
                     # pass them through verbatim before the message_id gate
                     # and keep them out of the accumulator/persistence path.
+                    if payload.get("type") == "file_approval":
+                        if allow_file_approvals:
+                            yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                        continue
                     if payload.get("type") in (
                         "goal_state_changed",
                         "shell_sessions_changed",
@@ -6521,6 +6529,17 @@ class ChatService:
                 unified message origin pass it directly, because side-chat
                 threads have no platform-session row to resolve.
         """
+        if owner and payload.get("type") == "file_approval":
+            card = payload["data"]
+            # Reconnect only needs the outcome, never a retained diff or command.
+            if card["decision"] != "pending":
+                self.approval_results[card["request_id"]] = (
+                    owner,
+                    session_id,
+                    {"decision": card["decision"], "execution": card["execution"]},
+                )
+                if len(self.approval_results) > 256:
+                    del self.approval_results[next(iter(self.approval_results))]
         await webchat_queue_mgr.put_system_event(session_id, payload)
         if not self.unified_stream_hub.connections:
             return

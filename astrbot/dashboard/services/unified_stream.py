@@ -34,6 +34,7 @@ _CONTROL_TYPES = {
     "error",
     "interactive_choice",
     "interactive_choice_resolved",
+    "file_approval",
     "goal_state_changed",
     "shell_sessions_changed",
     "chat_session_created",
@@ -153,6 +154,7 @@ class UnifiedConnection:
     closed: bool = False
     replayed_sessions: set[str] = field(default_factory=set)
     last_sent_at: float = 0.0
+    allow_file_approvals: bool = True
 
 
 def _is_control(payload: dict[str, Any]) -> bool:
@@ -264,11 +266,17 @@ class UnifiedStreamHub:
             session_id: Chat session the payload belongs to.
             payload: Existing ChatService payload.
         """
-        seq = self._next_seq(session_id)
+        # Only live admin streams receive review material. Never put a pending
+        # decision in cursor replay, which could revive an expired request.
+        approval = payload.get("type") == "file_approval"
+        seq = None if approval else self._next_seq(session_id)
         frame_payload = {**payload, "session_id": session_id}
-        self._store(session_id, seq, frame_payload)
+        if seq is not None:
+            self._store(session_id, seq, frame_payload)
         for connection in list(self.connections.values()):
             if connection.username != username or connection.closed:
+                continue
+            if approval and not connection.allow_file_approvals:
                 continue
             self._enqueue(connection, session_id, frame_payload, seq, merge=True)
 

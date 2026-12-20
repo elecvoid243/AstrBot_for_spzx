@@ -33,9 +33,9 @@ async def test_local_shell_between_reads(workspace, monkeypatch):  # noqa: F811
     )
     (workspace / "data.txt").write_text("before", encoding="utf-8")
     command = (
-        "Set-Content data.txt $env:PTC_SAMPLE -Encoding ascii; Write-Output report; exit 7"
+        "Set-Content data.txt $env:PTC_SAMPLE -Encoding ascii; Write-Output PERMISSION_DENIED; exit 7"
         if os.name == "nt"
-        else 'echo "$PTC_SAMPLE" > data.txt; echo report; exit 7'
+        else 'echo "$PTC_SAMPLE" > data.txt; echo PERMISSION_DENIED; exit 7'
     )
     try:
         result = await entry.call(
@@ -52,7 +52,7 @@ async def test_local_shell_between_reads(workspace, monkeypatch):  # noqa: F811
             return [a.content.trim(), b.exit_code, b.stdout.trim(), b.session_closed, c.content.trim()];
             """,
         )
-        assert json.loads(result) == ["before", 7, "report", True, "after"]
+        assert json.loads(result) == ["before", 7, "PERMISSION_DENIED", True, "after"]
         ordinary = await local.call(context, "echo report; exit 7")
         assert ordinary.startswith("Command completed with exit code 7 (wall time:")
         assert ordinary.rstrip().endswith("Output:\nreport")
@@ -60,10 +60,26 @@ async def test_local_shell_between_reads(workspace, monkeypatch):  # noqa: F811
         denied = (
             'try {await tools.shell({command:"echo test"})} catch(e){return e.code}'
         )
-        assert (
-            await entry.call(context, description="Denied", code=denied)
-            == "PERMISSION_DENIED"
-        )
+        result = await entry.call(context, description="Denied", code=denied)
+        assert "Permission denied #1 " in result.content[0].text
+        assert result.content[0].text.endswith("\nPERMISSION_DENIED")
+        for ending in ["return 'done'", "throw Error('failed')"]:
+            result = await entry.call(
+                context,
+                description="Hidden denial",
+                code="""try {await tools.shell({command:"echo test"})} catch {}
+                await tools.read_file({path:"data.txt"});
+                """
+                + ending,
+            )
+            text = result.content[0].text
+            assert text.startswith(
+                f"Permission denied #1 {local.name}: Blocked by the current tool blacklist."
+            )
+            assert "after" not in text
+            assert (
+                "done" if ending.startswith("return") else "run_code failed"
+            ) in text
         entry.request.denied_tools = []
         context.context.event.role = "member"
         context.context.context.get_config = lambda umo: {
@@ -72,10 +88,9 @@ async def test_local_shell_between_reads(workspace, monkeypatch):  # noqa: F811
                 "computer_use_require_admin": True,
             }
         }
-        assert (
-            await entry.call(context, description="Role changed", code=denied)
-            == "PERMISSION_DENIED"
-        )
+        result = await entry.call(context, description="Role changed", code=denied)
+        assert "Permission denied #1 " in result.content[0].text
+        assert result.content[0].text.endswith("\nPERMISSION_DENIED")
     finally:
         await entry.runtime.close()
 
@@ -134,10 +149,9 @@ async def test_sandbox_shell_results_and_denial(monkeypatch):
             runtime="sandbox", mode="readonly"
         ).context.context
         denied = 'try {await tools.shell({command:"test"})} catch(e){return e.code}'
-        assert (
-            await entry.call(context, description="Denied", code=denied)
-            == "PERMISSION_DENIED"
-        )
+        result = await entry.call(context, description="Denied", code=denied)
+        assert "Permission denied #1 " in result.content[0].text
+        assert result.content[0].text.endswith("\nPERMISSION_DENIED")
         assert execute.await_count == 3
     finally:
         await entry.runtime.close()

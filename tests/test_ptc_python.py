@@ -53,10 +53,9 @@ async def test_local_python_execution(workspace):  # noqa: F811
         ].text == "No output."
         entry.request.denied_tools = [tool.name]
         denied = 'try {await tools.python({code:"print(1)"})} catch(e){return e.code}'
-        assert (
-            await entry.call(context, description="Denied", code=denied)
-            == "PERMISSION_DENIED"
-        )
+        result = await entry.call(context, description="Denied", code=denied)
+        assert "Permission denied #1 " in result.content[0].text
+        assert result.content[0].text.endswith("\nPERMISSION_DENIED")
     finally:
         await entry.runtime.close()
 
@@ -123,10 +122,9 @@ async def test_ipython_output_and_errors(monkeypatch):
                 "computer_use_require_admin": True,
             }
         }
-        assert (
-            await entry.call(context, description="Denied", code=attempt)
-            == "PERMISSION_DENIED"
-        )
+        result = await entry.call(context, description="Denied", code=attempt)
+        assert "Permission denied #1 " in result.content[0].text
+        assert result.content[0].text.endswith("\nPERMISSION_DENIED")
         assert execute.await_count == 4
     finally:
         await entry.runtime.close()

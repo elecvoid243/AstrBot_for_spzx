@@ -1315,6 +1315,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             extra={
                 "is_subagent": True,
                 "subagent_name": agent_name,
+                "subagent_config_id": getattr(tool, "subagent_config_id", None),
                 "denied_tools": denied_subagent_tools,
                 "changed_files": shared_changed_files,
             },
@@ -1461,6 +1462,9 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                         extra={
                             "is_subagent": True,
                             "subagent_name": agent_name,
+                            "subagent_config_id": getattr(
+                                tool, "subagent_config_id", None
+                            ),
                             "denied_tools": SubAgentManager.get_main_agent_only_tools()
                             | {
                                 item.name
@@ -2259,6 +2263,26 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             raise ValueError("Tool must have a valid handler or override 'run' method.")
 
         from astrbot.core.ptc.tool import RunCodeTool
+        from astrbot.core.tools.file_approval import eligible, execution_budget
+        from astrbot.core.utils.webchat_access import DashboardPrincipal
+
+        can_seek_approval = (
+            tool.name
+            in (
+                "astrbot_file_write_tool",
+                "astrbot_file_edit_tool",
+                "astrbot_apply_patch",
+                "astrbot_file_remove",
+                "astrbot_execute_shell",
+                "astrbot_execute_python",
+            )
+            and hasattr(event, "get_extra")
+            and isinstance(event.get_extra("_dashboard_account"), DashboardPrincipal)
+            and eligible(
+                event,
+                run_context.context.context.get_config(umo=event.unified_msg_origin),
+            )
+        )
 
         effective_timeout = tool_call_timeout or run_context.tool_call_timeout
         from astrbot.builtin_stars.session_messages.tools import WaitForChatMessageTool
@@ -2304,6 +2328,17 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                         # waiting (e.g. polling a subagent or waiting for user
                         # input) and always return on their own.
                         resp = await anext(wrapper)
+                    elif can_seek_approval:
+                        from anyio import fail_after
+
+                        timeout = effective_timeout
+
+                        with fail_after(timeout) as budget:
+                            token = execution_budget.set((budget, timeout))
+                            try:
+                                resp = await anext(wrapper)
+                            finally:
+                                execution_budget.reset(token)
                     else:
                         timeout = effective_timeout
                         resp = await asyncio.wait_for(
@@ -2338,7 +2373,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                                         exc_info=True,
                                     )
                         yield None
-                except asyncio.TimeoutError:
+                except (TimeoutError, asyncio.TimeoutError):
                     from astrbot.core.ptc.result import current_subcall
 
                     if (subcall := current_subcall.get()) is not None:

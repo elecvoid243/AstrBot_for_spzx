@@ -244,3 +244,14 @@ def test_custom_roots_survive_in_memory_reset(client, tmp_path):
     fs_access.reset()
     res = client.get("/chat/file-access-mode", params={"umo": "u1"})
     assert res.json()["data"]["custom_roots"] == [str(repo.resolve())]
+
+
+def test_tightening_reports_unconfirmed_stop_and_keeps_mode(client, monkeypatch):
+    terminate = AsyncMock(side_effect=RuntimeError("job query failed"))
+    monkeypatch.setattr(chat_api, "shutdown_local_execution_for_owner", terminate)
+    fs_access.set_mode_for_umo("u1", fs_access.FileAccessMode.FULL)
+
+    res = client.post("/chat/file-access-mode", json={"umo": "u1", "mode": "readonly"})
+
+    assert "could not be confirmed" in res.text
+    assert fs_access.get_mode_for_umo("u1") is fs_access.FileAccessMode.READONLY

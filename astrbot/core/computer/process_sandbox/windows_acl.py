@@ -10,9 +10,8 @@ and allow_network are therefore ignored here.
 
 Known boundaries inherited from the native runner: a hard link is the same
 file object, so an external hard link can become writable through a granted
-tree (the boundary is partial, never "full"); the DACL grants are standing
-for the workspace/explicit roots and revoked only for the per-execution temp
-directory.
+tree (the boundary is partial, never "full"); workspace and configured white-list grants
+are standing. Temporary grants belong to the host until the job exits.
 """
 
 from __future__ import annotations
@@ -24,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from contextlib import ExitStack
 from pathlib import Path
 
 from .base import (
@@ -89,10 +89,12 @@ class SandboxUnavailableError(RuntimeError):
 class WindowsSandboxProcess:
     """Adapt an asyncio runner process to the SandboxProcess protocol."""
 
-    def __init__(self, process: asyncio.subprocess.Process, temp_dir: str) -> None:
+    managed_tree = True
+
+    def __init__(self, process, stack: ExitStack) -> None:
         self._process = process
-        self._temp_dir = temp_dir
-        self._cleaned = False
+        self._stack = stack
+        self._completion = asyncio.create_task(self._finish())
 
     @property
     def pid(self) -> int:
@@ -100,7 +102,13 @@ class WindowsSandboxProcess:
 
     @property
     def returncode(self) -> int | None:
-        return self._process.returncode
+        if (
+            self._completion.done()
+            and not self._completion.cancelled()
+            and self._completion.exception() is None
+        ):
+            return self._completion.result()
+        return None
 
     @property
     def stdin(self):
@@ -111,10 +119,19 @@ class WindowsSandboxProcess:
         return self._process.stdout
 
     async def wait(self) -> int:
+        return await asyncio.shield(self._completion)
+
+    async def _finish(self) -> int:
         try:
             return await self._process.wait()
+        except BaseException:
+            if self._process.returncode is None:
+                self._process.kill()
+                await self._process.wait()
+            raise
         finally:
-            self._cleanup()
+            if self._process.returncode is not None:
+                await asyncio.shield(asyncio.to_thread(self._stack.close))
 
     def interrupt(self) -> None:
         self._kill_runner()
@@ -134,18 +151,6 @@ class WindowsSandboxProcess:
                 self._process.kill()
             except ProcessLookupError:
                 pass
-
-    def _cleanup(self) -> None:
-        if self._cleaned:
-            return
-        self._cleaned = True
-        shutil.rmtree(self._temp_dir, ignore_errors=True)
-
-    def __del__(self) -> None:  # best-effort when nobody awaits wait()
-        try:
-            self._cleanup()
-        except Exception:
-            pass
 
 
 class WindowsAclProcessSandbox(ProcessSandbox):
@@ -170,7 +175,8 @@ class WindowsAclProcessSandbox(ProcessSandbox):
         startupinfo.wShowWindow = 0  # SW_HIDE
         return startupinfo
 
-    def _build_env(self, extra: dict[str, str] | None) -> dict[str, str]:
+    @staticmethod
+    def _build_env(extra: dict[str, str] | None) -> dict[str, str]:
         env = {key: os.environ[key] for key in _ENV_WHITELIST if key in os.environ}
         for raw_key, raw_value in (extra or {}).items():
             key = str(raw_key)
@@ -201,6 +207,8 @@ class WindowsAclProcessSandbox(ProcessSandbox):
         if spec.workspace_writable:
             for root in spec.writable_roots:
                 command.extend(("--writable", str(Path(root).resolve())))
+        if spec.temporary_writable_roots:
+            command.extend(("--execution-id", str(Path(temp_dir) / "execution")))
         command.append("--")
         command.extend(argv)
         return command
@@ -230,8 +238,16 @@ class WindowsAclProcessSandbox(ProcessSandbox):
         )
         temp_dir = self._new_temp_dir()
         child_env = self._build_env(normalized_env)
-        command = self._build_command(sandbox_argv, spec, temp_dir, child_env)
+        stack = ExitStack()
+        stack.callback(shutil.rmtree, temp_dir, ignore_errors=True)
         try:
+            command = self._build_command(sandbox_argv, spec, temp_dir, child_env)
+            if spec.temporary_writable_roots:
+                from .windows_acl_temporary import temporary_access
+
+                stack.enter_context(
+                    temporary_access(spec, str(Path(temp_dir) / "execution"))
+                )
             try:
                 completed = subprocess.run(
                     command,
@@ -265,7 +281,7 @@ class WindowsAclProcessSandbox(ProcessSandbox):
                 stderr_limited=stderr_limited,
             )
         finally:
-            shutil.rmtree(temp_dir, ignore_errors=True)
+            stack.close()
 
     async def spawn_argv(
         self,
@@ -279,9 +295,34 @@ class WindowsAclProcessSandbox(ProcessSandbox):
         )
         temp_dir = self._new_temp_dir()
         child_env = self._build_env(normalized_env)
-        command = self._build_command(sandbox_argv, spec, temp_dir, child_env)
+        stack = ExitStack()
+        stack.callback(shutil.rmtree, temp_dir, ignore_errors=True)
         try:
-            process = await asyncio.create_subprocess_exec(
+            command = self._build_command(sandbox_argv, spec, temp_dir, child_env)
+            if spec.temporary_writable_roots:
+                from .windows_acl_temporary import temporary_access
+
+                # Cancellation cannot stop a running worker thread. Join it before
+                # closing the stack so it cannot install permissions after cleanup.
+                setup = asyncio.create_task(
+                    asyncio.to_thread(
+                        stack.enter_context,
+                        temporary_access(spec, str(Path(temp_dir) / "execution")),
+                    )
+                )
+                try:
+                    await asyncio.shield(setup)
+                except asyncio.CancelledError:
+                    while not setup.done():
+                        try:
+                            await asyncio.shield(setup)
+                        except asyncio.CancelledError:
+                            continue
+                    setup.result()
+                    raise
+            from .windows_job import spawn_managed
+
+            process = await spawn_managed(
                 *command,
                 cwd=str(workspace),
                 env=child_env,
@@ -290,10 +331,14 @@ class WindowsAclProcessSandbox(ProcessSandbox):
                 stderr=asyncio.subprocess.STDOUT,
                 startupinfo=self._windows_startupinfo(),
             )
-        except Exception:
-            shutil.rmtree(temp_dir, ignore_errors=True)
+        except BaseException:
+            await asyncio.shield(asyncio.to_thread(stack.close))
             raise
-        return WindowsSandboxProcess(process, temp_dir)
+        managed = WindowsSandboxProcess(process, stack)
+        # No suspension between the job resume check and registration.
+        if spec.process_grant is not None:
+            spec.process_grant.processes.add(managed)
+        return managed
 
     async def spawn_shell(
         self,
@@ -306,8 +351,9 @@ class WindowsAclProcessSandbox(ProcessSandbox):
         return await self.spawn_argv([comspec, "/d", "/c", command], spec, env=env)
 
 
-def _console_python_exe() -> str:
-    executable = sys.executable
+def _console_python_exe(executable: str | None = None) -> str:
+    if executable is None:
+        executable = sys.executable
     if Path(executable).name.lower() != "pythonw.exe":
         return executable
     sibling = Path(executable).with_name("python.exe")

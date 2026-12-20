@@ -96,6 +96,9 @@ class UmopConfigRouter:
                 )
 
         self.umop_to_conf_id = new_routing
+        from astrbot.core.tools.file_approval import registry
+
+        registry.invalidate(router=self, reason="configuration profile changed")
         await self.sp.global_put("umop_config_routing", self.umop_to_conf_id)
 
     async def update_route(self, umo: str, conf_id: str) -> None:
@@ -115,6 +118,9 @@ class UmopConfigRouter:
             )
 
         self.umop_to_conf_id[umo] = conf_id
+        from astrbot.core.tools.file_approval import registry
+
+        registry.invalidate(router=self, reason="configuration profile changed")
         await self.sp.global_put("umop_config_routing", self.umop_to_conf_id)
 
     async def delete_route(self, umo: str) -> None:
@@ -134,4 +140,7 @@ class UmopConfigRouter:
 
         if umo in self.umop_to_conf_id:
             del self.umop_to_conf_id[umo]
+            from astrbot.core.tools.file_approval import registry
+
+            registry.invalidate(router=self, reason="configuration profile changed")
             await self.sp.global_put("umop_config_routing", self.umop_to_conf_id)

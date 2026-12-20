@@ -213,6 +213,7 @@ async def unified_chat_stream(
         str(body.get("epoch") or ""),
         cursors if isinstance(cursors, dict) else {},
     )
+    connection.allow_file_approvals = auth.via == "jwt" and auth.role == "admin"
     snapshot_sessions: list[str] = []
     for session_id, payload in service.unified_initial_frames(auth.username):
         # A cursor replay is not guaranteed to contain the original
@@ -495,6 +496,10 @@ async def set_file_access_mode(
                 payload.umo,
                 exc,
             )
+            return error(
+                f"Mode changed to {new_mode.value}, but process tree termination "
+                "could not be confirmed. Existing writes were not rolled back."
+            )
     mode = fs_access.get_mode_for_umo(payload.umo, default=default)
     return ok({"umo": payload.umo, "mode": mode.value, "default_mode": default.value})
 
@@ -517,7 +522,14 @@ async def set_file_access_mode_roots(
             fs_access.get_mode_for_umo(payload.umo, default=default)
             is fs_access.FileAccessMode.WORKSPACE
         ):
-            await shutdown_local_execution_for_owner(payload.umo)
+            try:
+                await shutdown_local_execution_for_owner(payload.umo)
+            except Exception:
+                logger.exception("Failed to stop local execution after removing roots")
+                return error(
+                    "Writable roots changed, but process tree termination could "
+                    "not be confirmed. Existing writes were not rolled back."
+                )
     return ok({"umo": payload.umo, "custom_roots": [str(r) for r in roots]})
 
 
@@ -1759,7 +1771,11 @@ async def system_event_stream(
         return JSONResponse(error("System event stream is disabled"))
 
     try:
-        stream = await service.build_system_stream(auth.username, session_id)
+        stream = await service.build_system_stream(
+            auth.username,
+            session_id,
+            allow_file_approvals=auth.via == "jwt" and auth.role == "admin",
+        )
     except ChatServiceError as exc:
         raise ApiError("Resource is unavailable", status_code=403) from exc
     return StreamingResponse(
@@ -2459,6 +2475,217 @@ async def get_pending_choices(
         spec["expires_at"] = item["timeout_at"]
         parts.append(spec)
     return ok({"pending": parts})
+
+
+@legacy_router.get("/file-approval")
+async def list_file_approvals(
+    request: Request,
+    outstanding: str = "",
+    username: str = Depends(require_dashboard_user),
+    service: ChatService = Depends(get_service),
+):
+    """Restore live approvals without creating or extending any request.
+
+    Args:
+        request: Authenticated Dashboard request.
+        outstanding: Comma-separated nonces awaiting a result in this tab.
+        username: Authenticated resource owner.
+        service: Current instance's Chat service.
+
+    Returns:
+        Live cards and missed decisions for still-owned conversations.
+
+    Raises:
+        ApiError: The caller is not an enabled administrator.
+    """
+    from astrbot.core.tools import file_approval
+
+    account = request.state.dashboard_account
+    if (
+        not account.enabled
+        or account.role != "admin"
+        or username != account.resource_owner
+    ):
+        raise ApiError("Administrator required", status_code=403)
+    items = [
+        item
+        for item in file_approval.registry.pending.values()
+        if item.service is service
+        and item.account.account_id == account.account_id
+        and item.account.resource_owner == username
+        and item.scope.version == account.token_version
+    ]
+    sessions = {item.card["session_id"] for item in items}
+    requested = set(outstanding.split(","))
+    sessions.update(
+        sid
+        for nonce, (owner, sid, _) in service.approval_results.items()
+        if nonce in requested and owner == username
+    )
+    owned = set()
+    for sid in sessions:
+        try:
+            resource = await service.require_owned_chat_session(
+                username, sid, allow_thread=True
+            )
+        except ChatServiceError:
+            continue
+        if not getattr(resource, "archived", False):
+            owned.add(sid)
+    now = file_approval.time.time()
+    cards = [
+        item.card.copy()
+        for item in items
+        if item.card["session_id"] in owned
+        and not item.answer.done()
+        and not item.invalid_reason
+        and item.card["expires_at"] > now
+    ]
+    results = {
+        nonce: status
+        for nonce, (owner, sid, status) in service.approval_results.items()
+        if nonce in requested and owner == username and sid in owned
+    }
+    return JSONResponse(
+        ok({"cards": cards, "results": results}), headers={"Cache-Control": "no-store"}
+    )
+
+
+@legacy_router.get("/file-grants")
+async def list_file_grants(
+    umo: str,
+    request: Request,
+    username: str = Depends(require_dashboard_user),
+    service: ChatService = Depends(get_service),
+):
+    """List the authenticated administrator's grants for one owned session.
+
+    Args:
+        umo: Current WebChat origin.
+        request: Authenticated Dashboard request.
+        username: Authenticated resource owner.
+        service: Local Chat service.
+
+    Returns:
+        Revocable grants without reviewed file contents.
+
+    Raises:
+        ApiError: Caller is not the owning administrator.
+    """
+    from astrbot.core.tools.file_approval import registry as approvals
+
+    account = request.state.dashboard_account
+    if account.role != "admin" or username != account.resource_owner:
+        raise ApiError("Administrator required", status_code=403)
+    await _require_choice_origin(username, umo, service)
+    return ok(
+        [
+            {"grant_id": grant_id, "operation": grant.operation, "path": grant.path}
+            for grant_id, grant in approvals.grants.items()
+            if grant.scope.service is service
+            and grant.scope.account.account_id == account.account_id
+            and grant.scope.origin == umo
+        ]
+    )
+
+
+@legacy_router.delete("/file-grants/{grant_id}")
+async def revoke_file_grant(
+    grant_id: str,
+    umo: str,
+    request: Request,
+    username: str = Depends(require_dashboard_user),
+    service: ChatService = Depends(get_service),
+):
+    """Revoke one live grant in the authenticated administrator's session.
+
+    Args:
+        grant_id: Server-issued identifier.
+        umo: Current WebChat origin.
+        request: Authenticated Dashboard request.
+        username: Authenticated resource owner.
+        service: Local Chat service.
+
+    Returns:
+        Identifier of the revoked grant.
+
+    Raises:
+        ApiError: Caller lacks access or the grant is unavailable.
+    """
+    from astrbot.core.tools.file_approval import registry as approvals
+
+    account = request.state.dashboard_account
+    if account.role != "admin" or username != account.resource_owner:
+        raise ApiError("Administrator required", status_code=403)
+    await _require_choice_origin(username, umo, service)
+    grant = approvals.grants.get(grant_id)
+    if (
+        grant is None
+        or grant.scope.service is not service
+        or grant.scope.account.account_id != account.account_id
+        or grant.scope.origin != umo
+    ):
+        raise ApiError("Grant unavailable", status_code=404)
+    approvals.revoke(grant_id)
+    if grant.process_grant:
+        # Signal every tree before waiting for any one process or ACL cleanup.
+        waiting = []
+        failed = False
+        for process in list(grant.process_grant.processes):
+            try:
+                process.kill()
+            except OSError:
+                failed = True
+            else:
+                waiting.append(asyncio.wait_for(process.wait(), 10))
+        results = await asyncio.gather(*waiting, return_exceptions=True)
+        if failed or any(isinstance(result, BaseException) for result in results):
+            raise ApiError(
+                "Grant revoked but process termination or cleanup could not be confirmed",
+                status_code=409,
+            )
+    return ok({"grant_id": grant_id})
+
+
+@legacy_router.post("/file-approval/{request_id}")
+async def decide_file_approval(
+    request_id: str,
+    request: Request,
+    body: dict,
+    username: str = Depends(require_dashboard_user),
+    service: ChatService = Depends(get_service),
+):
+    """Accept only an authenticated local administrator's decision.
+
+    Args:
+        request_id: Server-issued approval nonce.
+        request: Authenticated Dashboard request.
+        body: Decision without tool arguments.
+        username: Authenticated resource owner.
+        service: Current instance's Chat service.
+
+    Returns:
+        Acknowledgement of the first accepted decision.
+
+    Raises:
+        ApiError: Unauthorized, malformed or stale decision.
+    """
+    from astrbot.core.tools.file_approval import registry as approvals
+
+    account = request.state.dashboard_account
+    if account.role != "admin" or username != account.resource_owner:
+        raise ApiError("Administrator required", status_code=403)
+    if set(body) != {"decision"} or body["decision"] not in ("once", "session", "deny"):
+        raise ApiError("Invalid decision", status_code=400)
+    try:
+        accepted = await approvals.decide(
+            request_id, body["decision"], account, service
+        )
+    except PermissionError as exc:
+        raise ApiError("Access denied", status_code=403) from exc
+    if not accepted:
+        raise ApiError("Approval unavailable", status_code=409)
+    return ok({"request_id": request_id})
 
 
 @legacy_router.post("/interactive-choice/{request_id}")

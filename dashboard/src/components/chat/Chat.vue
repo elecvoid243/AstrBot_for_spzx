@@ -476,6 +476,7 @@
             <span
               v-if="!session.run_conversation && rowChoiceCount(session) > 0"
               class="session-choice-dot"
+              :title="fileApprovals.sessions.has(session.session_id) ? tm('fileApproval.pending') : undefined"
               aria-hidden="true"
             />
             <span
@@ -1406,6 +1407,10 @@
                 />
               </template>
               <template #above-status>
+                <FileApprovalQueue
+                  v-if="currSessionId && !isDraftMode"
+                  :session-id="currSessionId"
+                />
                 <GoalBar
                   v-if="currentGoal && !isReadonlySession && currSessionId"
                   :goal="currentGoal"
@@ -1728,6 +1733,7 @@ import {
 import SessionExportButton from "@/components/chat/SessionExportButton.vue";
 import ProjectView from "@/components/chat/ProjectView.vue";
 import ProjectTodoWindow from "./ProjectTodoWindow.vue";
+import FileApprovalQueue from "./FileApprovalQueue.vue";
 import ChatInput from "@/components/chat/ChatInput.vue";
 import LiveMode from "@/components/chat/LiveMode.vue";
 const liveModeOpen = ref(false);
@@ -1823,6 +1829,7 @@ import {
 } from "@/utils/providerMetadata";
 import { useToast } from "@/utils/toast";
 import { useInteractiveChoiceAttentionStore } from "@/stores/interactiveChoiceAttention";
+import { useFileApprovalStore } from "@/stores/fileApproval";
 import { useRunFinishedAttentionStore } from "@/stores/runFinishedAttention";
 import { useSessionUnreadStore } from "@/stores/sessionUnread";
 import {
@@ -1960,6 +1967,7 @@ const compressionNoticeEntry = ref<ContextCompressionEntry | null>(null);
 // Sessions with an unanswered ask_user_choice prompt — drives the sidebar
 // highlight and the browser attention signals.
 const choiceAttention = useInteractiveChoiceAttentionStore();
+const fileApprovals = useFileApprovalStore();
 const nextStepSuggestion = useNextStepSuggestionStore();
 const chatFontSize = useChatFontSizeStore();
 
@@ -2205,7 +2213,7 @@ const subtreeStatusById = computed(() => {
     let unread = 0;
     let running = false;
     for (const id of descendantIds) {
-      if (choiceAttention.hasAttention(id)) choices += 1;
+      if (choiceAttention.hasAttention(id) || fileApprovals.sessions.has(id)) choices += 1;
       if (sessionHasUnreadMarker(id)) unread += 1;
       if (isSessionRunning(id)) running = true;
     }
@@ -2232,7 +2240,7 @@ function rowFoldsChildren(session: Session): boolean {
 
 /** Row status badges, counting the folded subtree (2026-12-09). */
 function rowChoiceCount(session: Session): number {
-  const own = choiceAttention.hasAttention(session.session_id) ? 1 : 0;
+  const own = choiceAttention.hasAttention(session.session_id) || fileApprovals.sessions.has(session.session_id) ? 1 : 0;
   if (!rowFoldsChildren(session)) return own;
   return own + (subtreeStatusById.value.get(session.session_id)?.choices ?? 0);
 }

@@ -15,6 +15,9 @@ import { messageBlocks, type ChatContent, type ChatRecord } from "@/composables/
 
 // The list mirrors pending interactive choices into Pinia on mount; this
 // spec only cares about the generation mark.
+vi.mock("@/stores/fileApproval", () => ({
+  useFileApprovalStore: () => ({ forMessage: () => [] }),
+}));
 vi.mock("@/stores/interactiveChoice", () => ({
   useInteractiveChoiceStore: () => ({
     activeChoices: {},

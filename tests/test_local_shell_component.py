@@ -207,9 +207,10 @@ async def test_managed_shell_uses_windows_powershell(monkeypatch, tmp_path):
     monkeypatch.setattr(local_booter.sys, "platform", "win32")
     monkeypatch.setattr(local_booter.shutil, "which", lambda _cmd: None)
     monkeypatch.setattr(
-        local_booter.asyncio,
-        "create_subprocess_exec",
+        local_booter,
+        "spawn_managed",
         fake_create_subprocess_exec,
+        raising=False,
     )
     monkeypatch.setattr(
         local_booter.asyncio,
@@ -286,9 +287,10 @@ async def test_managed_shell_prefers_pwsh_when_available(monkeypatch, tmp_path):
         lambda cmd: "/opt/pwsh" if cmd == "pwsh" else None,
     )
     monkeypatch.setattr(
-        local_booter.asyncio,
-        "create_subprocess_exec",
+        local_booter,
+        "spawn_managed",
         fake_create_subprocess_exec,
+        raising=False,
     )
     monkeypatch.setattr(
         local_booter.asyncio,
@@ -984,7 +986,7 @@ async def test_managed_shell_uses_git_bash_when_available(monkeypatch, tmp_path)
     monkeypatch.setattr(local_booter.sys, "platform", "win32")
     monkeypatch.setattr(local_booter, "_find_git_bash", lambda: r"D:\Git\bin\bash.exe")
     monkeypatch.setattr(
-        local_booter.asyncio, "create_subprocess_exec", fake_create_subprocess_exec
+        local_booter, "spawn_managed", fake_create_subprocess_exec, raising=False
     )
 
     result = await LocalShellComponent().exec_managed(
@@ -1770,7 +1772,7 @@ def _patch_managed_spawn(monkeypatch, holder: dict) -> None:
         holder["proc"] = proc
         return proc
 
-    monkeypatch.setattr(local_booter.asyncio, "create_subprocess_exec", fake_spawn)
+    monkeypatch.setattr(local_booter, "spawn_managed", fake_spawn, raising=False)
     monkeypatch.setattr(local_booter.asyncio, "create_subprocess_shell", fake_spawn)
 
 
@@ -1949,7 +1951,7 @@ def _patch_output_spawn(monkeypatch, holder: dict) -> None:
         holder["proc"] = proc
         return proc
 
-    monkeypatch.setattr(local_booter.asyncio, "create_subprocess_exec", fake_spawn)
+    monkeypatch.setattr(local_booter, "spawn_managed", fake_spawn, raising=False)
     monkeypatch.setattr(local_booter.asyncio, "create_subprocess_shell", fake_spawn)
 
 

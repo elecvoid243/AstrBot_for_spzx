@@ -30,9 +30,9 @@ When `computer_use_require_admin=False`, member behavior in this module matches
 admin behavior.
 
 File access mode (provider_settings.file_access_default_mode + per-session
-override via the dashboard): readonly rejects all writes (merged "plan"
-mode); workspace restricts writes to the workspace whitelist (workspace,
-temp dirs, configured extra roots, plugin dynamic roots) even for admins.
+override via the dashboard) defaults to no writes in readonly mode and
+limits workspace writes to the workspace, temp dirs and configured or dynamic
+roots. Eligible local ChatUI calls may request access to a specific operation.
 Reads are never restricted by the mode.
 
 Local path resolution rule:
@@ -43,6 +43,7 @@ Local path resolution rule:
 import ast
 import asyncio
 import base64
+import difflib
 import json
 import locale
 import os
@@ -50,6 +51,7 @@ import stat
 import sys
 import time
 import uuid
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -79,6 +81,7 @@ from astrbot.core.utils.astrbot_path import (
     get_astrbot_temp_path,
 )
 
+from .. import file_approval
 from ..registry import builtin_tool
 from . import util as computer_util
 from .edit_engine import (
@@ -447,6 +450,212 @@ def _normalize_rw_path(
     return normalized_path
 
 
+async def _preflight_write(
+    context, path: str, current_workspace_root: Path | None
+) -> tuple[str, bool]:
+    """Separate file mode restrictions from non-overridable tool guards.
+
+    Args:
+        context: Running tool context.
+        path: Original tool argument.
+        current_workspace_root: Working directory of the running agent.
+
+    Returns:
+        Resolved path and whether a reviewed operation is required.
+
+    Raises:
+        PermissionError: The restriction cannot be approved.
+    """
+    local = is_local_runtime(context)
+    mode = fs_access.get_mode(context)
+    event = context.context.event
+    umo = event.unified_msg_origin
+    can_ask = (
+        local
+        and (not current_subcall.get() or file_approval.approval_handoff.get())
+        and file_approval.eligible(event, context.context.context.get_config(umo=umo))
+    )
+    approval = mode is fs_access.FileAccessMode.READONLY
+    if approval and not can_ask:
+        raise PermissionError(_READONLY_WRITE_ERROR.removeprefix("Error: "))
+    if not local:
+        return path.strip(), False
+    restricted, roots = await _write_guard(context)
+    can_extend = (
+        mode is fs_access.FileAccessMode.WORKSPACE
+        and can_ask
+        and not _is_restricted_env(context)
+    )
+    target = _normalize_rw_path(
+        path,
+        restricted=restricted and not can_extend,
+        local_env=True,
+        umo=umo,
+        write=True,
+        current_workspace_root=current_workspace_root,
+        extra_write_roots=roots,
+    )
+    if can_extend:
+        approval = not _is_path_within_allowed_roots(
+            target,
+            umo=umo,
+            allowed_roots=_write_allowed_roots(
+                umo, current_workspace_root, tuple(roots)
+            ),
+            current_workspace_root=current_workspace_root,
+        )
+    if can_extend or approval:
+        _reject_multi_link_file(target)
+    if approval:
+        raw = Path(
+            _unresolved_tool_path(
+                path,
+                local_env=True,
+                umo=umo,
+                current_workspace_root=current_workspace_root,
+            )
+        )
+        if (
+            raw.drive.startswith("\\\\")
+            or raw.is_reserved()
+            or any(":" in part or part.endswith((".", " ")) for part in raw.parts[1:])
+            or _is_link_path(str(raw))
+            or raw != Path(target)
+        ):
+            raise PermissionError(f"Unsafe approval target: {raw}")
+    return target, approval
+
+
+def _review_diff(before: bytes, after: bytes, encoding: str = "utf-8") -> str:
+    """Describe exact changes without dropping line endings or binary data.
+
+    Args:
+        before: Original bytes.
+        after: Proposed bytes.
+        encoding: Expected text codec.
+
+    Returns:
+        Complete unified diff or a hexadecimal comparison.
+    """
+    try:
+        old, new = before.decode(encoding), after.decode(encoding)
+        if (
+            old.encode(encoding) != before
+            or new.encode(encoding) != after
+            or "\0" in old + new
+        ):
+            raise ValueError
+    except (ValueError, LookupError):
+        return f"- hex {before.hex()}\n+ hex {after.hex()}"
+    return "\n".join(
+        difflib.unified_diff(
+            [json.dumps(line, ensure_ascii=False) for line in old.splitlines(True)],
+            [json.dumps(line, ensure_ascii=False) for line in new.splitlines(True)],
+            "before",
+            "after",
+            lineterm="",
+        )
+    )
+
+
+async def _approved_write(
+    context, tool, path, normalized_path, before, after, encoding, reason, backup_id=""
+):
+    """Bind a one-file review to its original bytes, identity and exact output.
+
+    Args:
+        context: Running tool context.
+        tool: Original file tool.
+        path: Original path argument.
+        normalized_path: Preflight target.
+        before: Reviewed bytes or None for an absent target.
+        after: Final encoded bytes to write.
+        encoding: Encoding for displaying the proposed change.
+        reason: Agent-provided explanation.
+        backup_id: Source version for rollback.
+
+    Returns:
+        Pre-write backup identifier, or an empty string for a new file.
+
+    Raises:
+        PermissionError: The request was refused or the file changed.
+    """
+    target = Path(normalized_path)
+    cwd = await workspace_root_for_context(context)
+    parent = target.parent.stat()
+    original = target.stat() if before is not None else None
+    operation = (
+        "rollback"
+        if backup_id
+        else "edit"
+        if isinstance(tool, FileEditTool)
+        else "overwrite"
+        if original
+        else "create"
+    )
+    details = {
+        "path": normalized_path,
+        "original_path": path,
+        "encoding": encoding,
+        "reason": reason,
+    }
+    if operation == "create":
+        details["content"] = after.decode(encoding)
+    else:
+        details["diff"] = _review_diff(before or b"", after, encoding)
+    if backup_id:
+        details["backup_id"] = backup_id
+    reviewed = details.copy()
+    history = get_history_manager()
+
+    async def validate():
+        """Reject redirection, changed instructions or changed versions."""
+        if (
+            reviewed != details
+            or cwd != await workspace_root_for_context(context)
+            or await _preflight_write(context, path, cwd) != (normalized_path, True)
+            or not os.path.samestat(parent, target.parent.stat())
+            or collect_directory_instructions(
+                context, cwd, [target], before_write=True
+            )[0]
+            or backup_id
+            and history.read_backup(normalized_path, backup_id)[1] != after
+        ):
+            return False
+        if original is None:
+            return not os.path.lexists(target)
+        return (
+            os.path.samestat(original, target.stat()) and target.read_bytes() == before
+        )
+
+    async with file_approval.registry.request(
+        context, tool, operation=operation, details=details, validate=validate
+    ):
+        if original is None:
+            with target.open("xb") as stream:
+                stream.write(after)
+            return ""
+        # Verify the open handle before modifying it. Never truncate on open.
+        with target.open("r+b") as stream:
+            actual = os.fstat(stream.fileno())
+            if (
+                not os.path.samestat(original, actual)
+                or actual.st_nlink != 1
+                or stream.read() != before
+            ):
+                raise PermissionError("Approved target changed")
+            snapshot = history.save_backup(
+                normalized_path,
+                before,
+                runtime="local",
+                diff_preview="[pre-rollback snapshot]" if backup_id else "",
+            )
+            stream.seek(0)
+            stream.write(after)
+            stream.truncate()
+        return snapshot.id
+
+
 def _decode_escaped_text(value: str) -> str:
     """Decode common escaped control sequences used in tool arguments."""
     return (
@@ -612,6 +821,10 @@ class FileWriteTool(FunctionTool):
                     "type": "string",
                     "description": "Path of the file to write. Relative paths resolve under the session workspace (local) or the sandbox working directory (sandbox).",
                 },
+                "reason": {
+                    "type": "string",
+                    "description": "Why this write is needed, shown for access approval.",
+                },
                 "content": {
                     "type": "string",
                     "description": "The content to write to the file",
@@ -637,30 +850,16 @@ class FileWriteTool(FunctionTool):
         path: str,
         content: str,
         encoding: str = "utf-8",
+        reason: str = "",
     ) -> ToolExecResult:
         subcall = current_subcall.get()
-        if fs_access.get_mode(context) is fs_access.FileAccessMode.READONLY:
-            if subcall:
-                subcall.error = "PERMISSION_DENIED"
-            return _READONLY_WRITE_ERROR
         local_env = is_local_runtime(context)
-        restricted, extra_write_roots = await _write_guard(context)
         try:
             current_workspace_root = (
                 await workspace_root_for_context(context) if local_env else None
             )
-            normalized_path = (
-                _normalize_rw_path(
-                    path,
-                    restricted=restricted,
-                    local_env=local_env,
-                    umo=context.context.event.unified_msg_origin,
-                    write=True,
-                    current_workspace_root=current_workspace_root,
-                    extra_write_roots=extra_write_roots,
-                )
-                if local_env
-                else path.strip()
+            normalized_path, approval = await _preflight_write(
+                context, path, current_workspace_root
             )
             if not normalized_path:
                 raise ValueError("`path` must be a non-empty string.")
@@ -679,7 +878,7 @@ class FileWriteTool(FunctionTool):
             existed_before = False
             if local_env:
                 existed_before = Path(normalized_path).exists()
-                if existed_before:
+                if existed_before and not approval:
                     try:
                         pre_bytes = await asyncio.to_thread(
                             _read_file_bytes, normalized_path
@@ -717,16 +916,29 @@ class FileWriteTool(FunctionTool):
                     encoding_name = f"cp{ctypes.windll.kernel32.GetACP()}"
                 else:
                     encoding_name = locale.getpreferredencoding(False) or "utf-8"
-            sb = await get_booter(
-                context.context.context,
-                context.context.event.unified_msg_origin,
-            )
-            result = await sb.fs.write_file(
-                path=normalized_path,
-                content=content,
-                mode="w",
-                encoding=encoding_name,
-            )
+            if approval:
+                backup_id = await _approved_write(
+                    context,
+                    self,
+                    path,
+                    normalized_path,
+                    Path(normalized_path).read_bytes() if existed_before else None,
+                    content.encode(encoding_name),
+                    encoding_name,
+                    reason,
+                )
+                result = {"success": True}
+            else:
+                sb = await get_booter(
+                    context.context.context,
+                    context.context.event.unified_msg_origin,
+                )
+                result = await sb.fs.write_file(
+                    path=normalized_path,
+                    content=content,
+                    mode="w",
+                    encoding=encoding_name,
+                )
             if not result.get("success", False):
                 if subcall:
                     subcall.error = "WRITE_FAILED"
@@ -1007,6 +1219,10 @@ class FileEditTool(FunctionTool):
         default_factory=lambda: {
             "type": "object",
             "properties": {
+                "reason": {
+                    "type": "string",
+                    "description": "Why this change is needed, shown for access approval.",
+                },
                 "path": {
                     "type": "string",
                     "description": "File path to edit/rollback. Relative paths resolve under the session workspace (local) or the sandbox working directory (sandbox).",
@@ -1070,34 +1286,17 @@ class FileEditTool(FunctionTool):
         backup_id: str | None = None,
         list_history: bool = False,
         encoding: str | None = None,
+        reason: str = "",
     ) -> ToolExecResult:
         subcall = current_subcall.get()
-        if fs_access.get_mode(context) is fs_access.FileAccessMode.READONLY:
-            if subcall:
-                subcall.error = "PERMISSION_DENIED"
-            return _READONLY_WRITE_ERROR
-        umo = str(context.context.event.unified_msg_origin)
         local_env = is_local_runtime(context)
-        restricted, extra_write_roots = await _write_guard(context)
-        history_mgr = get_history_manager()
-
         try:
             current_workspace_root = (
                 await workspace_root_for_context(context) if local_env else None
             )
-            if local_env:
-                normalized_path = _normalize_rw_path(
-                    path,
-                    restricted=restricted,
-                    local_env=local_env,
-                    umo=umo,
-                    write=True,
-                    current_workspace_root=current_workspace_root,
-                    extra_write_roots=extra_write_roots,
-                )
-            else:
-                normalized_path = path.strip()
-
+            normalized_path, approval = await _preflight_write(
+                context, path, current_workspace_root
+            )
             if not normalized_path:
                 raise ValueError("`path` must be a non-empty string.")
 
@@ -1127,12 +1326,19 @@ class FileEditTool(FunctionTool):
             # Rollback mode: backup_id provided
             if backup_id is not None and backup_id != "":
                 return notice + await self._do_rollback(
-                    context, normalized_path, backup_id, local_env
+                    context,
+                    normalized_path,
+                    backup_id,
+                    local_env,
+                    path if approval else None,
+                    reason,
                 )
 
             # List mode: list_history=True or only path provided (no edit params)
             if list_history or (not has_old and not has_new):
-                return await self._do_list_history(history_mgr, normalized_path)
+                return await self._do_list_history(
+                    get_history_manager(), normalized_path
+                )
 
             # ---- Edit mode: both old and new must be present ----
             if old is None or old == "" or new is None:
@@ -1149,8 +1355,10 @@ class FileEditTool(FunctionTool):
                 replace_all,
                 strict_indent,
                 local_env,
-                history_mgr,
+                get_history_manager(),
                 encoding,
+                path if approval else None,
+                reason,
             )
 
         except PermissionError as exc:
@@ -1216,6 +1424,8 @@ class FileEditTool(FunctionTool):
         normalized_path: str,
         backup_id: str,
         local_env: bool,
+        approval_path: str | None = None,
+        reason: str = "",
     ) -> str:
         umo = str(context.context.event.unified_msg_origin)
         history_mgr = get_history_manager()
@@ -1241,26 +1451,42 @@ class FileEditTool(FunctionTool):
             async def write_fn(data):
                 return await _sandbox_write_bytes(sb, normalized_path, data)
 
-        lock = get_file_lock(normalized_path)
-        async with lock:
-            # Save current file state as pre-rollback snapshot (issue #5 fix)
-            snapshot_entry = None
-            try:
-                current_bytes = await read_fn()
-                snapshot_entry = await asyncio.to_thread(
-                    history_mgr.save_backup,
-                    normalized_path,
-                    current_bytes,
-                    runtime="local" if local_env else "sandbox",
-                    diff_preview="[pre-rollback snapshot]",
-                )
-            except Exception as exc:
-                logger.warning(
-                    f"Failed to save pre-rollback snapshot for {normalized_path}: {exc}"
-                )
+        if approval_path:
+            target = Path(normalized_path)
+            snapshot_id = await _approved_write(
+                context,
+                self,
+                approval_path,
+                normalized_path,
+                target.read_bytes() if target.exists() else None,
+                backup_bytes,
+                "utf-8",
+                reason,
+                backup_id,
+            )
+        else:
+            lock = get_file_lock(normalized_path)
+            async with lock:
+                # Save current file state as pre-rollback snapshot (issue #5 fix)
+                snapshot_entry = None
+                try:
+                    current_bytes = await read_fn()
+                    snapshot_entry = await asyncio.to_thread(
+                        history_mgr.save_backup,
+                        normalized_path,
+                        current_bytes,
+                        runtime="local" if local_env else "sandbox",
+                        diff_preview="[pre-rollback snapshot]",
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        f"Failed to save pre-rollback snapshot for {normalized_path}: {exc}"
+                    )
 
-            # Write the backup content to restore the file
-            await write_fn(backup_bytes)
+                # Write the backup content to restore the file
+                await write_fn(backup_bytes)
+
+            snapshot_id = snapshot_entry.id if snapshot_entry else ""
 
         if subcall := current_subcall.get():
             subcall.value = {
@@ -1273,7 +1499,7 @@ class FileEditTool(FunctionTool):
             normalized_path,
             "rollback",
             "local" if local_env else "sandbox",
-            snapshot_entry.id if snapshot_entry else "",
+            snapshot_id,
         )
         return (
             f"Successfully rolled back {normalized_path} to backup "
@@ -1291,6 +1517,8 @@ class FileEditTool(FunctionTool):
         local_env: bool,
         history_mgr,
         encoding: str | None = None,
+        approval_path: str | None = None,
+        reason: str = "",
     ) -> str:
         umo = str(context.context.event.unified_msg_origin)
 
@@ -1312,7 +1540,7 @@ class FileEditTool(FunctionTool):
                 return await _sandbox_write_bytes(sb, normalized_path, data)
 
         subcall = current_subcall.get()
-        lock = get_file_lock(normalized_path)
+        lock = nullcontext() if approval_path else get_file_lock(normalized_path)
         async with lock:
             # 1. Read original file content
             try:
@@ -1378,34 +1606,48 @@ class FileEditTool(FunctionTool):
                         f"{diff_section}"
                     )
 
-            # 3. Save backup (only after successful validation, async)
-            backup_entry = None
-            try:
-                backup_entry = await asyncio.to_thread(
-                    history_mgr.save_backup,
+            if approval_path:
+                snapshot_id = await _approved_write(
+                    context,
+                    self,
+                    approval_path,
                     normalized_path,
                     raw_bytes,
-                    runtime="local" if local_env else "sandbox",
+                    write_bytes,
+                    result.encoding,
+                    reason,
                 )
-            except Exception as exc:
-                logger.warning(
-                    f"Failed to save edit backup for {normalized_path}: {exc}"
-                )
+            else:
+                # 3. Save backup (only after successful validation, async)
+                backup_entry = None
+                try:
+                    backup_entry = await asyncio.to_thread(
+                        history_mgr.save_backup,
+                        normalized_path,
+                        raw_bytes,
+                        runtime="local" if local_env else "sandbox",
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        f"Failed to save edit backup for {normalized_path}: {exc}"
+                    )
 
-            # 4. Write the edited content
-            try:
-                await write_fn(write_bytes)
-            except OSError as exc:
-                if subcall:
-                    subcall.error = "WRITE_FAILED"
-                return f"Error editing file: {exc}"
+                # 4. Write the edited content
+                try:
+                    await write_fn(write_bytes)
+                except OSError as exc:
+                    if subcall:
+                        subcall.error = "WRITE_FAILED"
+                    return f"Error editing file: {exc}"
+
+                snapshot_id = backup_entry.id if backup_entry else ""
 
             _record_changed_file(
                 context,
                 normalized_path,
                 "edit",
                 "local" if local_env else "sandbox",
-                backup_entry.id if backup_entry else "",
+                snapshot_id,
             )
 
         if subcall:
@@ -1415,7 +1657,7 @@ class FileEditTool(FunctionTool):
                 "replacements": result.replacements,
                 "encoding": result.encoding,
                 "diff": result.diff,
-                "backup_id": backup_entry.id if backup_entry else None,
+                "backup_id": snapshot_id or None,
             }
         return _format_result(
             normalized_path,
@@ -1818,7 +2060,9 @@ def _load_send2trash():
     return send2trash
 
 
-def _remove_path(resolved: str, *, confirm: bool, max_items: int) -> dict:
+def _remove_path(
+    resolved: str, *, confirm: bool, max_items: int, reviewed_target_valid=None
+) -> dict:
     """Synchronously delete ``resolved`` (assumed already validated/exists).
 
     Runs inside a worker thread. Links are unlinked as themselves so their
@@ -1834,6 +2078,8 @@ def _remove_path(resolved: str, *, confirm: bool, max_items: int) -> dict:
 
     p = Path(resolved)
     if _is_link_path(str(p)):
+        if reviewed_target_valid is not None:
+            raise PermissionError("Approved target changed to a link")
         # Never recycle a link: send2trash resolves links on some platforms
         # and would move the target into the recycle bin instead.
         try:
@@ -1860,6 +2106,8 @@ def _remove_path(resolved: str, *, confirm: bool, max_items: int) -> dict:
     if p.is_file():
         try:
             size = p.stat().st_size
+            if reviewed_target_valid is not None and not reviewed_target_valid():
+                return {"ok": False, "error": "Approved deletion target changed"}
             _load_send2trash().send2trash(str(p))
             return {
                 "ok": True,
@@ -1928,6 +2176,8 @@ def _remove_path(resolved: str, *, confirm: bool, max_items: int) -> dict:
 
         # Single atomic call into the system recycle bin.
         try:
+            if reviewed_target_valid is not None and not reviewed_target_valid():
+                return {"ok": False, "error": "Approved deletion target changed"}
             _load_send2trash().send2trash(str(p))
             return {
                 "ok": True,
@@ -1967,7 +2217,7 @@ class FileRemoveTool(FunctionTool):
         "Delete an entire file or directory. Prefer this tool for file "
         "deletion — do NOT use shell `rm`/`del` or Python `os.remove`/"
         "`shutil.rmtree` to bypass it. Before deleting, ask the user. "
-        "If only part of a file must go, use the available edit/patch tool "
+        "Eligible local calls automatically request one-time file access when needed. Confirmation does not grant access. If only part of a file must go, use the available edit/patch tool "
         "instead. Deleting a DIRECTORY requires parameter "
         "'confirm=true'. If a directory contains more than max_items files, "
         "the call returns a proposal asking for batch confirmation INSTEAD "
@@ -1992,6 +2242,10 @@ class FileRemoveTool(FunctionTool):
                         "point inside a protected system directory or the user-configured "
                         "blacklist (see config 'file_remove_blacklist')."
                     ),
+                },
+                "reason": {
+                    "type": "string",
+                    "description": "Why deletion is needed, shown for access approval.",
                 },
                 "confirm": {
                     "type": "boolean",
@@ -2035,6 +2289,7 @@ class FileRemoveTool(FunctionTool):
         path: str,
         confirm: bool = False,
         max_items: int = 50,
+        reason: str = "",
     ) -> ToolExecResult:
         subcall = current_subcall.get()
         # 1. Empty path
@@ -2044,8 +2299,15 @@ class FileRemoveTool(FunctionTool):
                 subcall.error = "INVALID_ARGUMENT"
             return _json_result({"ok": False, "error": "路径为空"})
 
-        # 2. Readonly (plan) mode rejects every write, deletes included.
-        if fs_access.get_mode(context) is fs_access.FileAccessMode.READONLY:
+        # 2. Only eligible local calls can request a readonly exception.
+        approval = fs_access.get_mode(context) is fs_access.FileAccessMode.READONLY
+        event = context.context.event
+        if approval and (
+            (subcall and not file_approval.approval_handoff.get())
+            or not file_approval.eligible(
+                event, context.context.context.get_config(umo=event.unified_msg_origin)
+            )
+        ):
             if subcall:
                 subcall.error = "PERMISSION_DENIED"
             return _READONLY_WRITE_ERROR
@@ -2145,20 +2407,18 @@ class FileRemoveTool(FunctionTool):
                 allowed_roots=allowed_roots,
                 current_workspace_root=current_workspace_root,
             ):
+                approval = True
+        if approval:
+            try:
+                if await _preflight_write(context, raw, current_workspace_root) != (
+                    resolved,
+                    True,
+                ):
+                    raise PermissionError("Deletion target cannot be approved")
+            except PermissionError as exc:
                 if subcall:
                     subcall.error = "PERMISSION_DENIED"
-                allowed = ", ".join(
-                    _restricted_env_path_labels(
-                        umo,
-                        include_global_skills=False,
-                        current_workspace_root=current_workspace_root,
-                    )
-                )
-                return (
-                    "Error: Write access is restricted for this user. "
-                    f"Allowed directories: {allowed}. "
-                    f"Blocked path: {resolved}."
-                )
+                return f"Error: {exc}"
 
         # 8. Existence (``lexists`` so a dangling link can still be deleted)
         if not os.path.lexists(delete_path):
@@ -2189,16 +2449,135 @@ class FileRemoveTool(FunctionTool):
         if max_items_value <= 0:
             max_items_value = 50
 
-        # 10. Execute the deletion off the event loop.
-        result = await asyncio.to_thread(
-            _remove_path,
-            delete_path,
-            # Only a real JSON boolean ``true`` confirms a directory delete;
-            # truthy-but-not-bool values (e.g. the string "true" or 1) MUST NOT
-            # pass this destructive gate.
-            confirm=confirm is True,
-            max_items=max_items_value,
-        )
+        def confirmation(result: dict) -> str:
+            """Stop PTC before returning a destructive operation proposal.
+
+            Args:
+                result: Directory or batch confirmation proposal.
+
+            Returns:
+                Serialized proposal for ordinary tool calls.
+            """
+            message = _json_result(result)
+            if subcall:
+                subcall.require_confirmation(
+                    f"Deletion not executed: {delete_path}\n{message}"
+                )
+            return message
+
+        # 10. Keep destructive confirmation independent of file access.
+        if approval and target.is_dir() and confirm is not True:
+            return confirmation(
+                _remove_proposal(
+                    False,
+                    f"确认删除目录？目录路径: {resolved}。请设置 confirm=true。",
+                    error="目录删除需二次确认",
+                    options=["confirm_delete", "cancel"],
+                )
+            )
+        review = nullcontext()
+        try:
+            if approval:
+                from .recycle_restore import recycle_content_evidence
+
+                def snapshot():
+                    """Bind approval to the exact tree without following links."""
+                    blacklist = self._user_blacklist(context)
+                    pending = [target]
+                    entries = {}
+                    count = 0
+                    while pending:
+                        item = pending.pop()
+                        info = item.lstat()
+                        if (
+                            _is_link_path(str(item))
+                            or _is_forbidden_path(item)
+                            or _is_user_blacklisted(item, blacklist)
+                        ):
+                            raise PermissionError(f"Protected deletion target: {item}")
+                        digest = None
+                        if stat.S_ISDIR(info.st_mode):
+                            pending.extend(item.iterdir())
+                        else:
+                            _reject_multi_link_file(str(item))
+                            count += 1
+                            digest = recycle_content_evidence(item)
+                        entries[str(item)] = (
+                            info.st_dev,
+                            info.st_ino,
+                            info.st_mtime_ns,
+                            digest,
+                        )
+                    return entries, count
+
+                original, count = await asyncio.to_thread(snapshot)
+                if count > max_items_value:
+                    return confirmation(
+                        _remove_proposal(
+                            False,
+                            f"目录含 {count} 个文件，超过上限 {max_items_value}。确认删除？",
+                            error=f"目录含 {count} 个文件，超过批量限制 ({max_items_value})",
+                            evidence={"file_count": count, "directory": resolved},
+                            options=["confirm_batch_delete", "cancel"],
+                        )
+                    )
+
+                async def validate():
+                    """Repeat live policy, instruction and object checks."""
+                    return (
+                        current_workspace_root
+                        == await workspace_root_for_context(context)
+                        and await _preflight_write(context, raw, current_workspace_root)
+                        == (resolved, True)
+                        and not collect_directory_instructions(
+                            context, current_workspace_root, [target], before_write=True
+                        )[0]
+                        and await asyncio.to_thread(snapshot) == (original, count)
+                    )
+
+                review = file_approval.registry.request(
+                    context,
+                    self,
+                    operation="delete",
+                    details={
+                        "reason": reason,
+                        "path": resolved,
+                        "original_path": raw,
+                        "changes": [
+                            {
+                                "operation": "delete",
+                                "path": resolved,
+                                "requires_approval": True,
+                                "diff": f"Delete directory recursively ({count} files)"
+                                if target.is_dir()
+                                else "Delete file",
+                            }
+                        ],
+                        "confirm": confirm is True,
+                        "max_items": max_items_value,
+                    },
+                    validate=validate,
+                )
+            async with review:
+                result = await asyncio.to_thread(
+                    _remove_path,
+                    delete_path,
+                    confirm=confirm is True,
+                    max_items=max_items_value,
+                    reviewed_target_valid=(lambda: snapshot() == (original, count))
+                    if approval
+                    else None,
+                )
+                if approval and not result.get("ok"):
+                    raise OSError(result.get("error", "Deletion failed"))
+        except OSError as exc:
+            if subcall:
+                subcall.error = (
+                    "PERMISSION_DENIED"
+                    if isinstance(exc, PermissionError)
+                    else "REMOVE_FAILED"
+                )
+            return _json_result({"ok": False, "error": str(exc)})
         if result.get("ok"):
             _record_changed_file(
                 context,
@@ -2215,9 +2594,7 @@ class FileRemoveTool(FunctionTool):
             if result.get("ok"):
                 subcall.value = {"path": delete_path, **result}
             elif result.get("options"):
-                subcall.require_confirmation(
-                    f"Deletion not executed: {delete_path}\n{_json_result(result)}"
-                )
+                return confirmation(result)
             else:
                 subcall.error = "REMOVE_FAILED"
         return _json_result(result)

@@ -16,6 +16,8 @@
   // Light intentionally stays ghost — the transparent, border-only look that
   // predates 4d3e435e4; only the dark theme needs a surface to lift off #1a1a1a.
   --sp-chip-bg-on-page: transparent;
+  --sp-composer-action: #8fcfb4;
+  --sp-composer-action-hover: #7fc4a8;
   // App-bar session tabs: the container outline stays invisible and only the
   // selected tab carries the light-gray pill. Hover on an unselected tab is
   // deliberately fainter than selection, so the two states never read alike.
@@ -69,6 +71,8 @@
   // these chips are the only element on that canvas, so they step up to the
   // familiar #333 "elevated dark" gray.
   --sp-chip-bg-on-page: #333333;
+  --sp-composer-action: rgb(var(--v-theme-on-surface));
+  --sp-composer-action-hover: rgba(var(--v-theme-on-surface), 0.86);
   --sp-nav-group-bg: #333333;
   --sp-nav-group-border: var(--sp-chip-border);
   --sp-nav-btn-bg: transparent;

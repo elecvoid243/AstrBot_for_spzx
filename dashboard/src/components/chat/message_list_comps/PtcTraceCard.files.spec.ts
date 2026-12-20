@@ -1,8 +1,10 @@
 import { mount } from "@vue/test-utils";
+import { createPinia } from "pinia";
 import { expect, it, vi } from "vitest";
 import { collectFileChanges } from "@/utils/fileChangeTool";
 import ToolCallCard from "./ToolCallCard.vue";
 import FileChangeCard from "./FileChangeCard.vue";
+import FileApprovalCard from "./FileApprovalCard.vue";
 
 vi.mock("@/i18n/composables", () => ({
   useModuleI18n: () => ({ tm: (key: string) => key }),
@@ -10,6 +12,31 @@ vi.mock("@/i18n/composables", () => ({
 vi.mock("@/composables/useOpenOnDisk", () => ({
   useOpenOnDisk: () => ({ opening: false }),
 }));
+
+it("identifies the same program and subcall in the approval and collapsed trace", () => {
+  const id = "1234567890abcdef:6";
+  const name = "astrbot_file_write_tool";
+  const card = mount(FileApprovalCard, {
+    props: { card: {
+      request_id: "a", run_id: "r", session_id: "s", call_id: "c", ptc_subcall_id: id,
+      operation: "create", tool: name, initiator: "u", cwd: ".", mode: "readonly",
+      details: { path: "a" }, decision: "pending", execution: "not_started", expires_at: 1000,
+    } },
+    global: { plugins: [createPinia()], stubs: { VBtn: true } },
+  });
+  const trace = mount(ToolCallCard, {
+    props: { toolCall: {
+      id: "outer", name: "run_code", ptc: { status: "running",
+        subcalls: [{ id, name, status: "running", approval: "pending" }] },
+    }, inert: true },
+    global: { stubs: { "v-icon": true, "v-progress-circular": true } },
+  });
+  expect(card.text()).toContain("run_code 12345678 · #6");
+  expect(trace.text()).toContain("run_code 12345678 · #6");
+  expect(trace.text()).toContain("fileApproval.pending");
+  card.unmount();
+  trace.unmount();
+});
 
 it("shows each committed file once after a failed program reload, independent of clipped text", async () => {
   const diff = "@@ -1 +1 @@\n-old\n+" + "x".repeat(70000);

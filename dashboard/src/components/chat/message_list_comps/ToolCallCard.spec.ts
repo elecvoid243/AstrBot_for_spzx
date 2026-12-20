@@ -66,6 +66,26 @@ function mountCard(result: string) {
   });
 }
 
+describe("ToolCallCard arguments", () => {
+  it.each([
+    { full_page: false },
+    { items: [{ name: "A long argument that exceeds the preview length", count: 2 }] },
+  ])("shows the full JSON for call_extra_tool arguments %j", async (value) => {
+    const args = { tool_id: "browser_screenshot", arguments: value };
+    const card = mount(ToolCallCard, {
+      props: { toolCall: { name: "call_extra_tool", args }, initialExpanded: true },
+      global: { stubs: { ...STUBS, CopyableText: false } },
+    });
+    const [toolId, params] = card.findAll(".args-row");
+    expect(toolId.get(".args-value").text()).toBe(args.tool_id);
+    const json = JSON.stringify(value);
+    expect(params.get(".args-value").text()).toBe(json.slice(0, 60).trimEnd());
+    await params.trigger("click");
+    expect(params.get(".args-value").text()).toBe(json);
+    card.unmount();
+  });
+});
+
 describe("ToolCallCard apply_patch result", () => {
   it("renders one DiffPreview per file with its path", () => {
     const wrapper = mountCard(PATCH_RESULT);

@@ -419,7 +419,12 @@ const argEntries = computed(() => {
   const args = props.toolCall.args;
   if (!args || typeof args !== "object") return [];
   return Object.entries(args).map(([key, value], index) => {
-    const raw = value === null || value === undefined ? "—" : String(value);
+    const raw =
+      value == null
+        ? "—"
+        : typeof value === "object"
+          ? JSON.stringify(value)
+          : String(value);
     const patchSections =
       isApplyPatchTool.value && key === "patch"
         ? parseApplyPatchArgs(args).length

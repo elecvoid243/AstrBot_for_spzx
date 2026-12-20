@@ -42,7 +42,13 @@ _CONTROL_TYPES = {
     "resync_required",
 }
 _TERMINAL_TYPES = {"end", "error"}
-_NO_MERGE_CHAIN_TYPES = {"tool_call", "interactive_choice", "context_compression"}
+_NO_MERGE_CHAIN_TYPES = {
+    "tool_call",
+    "ptc_trace",
+    "tool_call_result",
+    "interactive_choice",
+    "context_compression",
+}
 
 _RING_MAX_FRAMES = 2000
 _RING_MAX_BYTES = 2 * 1024 * 1024

@@ -150,7 +150,8 @@ async def test_run_lifecycle_fans_out_to_both_tabs_of_one_account():
         await stream.aclose()
 
 
-def test_plain_frames_merge_and_structured_frames_do_not():
+@pytest.mark.parametrize("chain_type", ["tool_call", "ptc_trace", "tool_call_result"])
+def test_plain_frames_merge_and_structured_frames_do_not(chain_type):
     hub = UnifiedStreamHub()
     connection = hub.connect("alice")
 
@@ -161,16 +162,24 @@ def test_plain_frames_merge_and_structured_frames_do_not():
         "s1",
         {"type": "plain", "data": "c", "chain_type": "reasoning", "message_id": "m1"},
     )
-    hub.publish(
-        "alice",
-        "s1",
-        {"type": "plain", "data": "d", "chain_type": "tool_call", "message_id": "m1"},
-    )
+    # Only consecutive frames of the same chain and message can be coalesced.
+    events = [json.dumps({"id": call_id}) for call_id in ("one", "two")]
+    for data in events:
+        hub.publish(
+            "alice",
+            "s1",
+            {
+                "type": "plain",
+                "data": data,
+                "chain_type": chain_type,
+                "message_id": "m1",
+            },
+        )
 
     queue = connection.data_queues["s1"]
-    assert [frame.payload["data"] for frame in queue] == ["ab", "c", "d"]
-    assert [frame.seq for frame in queue] == [2, 3, 4]
-    assert len(hub.rings["s1"].frames) == 4
+    assert [frame.payload["data"] for frame in queue] == ["ab", "c", *events]
+    assert [frame.seq for frame in queue] == [2, 3, 4, 5]
+    assert len(hub.rings["s1"].frames) == 5
 
 
 @pytest.mark.asyncio

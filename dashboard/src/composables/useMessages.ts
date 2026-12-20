@@ -208,6 +208,8 @@ const UNIFIED_CONTROL_TYPES = new Set([
 /** Chain types that must never be text-merged with a neighbour. */
 const UNIFIED_NO_MERGE_CHAINS = new Set([
   "tool_call",
+  "ptc_trace",
+  "tool_call_result",
   "interactive_choice",
   "context_compression",
   "reasoning_loop",

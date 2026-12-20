@@ -247,6 +247,63 @@ describe("unified chat stream", () => {
     },
   );
 
+  it.each([
+    ["astrbot_file_read_tool", "completed"],
+    ["astrbot_execute_shell", "completed"],
+    ["astrbot_execute_shell", "failed"],
+  ])("preserves batched tool events for %s (%s)", async (name, status) => {
+    localStorage.setItem("chat.streamMode", "unified");
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        stream = controller;
+      },
+    });
+    vi.mocked(fetchWithAuth).mockResolvedValue(new Response(body));
+    const onStreamEnd = vi.fn();
+    const messages = useMessages({ currentSessionId: ref("s1"), onStreamEnd });
+    messages.messagesBySession.s1 = [];
+    messages.startUnifiedStream();
+    const run = { session_id: "s1", message_id: "m1" };
+    const ptc = { status: "running", subcalls: [] };
+    const queued = { id: "p:1", name, status: "queued" };
+    const subcall = { ...queued, status: "completed", result: "file text" };
+    const result = status === "failed" ? "run_code failed: TypeError" : "file text";
+    try {
+      pushSse(stream, { type: "stream_ready", epoch: "e1" });
+      pushSse(stream, { ...run, type: "run_started", data: { input_message: null } });
+      // Deliver all JSON events in one render batch, then flush it with end.
+      for (const [chain_type, data] of [
+        ["tool_call", { id: "p", name: "run_code", ptc }],
+        ["tool_call", { id: "other", name: "other_tool" }],
+        ["ptc_trace", { id: "p", status: "running", subcall: queued }],
+        ["ptc_trace", { id: "p", status: "running", subcall }],
+        ["ptc_trace", { id: "p", status, finished_ts: 2 }],
+        ["tool_call_result", { id: "p", result, ts: 3 }],
+        ["tool_call_result", { id: "other", result: "other output", ts: 4 }],
+      ]) {
+        pushSse(stream, {
+          ...run, type: "plain", chain_type, data: JSON.stringify(data),
+        });
+      }
+      pushSse(stream, { ...run, type: "end" });
+      await vi.waitFor(() => expect(onStreamEnd).toHaveBeenCalledWith("s1"));
+      const calls = messages.messagesBySession.s1[0].content.message.flatMap(
+        (part) => part.tool_calls ?? [],
+      );
+      expect(calls).toMatchObject([
+        {
+          id: "p", result, finished_ts: 3,
+          ptc: { status, finished_ts: 2, subcalls: [subcall] },
+        },
+        { id: "other", result: "other output", finished_ts: 4 },
+      ]);
+    } finally {
+      stream.close();
+      messages.cleanupConnections();
+    }
+  });
+
   it("sends a plain POST and renders the run from the unified stream", async () => {
     localStorage.setItem("chat.streamMode", "unified");
     let streamController!: ReadableStreamDefaultController<Uint8Array>;

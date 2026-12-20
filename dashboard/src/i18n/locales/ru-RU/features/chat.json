@@ -638,6 +638,25 @@
   "subagentCollapse": {
     "hint": "Свернуть карточку субагента"
   },
+  "toolDiscovery": {
+    "badge": "Доп. инструмент",
+    "tool": "Инструмент",
+    "found": "Найдено подходящих инструментов: {count}",
+    "foundSummary": "Найдено инструментов: {count}: {names}",
+    "sortedByRelevance": "По релевантности",
+    "noMatches": "Подходящих дополнительных инструментов нет",
+    "noMatchesHint": "Попробуйте другие ключевые слова или укажите tool_id, чтобы получить уже найденное определение.",
+    "sourceMcp": "MCP · {name}",
+    "sourcePlugin": "Плагин · {name}",
+    "sourceUnknown": "Доп. инструмент",
+    "copyId": "Копировать tool_id",
+    "expandDescription": "Показать описание",
+    "collapseDescription": "Скрыть описание",
+    "parametersCount": "Параметры: {count}",
+    "collapseParameters": "Скрыть параметры",
+    "rawJson": "Исходный JSON",
+    "hideRawJson": "Скрыть исходный JSON"
+  },
   "ptc": {
     "running": "Выполняется",
     "subcalls": "Подвызовы",

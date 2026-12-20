@@ -8,7 +8,11 @@ import ToolCallCard from "./ToolCallCard.vue";
 vi.mock("@/i18n/composables", () => ({
   useModuleI18n: () => ({
     tm: (key: string, params?: Record<string, unknown>) =>
-      params?.count !== undefined ? `${key}:${params.count}` : key,
+      params?.count !== undefined
+        ? `${key}:${params.count}`
+        : params?.name !== undefined
+          ? `${key}:${params.name}`
+          : key,
   }),
 }));
 
@@ -82,6 +86,81 @@ describe("ToolCallCard arguments", () => {
     expect(params.get(".args-value").text()).toBe(json.slice(0, 60).trimEnd());
     await params.trigger("click");
     expect(params.get(".args-value").text()).toBe(json);
+    card.unmount();
+  });
+
+  it("resolves the extra tool header, identity and flattened arguments", () => {
+    const args = {
+      tool_id: "mcp:runtime:astrbot_plugin_windows_mcp:PowerShell",
+      arguments: { command: "Get-ChildItem", timeout: 30 },
+    };
+    const card = mount(ToolCallCard, {
+      props: {
+        toolCall: {
+          name: "call_extra_tool",
+          id: "call-1",
+          args,
+          result: "Name Length\n---- ------",
+        },
+        initialExpanded: true,
+      },
+      global: { stubs: { ...STUBS, CopyableText: false } },
+    });
+    expect(card.get(".tool-call-title").text()).toContain(
+      "actions.toolCallUsed:PowerShell",
+    );
+    expect(card.find(".tool-call-extra-badge").exists()).toBe(true);
+    expect(card.get(".extra-tool-identity").text()).toContain(
+      "toolDiscovery.sourceMcp:astrbot_plugin_windows_mcp",
+    );
+    expect(card.get(".extra-tool-identity").text()).toContain(
+      "mcp:runtime:astrbot_plugin_windows_mcp:PowerShell",
+    );
+    const rows = card.findAll(".args-row");
+    expect(rows).toHaveLength(2);
+    expect(rows[0].get(".args-key").text()).toContain("command");
+    expect(rows[0].get(".args-value").text()).toBe("Get-ChildItem");
+    expect(rows[1].get(".args-key").text()).toContain("timeout");
+    expect(rows[1].get(".args-value").text()).toBe("30");
+    card.unmount();
+  });
+
+  it("renders search_extra_tools query keywords as chips", () => {
+    const card = mount(ToolCallCard, {
+      props: {
+        toolCall: {
+          name: "search_extra_tools",
+          args: { query: "astrbot_execute_shell astrbot_execute_python" },
+          result: JSON.stringify({ tools: [] }),
+        },
+        initialExpanded: true,
+      },
+      global: { stubs: { ...STUBS, CopyableText: false } },
+    });
+    expect(card.findAll(".args-chip").map((chip) => chip.text())).toEqual([
+      "astrbot_execute_shell",
+      "astrbot_execute_python",
+    ]);
+    card.unmount();
+  });
+
+  it("summarizes search_extra_tools results in the collapsed preview", () => {
+    const card = mount(ToolCallCard, {
+      props: {
+        toolCall: {
+          name: "search_extra_tools",
+          args: { query: "shell" },
+          result: JSON.stringify({
+            tools: [{ tool_id: "plugin:a:Shell", name: "Shell" }],
+          }),
+        },
+        initialExpanded: false,
+      },
+      global: { stubs: STUBS },
+    });
+    expect(card.get(".tool-call-result-preview").text()).toContain(
+      "toolDiscovery.foundSummary:1",
+    );
     card.unmount();
   });
 });

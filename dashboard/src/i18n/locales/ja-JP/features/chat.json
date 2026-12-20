@@ -407,6 +407,25 @@
   "ipython": {
     "output": "出力"
   },
+  "toolDiscovery": {
+    "badge": "追加ツール",
+    "tool": "ツール",
+    "found": "{count} 件の一致ツール",
+    "foundSummary": "{count} 件のツール: {names}",
+    "sortedByRelevance": "関連度順",
+    "noMatches": "一致する追加ツールがありません",
+    "noMatchesHint": "キーワードを変えるか、tool_id を指定して既に検出した定義を取得してください。",
+    "sourceMcp": "MCP · {name}",
+    "sourcePlugin": "プラグイン · {name}",
+    "sourceUnknown": "追加ツール",
+    "copyId": "tool_id をコピー",
+    "expandDescription": "説明を展開",
+    "collapseDescription": "説明を折りたたむ",
+    "parametersCount": "パラメータ {count}",
+    "collapseParameters": "パラメータを折りたたむ",
+    "rawJson": "元の JSON",
+    "hideRawJson": "元の JSON を閉じる"
+  },
   "ptc": {
     "running": "実行中",
     "subcalls": "サブ呼び出し",

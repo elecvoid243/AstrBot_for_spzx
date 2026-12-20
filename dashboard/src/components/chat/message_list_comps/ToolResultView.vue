@@ -146,6 +146,18 @@
       />
     </template>
 
+    <!-- ── 工具发现（extra_tools） ──────────────────────────────── -->
+    <template v-else-if="toolName === 'search_extra_tools'">
+      <ExtraToolSearchResult :result="resultText" />
+    </template>
+    <template v-else-if="toolName === 'call_extra_tool' && extraCallTarget">
+      <ToolResultView
+        :tool-name="extraCallTarget.name"
+        :result="resultText"
+        :tool-args="extraCallTarget.args"
+      />
+    </template>
+
     <!-- ── 交互式 Shell(inta_shell)5 个工具 ────────────────────── -->
     <template v-else-if="isIntaShellTool">
       <IntaShellToolResultView
@@ -223,6 +235,8 @@ import IntaShellToolResultView from "./IntaShellToolResultView.vue";
 import { SHELL_SESSION_TOOL_NAME } from "./shell_session_tools/icons";
 import ShellSessionToolResultView from "./ShellSessionToolResultView.vue";
 import CopyableText from "./__shared__/CopyableText.vue";
+import ExtraToolSearchResult from "./ExtraToolSearchResult.vue";
+import { parseExtraToolId } from "@/utils/extraTool";
 
 const props = defineProps<{
   toolName: string;
@@ -277,6 +291,23 @@ const formattedResult = computed(() => {
 // ── spcode 插件工具分发 ─────────────────────────────────────────
 
 const isSpcodeTool = computed(() => SPCODE_TOOL_NAMES.has(props.toolName));
+
+// ── 工具发现（extra_tools）分发 ──────────────────────────────────
+// call_extra_tool 的 result 是目标工具自己的输出；解析 tool_id 后把结果
+// 交回现有分发链，复用 shell / spcode / vivado 等专用结果视图。
+const extraCallTarget = computed(() => {
+  if (props.toolName !== "call_extra_tool") return null;
+  const info = parseExtraToolId(props.toolArgs?.tool_id);
+  if (!info || info.name === "call_extra_tool") return null;
+  const args = props.toolArgs?.arguments;
+  return {
+    name: info.name,
+    args:
+      args && typeof args === "object" && !Array.isArray(args)
+        ? (args as Record<string, any>)
+        : undefined,
+  };
+});
 
 // ── inta_shell 交互式 Shell 工具分发 ────────────────────────────
 

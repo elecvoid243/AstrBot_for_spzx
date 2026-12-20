@@ -30,6 +30,9 @@
               : tm("actions.toolCallUsed", { name: displayToolName })
           }}
         </span>
+        <span v-if="isExtraCallTool" class="tool-call-extra-badge">
+          {{ tm("toolDiscovery.badge") }}
+        </span>
       </template>
       <span v-if="!session || toolCall.finished_ts || isRunning" class="tool-call-duration">{{ toolCallDuration }}</span>
       <v-icon
@@ -83,6 +86,24 @@
         </code>
       </div>
 
+      <div v-if="extraCallTarget" class="tool-call-detail-row">
+        <span class="detail-label">{{ tm("toolDiscovery.tool") }}:</span>
+        <div class="extra-tool-identity">
+          <v-icon size="16" class="extra-tool-identity-icon">mdi-puzzle-outline</v-icon>
+          <div class="extra-tool-identity-main">
+            <div class="extra-tool-identity-line">
+              <span class="extra-tool-identity-name">{{ extraCallTarget.name }}</span>
+              <span class="extra-tool-source">{{ extraCallSourceLabel }}</span>
+            </div>
+            <CopyableText
+              :value="extraCallTarget.toolId"
+              mode="code"
+              class="extra-tool-identity-id"
+            />
+          </div>
+        </div>
+      </div>
+
       <!-- ── Args: key-value table ──────────────────────────── -->
       <div v-if="argEntries.length" class="tool-call-detail-row">
         <span class="detail-label">Args:</span>
@@ -95,7 +116,11 @@
             @click="entry.long && toggleArgExpand(i)"
           >
             <span class="args-key">{{ entry.icon }}{{ entry.key }}</span>
+            <span v-if="entry.chips?.length" class="args-value args-chips">
+              <span v-for="chip in entry.chips" :key="chip" class="args-chip">{{ chip }}</span>
+            </span>
             <CopyableText
+              v-else
 
               :value="entry.raw"
 
@@ -221,6 +246,8 @@ import {
   parseApplyPatchResult,
   APPLY_PATCH_TOOL_NAME,
 } from "@/utils/fileChangeTool";
+import { findSystemNoticeIndex } from "@/utils/systemNotice";
+import { parseExtraToolId } from "@/utils/extraTool";
 import DiffPreview from "./DiffPreview.vue";
 import PtcTraceCard from "./PtcTraceCard.vue";
 import ToolResultView from "./ToolResultView.vue";
@@ -324,7 +351,80 @@ const hasResult = computed(
     Boolean(resultRef.value) ||
     Boolean(resolvedResult.value),
 );
+// ── 工具发现（extra_tools） ─────────────────────────────────────
+const isExtraSearchTool = computed(
+  () => String(props.toolCall.name || "") === "search_extra_tools",
+);
+const isExtraCallTool = computed(
+  () => String(props.toolCall.name || "") === "call_extra_tool",
+);
+const extraCallTarget = computed(() =>
+  isExtraCallTool.value
+    ? parseExtraToolId(props.toolCall.args?.tool_id)
+    : null,
+);
+const extraCallArgs = computed(() => {
+  const args = props.toolCall.args?.arguments;
+  return args && typeof args === "object" && !Array.isArray(args)
+    ? args
+    : null;
+});
+const extraCallSourceLabel = computed(() => {
+  const target = extraCallTarget.value;
+  if (!target) return "";
+  if (target.kind === "mcp") {
+    return tm("toolDiscovery.sourceMcp", {
+      name: target.sourceName || "MCP",
+    });
+  }
+  if (target.kind === "plugin") {
+    return tm("toolDiscovery.sourcePlugin", {
+      name: target.sourceName || "plugin",
+    });
+  }
+  return tm("toolDiscovery.sourceUnknown");
+});
+const extraResultSummary = computed(() => {
+  if (!isExtraSearchTool.value && !isExtraCallTool.value) return "";
+  let text = displayResult.value.trim();
+  const noticeIndex = findSystemNoticeIndex(text);
+  if (noticeIndex >= 0) text = text.slice(0, noticeIndex).trim();
+  if (isExtraSearchTool.value) {
+    try {
+      const data = JSON.parse(text);
+      if (Array.isArray(data?.tools)) {
+        const names = data.tools
+          .map((item) =>
+            item && typeof item === "object"
+              ? String(item.name ?? "")
+              : "",
+          )
+          .filter(Boolean);
+        if (!names.length) return tm("toolDiscovery.noMatches");
+        const shown = names.slice(0, 3).join(", ");
+        return tm("toolDiscovery.foundSummary", {
+          count: names.length,
+          names: names.length > 3 ? `${shown}…` : shown,
+        });
+      }
+    } catch {
+      // Not JSON (error text or truncated preview): fall through.
+    }
+    if (/no matching extra tools/i.test(text)) {
+      return tm("toolDiscovery.noMatches");
+    }
+    return "";
+  }
+  const firstLine =
+    text
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find(Boolean) || "";
+  const name = extraCallTarget.value?.name || "call_extra_tool";
+  return firstLine ? `${name} · ${firstLine}` : name;
+});
 const collapsedResultPreview = computed(() => {
+  if (extraResultSummary.value) return extraResultSummary.value;
   const text = resultPreview.value.trim();
   return text.length > 240 ? `${text.slice(0, 240)}…` : text;
 });
@@ -368,6 +468,8 @@ const toolCallIcon = computed(() => {
   if (name === "astrbot_file_edit_tool") return "mdi-file-document-edit-outline";
   if (name === APPLY_PATCH_TOOL_NAME) return "mdi-file-document-multiple-outline";
   if (name === "astrbot_grep_tool") return "mdi-magnify";
+  if (name === "search_extra_tools") return "mdi-magnify";
+  if (name === "call_extra_tool") return "mdi-puzzle-outline";
   if (name === "astrbot_execute_shell") return "mdi-console-line";
   // 2026-08-11 shell_session: action-aware icon (poll/write/list/…)
   if (name === SHELL_SESSION_TOOL_NAME) {
@@ -391,6 +493,9 @@ const displayToolName = computed(() => {
   const name = String(props.toolCall.name || "");
   if (name?.startsWith("mcp_vivado__") && VIVADO_TOOL_TITLES[name]) {
     return VIVADO_TOOL_TITLES[name];
+  }
+  if (name === "call_extra_tool" && extraCallTarget.value) {
+    return extraCallTarget.value.name;
   }
   return name || "tool";
 });
@@ -418,7 +523,13 @@ const applyPatchFiles = computed(() => {
 const argEntries = computed(() => {
   const args = props.toolCall.args;
   if (!args || typeof args !== "object") return [];
-  return Object.entries(args).map(([key, value], index) => {
+  // call_extra_tool: show the wrapped business arguments as normal rows
+  // instead of one JSON blob (tool_id is rendered in the TOOL row).
+  const source =
+    isExtraCallTool.value && extraCallTarget.value && extraCallArgs.value
+      ? extraCallArgs.value
+      : args;
+  return Object.entries(source).map(([key, value], index) => {
     const raw =
       value == null
         ? "—"
@@ -431,6 +542,10 @@ const argEntries = computed(() => {
         : 0;
     const long = patchSections === 0 && raw.length > 60;
     const isExpanded = !!expandedArgs[index];
+    const chips =
+      isExtraSearchTool.value && key === "query" && typeof value === "string"
+        ? value.split(/\s+/).filter(Boolean)
+        : undefined;
     return {
       key,
       raw,
@@ -441,6 +556,7 @@ const argEntries = computed(() => {
         : long && !isExpanded
           ? raw.slice(0, 60)
           : raw,
+      chips,
     };
   });
 });
@@ -736,6 +852,17 @@ onUnmounted(() => {
   color: rgba(var(--v-theme-on-surface), 0.48);
 }
 
+.tool-call-extra-badge {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(var(--v-theme-on-surface), 0.055);
+  color: rgba(var(--v-theme-on-surface), 0.58);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
 .tool-call-details {
   margin-top: 8px;
   padding-left: 26px;
@@ -805,6 +932,56 @@ onUnmounted(() => {
   font-size: 12px;
   color: rgba(var(--v-theme-on-surface), 0.8);
   word-break: break-all;
+}
+
+.extra-tool-identity {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 5px 8px;
+  border: 1px solid rgba(var(--v-theme-on-surface), 0.08);
+  border-radius: 5px;
+}
+
+.extra-tool-identity-icon {
+  color: rgba(var(--v-theme-on-surface), 0.55);
+  margin-top: 1px;
+  flex-shrink: 0;
+}
+
+.extra-tool-identity-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.extra-tool-identity-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.extra-tool-identity-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(var(--v-theme-on-surface), 0.84);
+}
+
+.extra-tool-source {
+  flex: none;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(var(--v-theme-on-surface), 0.055);
+  color: rgba(var(--v-theme-on-surface), 0.58);
+}
+
+.extra-tool-identity-id {
+  margin-top: 1px;
+  font-size: 11px;
+  color: rgba(var(--v-theme-on-surface), 0.42);
+  max-width: 100%;
 }
 
 /* ── apply_patch result: per-file diff blocks ────────────────── */
@@ -907,6 +1084,24 @@ onUnmounted(() => {
   white-space: pre-wrap;
   word-break: break-all;
   min-width: 0;
+}
+
+.args-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.args-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid rgba(var(--v-theme-on-surface), 0.08);
+  border-radius: 4px;
+  background: rgba(var(--v-theme-on-surface), 0.025);
+  font-size: 10.5px;
+  color: rgba(var(--v-theme-on-surface), 0.72);
 }
 
 .args-expand-hint {

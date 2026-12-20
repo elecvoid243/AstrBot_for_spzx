@@ -734,6 +734,25 @@
   "subagentCollapse": {
     "hint": "折叠执行卡片"
   },
+  "toolDiscovery": {
+    "badge": "额外工具",
+    "tool": "工具",
+    "found": "发现 {count} 个匹配工具",
+    "foundSummary": "发现 {count} 个工具：{names}",
+    "sortedByRelevance": "按相关度排序",
+    "noMatches": "没有匹配的额外工具",
+    "noMatchesHint": "试试更换关键词，或用 tool_id 重新获取已发现的工具定义。",
+    "sourceMcp": "MCP · {name}",
+    "sourcePlugin": "插件 · {name}",
+    "sourceUnknown": "额外工具",
+    "copyId": "复制 tool_id",
+    "expandDescription": "展开描述",
+    "collapseDescription": "收起描述",
+    "parametersCount": "参数 {count}",
+    "collapseParameters": "收起参数",
+    "rawJson": "原始 JSON",
+    "hideRawJson": "收起原始 JSON"
+  },
   "ptc": {
     "running": "执行中",
     "subcalls": "子调用",

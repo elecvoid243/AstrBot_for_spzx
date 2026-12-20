@@ -734,6 +734,25 @@
   "subagentCollapse": {
     "hint": "Collapse the subagent card"
   },
+  "toolDiscovery": {
+    "badge": "Extra tool",
+    "tool": "Tool",
+    "found": "Found {count} matching tools",
+    "foundSummary": "{count} tools found: {names}",
+    "sortedByRelevance": "Sorted by relevance",
+    "noMatches": "No matching extra tools",
+    "noMatchesHint": "Try different keywords, or pass a tool_id to retrieve a discovered definition.",
+    "sourceMcp": "MCP · {name}",
+    "sourcePlugin": "Plugin · {name}",
+    "sourceUnknown": "Extra tool",
+    "copyId": "Copy tool_id",
+    "expandDescription": "Show description",
+    "collapseDescription": "Hide description",
+    "parametersCount": "Parameters {count}",
+    "collapseParameters": "Hide parameters",
+    "rawJson": "Raw JSON",
+    "hideRawJson": "Hide raw JSON"
+  },
   "ptc": {
     "running": "Running",
     "subcalls": "Subcalls",

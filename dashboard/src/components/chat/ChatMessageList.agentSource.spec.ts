@@ -121,12 +121,11 @@ describe("Agent message provenance", () => {
     const wrapper = mount(ChatMessageList, {
       props: { variant: "thread", messages: [record] },
     });
-    expect(wrapper.findAll(".session-activity")).toHaveLength(1);
-    expect(wrapper.get(".activity-toggle").text()).toContain(
-      "已完成 2 项会话协作",
+    expect(wrapper.get(".agent-work-collab-pill").text()).toContain(
+      "2 项会话协作",
     );
     expect(wrapper.find(".activity-row").exists()).toBe(false);
-    await wrapper.get(".activity-toggle").trigger("click");
+    await wrapper.get(".agent-work-collab-pill").trigger("click");
     expect(wrapper.findAll(".activity-row")).toHaveLength(2);
     expect(wrapper.get(".session-activity").text()).not.toContain("空闲");
     await wrapper.get(".reasoning-header").trigger("click");
@@ -136,6 +135,23 @@ describe("Agent message provenance", () => {
     );
     await wrapper.findAll(".tool-call-header")[2].trigger("click");
     expect(wrapper.findAll(".tool-call-card .activity-row")).toHaveLength(2);
+    wrapper.unmount();
+  });
+
+  it("keeps the completed work capsule and adds a separate collaboration pill", () => {
+    const record = toolRecord(1, {
+      id: "send",
+      name: "send_chat_message",
+      result: { session_id: "worker", message_id: "m", status: "accepted" },
+    });
+    (record.content.message as unknown[]).push({ type: "plain", text: "Done" });
+    const wrapper = mount(ChatMessageList, { props: { messages: [record] } });
+    const mainPill = wrapper.get(".agent-work-pill");
+    expect(mainPill.text()).toContain("已完成");
+    expect(mainPill.text()).not.toContain("查看执行过程");
+    expect(wrapper.get(".agent-work-collab-pill").text()).toContain(
+      "1 项会话协作",
+    );
     wrapper.unmount();
   });
 
@@ -190,19 +206,19 @@ describe("Agent message provenance", () => {
       props: { messages: [first], isStreaming: true },
     });
     expect(wrapper.findAll(".activity-row")).toHaveLength(2);
-    await wrapper.get(".activity-toggle").trigger("click");
+    await wrapper.get(".agent-work-collab-pill").trigger("click");
     await wrapper.setProps({
       messages: [first, record(2, "waiting_for_user")],
     });
     expect(wrapper.findAll(".session-activity")).toHaveLength(1);
-    expect(wrapper.get(".activity-toggle").text()).toContain("需要关注");
+    expect(wrapper.get(".activity-summary").text()).toContain("需要关注");
     expect(wrapper.find(".activity-row").exists()).toBe(false);
     await wrapper.setProps({
       messages: [first, record(2, "failed")],
       isStreaming: false,
     });
-    expect(wrapper.get(".activity-toggle").text()).toContain("有任务失败");
-    await wrapper.get(".activity-toggle").trigger("click");
+    expect(wrapper.get(".activity-summary").text()).toContain("有任务失败");
+    await wrapper.get(".agent-work-collab-pill").trigger("click");
     expect(wrapper.findAll(".activity-row")).toHaveLength(2);
     expect(wrapper.text()).toContain("执行失败");
     wrapper.unmount();
@@ -225,14 +241,18 @@ describe("Agent message provenance", () => {
     const wrapper = mount(ChatMessageList, {
       props: { messages: [make("running")] },
     });
-    expect(wrapper.get(".activity-toggle").attributes("aria-expanded")).toBe(
+    expect(
+      wrapper.get(".agent-work-collab-pill").attributes("aria-expanded"),
+    ).toBe(
       "true",
     );
     await wrapper.setProps({ messages: [make("completed")] });
-    expect(wrapper.get(".activity-toggle").attributes("aria-expanded")).toBe(
+    expect(
+      wrapper.get(".agent-work-collab-pill").attributes("aria-expanded"),
+    ).toBe(
       "false",
     );
-    await wrapper.get(".activity-toggle").trigger("click");
+    await wrapper.get(".agent-work-collab-pill").trigger("click");
     await wrapper.setProps({ messages: [make("completed")] });
     expect(wrapper.findAll(".activity-row")).toHaveLength(2);
     wrapper.unmount();
@@ -257,10 +277,12 @@ describe("Agent message provenance", () => {
       },
     });
     expect(wrapper.text()).toContain("2/2 会话空闲");
-    expect(wrapper.get(".activity-toggle").attributes("aria-expanded")).toBe(
+    expect(
+      wrapper.get(".agent-work-collab-pill").attributes("aria-expanded"),
+    ).toBe(
       "false",
     );
-    await wrapper.get(".activity-toggle").trigger("click");
+    await wrapper.get(".agent-work-collab-pill").trigger("click");
     expect(wrapper.findAll(".activity-meter .filled")).toHaveLength(2);
     expect(wrapper.text()).not.toMatch(/已结束|执行完成/);
     wrapper.unmount();

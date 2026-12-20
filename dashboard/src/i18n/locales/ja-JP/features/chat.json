@@ -7,7 +7,7 @@
     "subagent": "サブエージェント",
     "python": "Python を実行",
     "shell": "シェルを実行",
-    "fullAccessWarning": "今回のみのフルアクセスです。このプロセスと子プロセスは Windows ACL サンドボックスの書き込み制限を受けず、AstrBot ホストの既存の権限でファイルの書き込みと削除ができます。Windows 管理者への昇格はありません。",
+    "fullAccessWarning": "今回のみのフルアクセス: Windows ACL サンドボックスを回避してファイルの書き込みや削除ができます（管理者権限への昇格はありません）。",
     "treeScope": "以下のディレクトリツリー全体で書き込みと削除を許可",
     "includesWorkspace": "ワークスペースも書き込み可能になります。",
     "limit": "実行時間の上限",
@@ -51,6 +51,7 @@
     "succeeded": "実行成功",
     "failed": "実行失敗",
     "allow": "今回のみ許可",
+    "allowSession": "このセッション内で許可",
     "reject": "拒否",
     "error": "送信失敗または申請が無効です。"
   },

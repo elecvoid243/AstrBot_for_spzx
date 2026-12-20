@@ -7,7 +7,7 @@
     "subagent": "子代理",
     "python": "执行 Python",
     "shell": "执行 Shell",
-    "fullAccessWarning": "仅本次完全权限。命令或代码及其子进程将脱离 Windows ACL 沙盒的写入限制，可使用 AstrBot 宿主进程已有的系统权限写入和删除文件。不会提升为 Windows 管理员。",
+    "fullAccessWarning": "仅本次完全权限：可绕过 Windows ACL 沙盒写入或删除文件，不提升管理员权限。",
     "treeScope": "允许在以下整个目录树中写入和删除文件",
     "includesWorkspace": "注意，工作区也在可写范围内。",
     "limit": "执行时限",
@@ -51,6 +51,7 @@
     "succeeded": "执行成功",
     "failed": "执行失败",
     "allow": "允许一次",
+    "allowSession": "本会话内允许",
     "reject": "拒绝",
     "error": "决定未送达或申请已失效。"
   },
@@ -388,6 +389,7 @@
   "delivery": {
     "collaboration": "会话协作",
     "collaborationDone": "已完成 {count} 项会话协作",
+    "collaborationCount": "{count} 项会话协作",
     "failure": "有任务失败",
     "waitingMessage": "正在等待来信",
     "assignments": "{count} 项委派",

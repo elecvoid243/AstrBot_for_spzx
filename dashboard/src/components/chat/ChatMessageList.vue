@@ -31,7 +31,17 @@
         :key="msg.id || `${msgIndex}-${msg.created_at || ''}`"
         :message="msg"
         :index="msgIndex"
-        v-slot="{ comments, rowRefs, activity, outcome, sourceLabel, remoteSource, boundSource }"
+        v-slot="{
+          comments,
+          rowRefs,
+          activity,
+          collaborationCount,
+          collaborationDefaultOpen,
+          outcome,
+          sourceLabel,
+          remoteSource,
+          boundSource,
+        }"
       >
       <div
         v-show="
@@ -294,54 +304,116 @@
               </template>
 
               <template v-else>
-                <button
-                  v-if="agentWorkLayout.splits.has(msgIndex)"
-                  class="agent-work-pill"
-                  :class="{
-                    'agent-work-pill--expanded': agentWorkExpanded(
-                      msg,
-                      msgIndex,
-                    ),
-                  }"
-                  type="button"
-                  :aria-expanded="agentWorkExpanded(msg, msgIndex)"
-                  @click="toggleAgentWork(msg, msgIndex)"
-                >
-                  <Check
-                    v-if="!activity.length"
-                    class="agent-work-pill-icon"
-                    :size="14"
-                    :stroke-width="1.8"
-                    aria-hidden="true"
-                  />
-                  <span class="agent-work-pill-label">
-                    <template
-                      v-for="(label, index) in activity.length ? [tm('delivery.work')] : agentWorkLabel(msg)"
-                      :key="index"
-                    >
-                      <span v-if="index" class="agent-work-pill-duration">{{
-                        agentDuration(messageContent(msg).agentStats)
-                      }}</span
-                      >{{ label }}
-                    </template>
-                  </span>
-                  <ChevronDown
-                    class="agent-work-pill-chevron"
-                    :size="13"
-                    :stroke-width="1.8"
-                    aria-hidden="true"
-                  />
-                </button>
                 <div
-                  v-if="!activity.length && agentWorkLayout.splits.has(msgIndex)"
+                  v-if="agentWorkLayout.splits.has(msgIndex) || activity.length"
+                  class="agent-work-row"
+                >
+                  <button
+                    v-if="agentWorkLayout.splits.has(msgIndex)"
+                    class="agent-work-pill"
+                    :class="{
+                      'agent-work-pill--expanded': agentWorkExpanded(
+                        msg,
+                        msgIndex,
+                      ),
+                    }"
+                    type="button"
+                    :aria-expanded="agentWorkExpanded(msg, msgIndex)"
+                    @click="toggleAgentWork(msg, msgIndex)"
+                  >
+                    <Check
+                      class="agent-work-pill-icon"
+                      :size="14"
+                      :stroke-width="1.8"
+                      aria-hidden="true"
+                    />
+                    <span class="agent-work-pill-label">
+                      <template
+                        v-for="(label, index) in agentWorkLabel(msg)"
+                        :key="index"
+                      >
+                        <span v-if="index" class="agent-work-pill-duration">{{
+                          agentDuration(messageContent(msg).agentStats)
+                        }}</span
+                        >{{ label }}
+                      </template>
+                    </span>
+                    <ChevronDown
+                      class="agent-work-pill-chevron"
+                      :size="13"
+                      :stroke-width="1.8"
+                      aria-hidden="true"
+                    />
+                  </button>
+                  <button
+                    v-if="activity.length"
+                    class="agent-work-pill agent-work-collab-pill"
+                    :class="{
+                      'agent-work-pill--expanded': collaborationExpanded(
+                        msg,
+                        msgIndex,
+                        collaborationDefaultOpen,
+                      ),
+                    }"
+                    type="button"
+                    :aria-expanded="
+                      collaborationExpanded(
+                        msg,
+                        msgIndex,
+                        collaborationDefaultOpen,
+                      )
+                    "
+                    @click="
+                      toggleCollaboration(
+                        msg,
+                        msgIndex,
+                        collaborationDefaultOpen,
+                      )
+                    "
+                  >
+                    <MessagesSquare
+                      class="agent-work-pill-icon"
+                      :size="14"
+                      :stroke-width="1.8"
+                      aria-hidden="true"
+                    />
+                    <span class="agent-work-pill-label">
+                      {{
+                        tm("delivery.collaborationCount", {
+                          count: collaborationCount,
+                        })
+                      }}
+                    </span>
+                    <ChevronDown
+                      class="agent-work-pill-chevron"
+                      :size="13"
+                      :stroke-width="1.8"
+                      aria-hidden="true"
+                    />
+                  </button>
+                </div>
+                <div
+                  v-if="agentWorkLayout.splits.has(msgIndex)"
                   class="agent-work-divider"
                   aria-hidden="true"
                 ></div>
                 <SessionActivity
                   v-if="activity.length"
                   :tools="activity"
-                  :open="sessionDisclosure.get(sessionTurnKey(msg, msgIndex))"
-                  @toggle="sessionDisclosure.set(sessionTurnKey(msg, msgIndex), $event)"
+                  rows-only
+                  :open="
+                    collaborationExpanded(
+                      msg,
+                      msgIndex,
+                      collaborationDefaultOpen,
+                    )
+                  "
+                  @toggle="
+                    sessionDisclosure.set(
+                      sessionTurnKey(msg, msgIndex),
+                      $event,
+                    )
+                  "
                   :inert="remoteHistory"
                 />
                 <template
@@ -864,7 +936,7 @@ import {
   watch,
 } from "vue";
 import { RouterLink } from "vue-router";
-import { Check, ChevronDown } from "@lucide/vue";
+import { Check, ChevronDown, MessagesSquare } from "@lucide/vue";
 import axios from "axios";
 import { fileApi } from "@/api/v1";
 import RegenerateMenu, {
@@ -879,7 +951,15 @@ import AssistantFileCommentsCard from "@/components/chat/message_list_comps/Assi
 import FileChangeSummaryCard from "@/components/chat/message_list_comps/FileChangeSummaryCard.vue";
 import ToolCallCard from "@/components/chat/message_list_comps/ToolCallCard.vue";
 import SessionActivity from "./message_list_comps/SessionActivity.vue";
-import { deliveryUpdates, latestDeliveries, sessionDestinations, sessionTools, type SessionDestination } from "./sessionActivity";
+import {
+  deliveryUpdates,
+  latestDeliveries,
+  sessionDestinations,
+  sessionTools,
+  sessionTurn,
+  sessionTurnNeedsAttention,
+  type SessionDestination,
+} from "./sessionActivity";
 import SubAgentRunBlock from "@/components/chat/message_list_comps/SubAgentRunBlock.vue";
 import ToolCallItem from "@/components/chat/message_list_comps/ToolCallItem.vue";
 import IPythonToolBlock from "@/components/chat/message_list_comps/IPythonToolBlock.vue";
@@ -939,6 +1019,8 @@ const MessageRow = defineComponent({
     default: {
       comments: AssistantFileComment[];
       activity: ToolCall[];
+      collaborationCount: number;
+      collaborationDefaultOpen: boolean;
       sourceLabel: string;
       remoteSource?: SessionDestination;
       boundSource: boolean;
@@ -948,6 +1030,7 @@ const MessageRow = defineComponent({
   }>,
   setup(row, { slots }) {
     const destinations = inject(sessionDestinations, null);
+    const deliveries = inject(latestDeliveries, null);
     const comments = computed(() =>
       isUserMessage(row.message)
         ? []
@@ -969,6 +1052,15 @@ const MessageRow = defineComponent({
           : [],
       ));
     });
+    const sessionTurnData = computed(() =>
+      sessionTurn(activity.value, deliveries?.value),
+    );
+    const collaborationCount = computed(
+      () => sessionTurnData.value.groups.flat().length || activity.value.length,
+    );
+    const collaborationDefaultOpen = computed(() =>
+      sessionTurnNeedsAttention(sessionTurnData.value),
+    );
     // The slot has exactly one root, the original .message-row element.
     return () => {
       const content = messageContent(row.message);
@@ -985,6 +1077,8 @@ const MessageRow = defineComponent({
           : "");
       return slots.default({
         comments: comments.value, rowRefs: rowRefs.value, activity: activity.value,
+        collaborationCount: collaborationCount.value,
+        collaborationDefaultOpen: collaborationDefaultOpen.value,
         sourceLabel, outcome, remoteSource, boundSource: Boolean(remoteTarget),
       })[0];
     };
@@ -1903,6 +1997,26 @@ const sessionDisclosure = reactive(new Map<string, boolean>());
 
 function sessionTurnKey(message: ChatRecord, index: number) {
   return message.llm_checkpoint_id || agentWorkKey(message, index);
+}
+
+function collaborationExpanded(
+  message: ChatRecord,
+  index: number,
+  defaultOpen: boolean,
+): boolean {
+  const stored = sessionDisclosure.get(sessionTurnKey(message, index));
+  return stored ?? defaultOpen;
+}
+
+function toggleCollaboration(
+  message: ChatRecord,
+  index: number,
+  defaultOpen: boolean,
+): void {
+  sessionDisclosure.set(
+    sessionTurnKey(message, index),
+    !collaborationExpanded(message, index, defaultOpen),
+  );
 }
 
 watch(() => props.sessionId, () => sessionDisclosure.clear());
@@ -3183,13 +3297,21 @@ function formatDuration(seconds: number) {
    otherwise fall back to the browser UI font and break the chat type; the
    0.875rem size below keeps the capsule one step under the reply it
    summarises instead of shouting over it. */
+.agent-work-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin: 0 0 9px -8px;
+}
+
 .agent-work-pill {
   display: inline-flex;
   align-items: center;
   gap: 7px;
   max-width: 100%;
   height: 28px;
-  margin: 0 0 9px -8px;
+  margin: 0;
   padding: 0 8px;
   border: 0;
   border-radius: 14px;

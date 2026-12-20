@@ -103,11 +103,11 @@ With local execution on Windows, you can approve an Agent operation that needs w
 1. Open the chat sidebar and look for a session with a pale amber highlight and a dot. A collapsed project shows the dot next to its name. A side chat request also marks its parent session. Open the relevant side chat to review the request above its own input.
 2. Check the agent, current mode, target and reason in the pale yellow approval bar above the input. Built-in file tools ask automatically before writing. For Shell and Python, the Agent must specify the scope and reason.
 3. Select **Details** to review the working directory, diff or complete command or code and arguments. Check the actual scope even if the reason mentions just one file. For a patch, check every path, including both ends of a move. The entire patch waits for approval of all required changes.
-4. Choose **Allow once** or **Deny**. The former **Allow for this session** button is now in the dropdown next to **Allow once**. Open the dropdown to review what can be reused before granting access. The arrow only appears for requests that support reuse.
+4. Choose **Allow once**, **Allow for this session**, or **Deny**. Requests eligible for reuse and not requesting full access show **Allow for this session**; hover to review what can be reused before granting access. Requests that only allow a single run show **Allow once** and **Deny**.
 
 Both approval options preserve the existing mode and allowlist. After a denial, the Agent can continue other permitted work. Check the decision and execution result separately. For a started Shell command, check its output and exit code.
 
-![The approval bar above the input shows a report edit request and the approval dropdown in read-only mode](./file-approval.png)
+![The approval bar above the input shows a report edit request and the approval buttons in read-only mode](./file-approval.png)
 
 Each request stays open for up to 30 minutes. Reopen the session after refreshing, leaving the page or reconnecting to handle pending requests. Only the first valid decision across all pages counts. You cannot approve an old request after expiry, task cancellation or an AstrBot restart.
 

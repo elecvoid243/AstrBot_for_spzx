@@ -7,7 +7,7 @@
     "subagent": "Subagent",
     "python": "Run Python",
     "shell": "Run Shell",
-    "fullAccessWarning": "Full access for this run only. This process and its children can write and delete files outside the Windows ACL sandbox using AstrBot’s existing system permissions. This does not elevate privileges to Windows administrator.",
+    "fullAccessWarning": "Full access for this run only: bypasses the Windows ACL sandbox to write or delete files, without administrator elevation.",
     "treeScope": "Allow writes and deletions throughout these directory trees",
     "includesWorkspace": "This also makes the workspace writable.",
     "limit": "Execution limit",
@@ -51,6 +51,7 @@
     "succeeded": "Succeeded",
     "failed": "Failed",
     "allow": "Allow once",
+    "allowSession": "Allow for this session",
     "reject": "Deny",
     "error": "Decision failed or request no longer available."
   },
@@ -388,6 +389,7 @@
   "delivery": {
     "collaboration": "Session progress",
     "collaborationDone": "{count} assignments completed",
+    "collaborationCount": "{count} collaborations",
     "failure": "Assignment failed",
     "waitingMessage": "Waiting for messages",
     "assignments": "{count} assignments",

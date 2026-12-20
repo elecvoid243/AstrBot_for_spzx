@@ -58,20 +58,20 @@ it("only offers session reuse on eligible cards and submits the nonce and decisi
     global: { plugins: [createVuetify()] },
   });
   try {
-    expect(wrapper.find(".file-approval__more").exists()).toBe(false);
+    expect(wrapper.find(".file-approval__session").exists()).toBe(false);
     expect(wrapper.text()).toContain("fileApproval.mainAgent");
     await wrapper.setProps({ card: { ...card, subagent_name: "researcher", reusable: true } });
     expect(wrapper.text()).toContain("fileApproval.subagent");
     expect(wrapper.text()).toContain("researcher");
+    expect(wrapper.text()).toContain("fileApproval.allowSession");
     expect(wrapper.get(".file-approval__details").isVisible()).toBe(false);
     await wrapper.get(".file-approval__toggle").trigger("click");
     expect(wrapper.get(".file-approval__details").isVisible()).toBe(true);
-    await wrapper.get(".file-approval__more").trigger("click");
+    expect(wrapper.get(".file-approval__session").attributes("title")).toBe(
+      "fileApproval.reuseHint",
+    );
+    await wrapper.get(".file-approval__session").trigger("click");
     await flushPromises();
-    expect(post).not.toHaveBeenCalled();
-    const option = document.querySelector<HTMLElement>(".v-overlay .v-list-item");
-    expect(option?.textContent).toContain("fileApproval.reuseHint");
-    option!.click();
     expect(post).toHaveBeenCalledTimes(1);
     expect(post).toHaveBeenCalledWith("/api/chat/file-approval/n", {
       decision: "session",
@@ -95,7 +95,7 @@ it.each([[".file-approval__reject", "deny"], [".file-approval__allow button", "o
       } },
     });
     expect(wrapper.classes()).toContain("is-pending");
-    expect(wrapper.find(".file-approval__more").exists()).toBe(false);
+    expect(wrapper.find(".file-approval__session").exists()).toBe(false);
     await wrapper.get(selector).trigger("click");
     await wrapper.get(selector).trigger("click");
     expect(post).toHaveBeenCalledTimes(1);
@@ -213,7 +213,7 @@ it("shows process scope, execution limit and complete source independently of th
   expect(wrapper.text()).toContain("fileApproval.fullAccessWarning");
   expect(wrapper.text()).not.toContain("fileApproval.reuse");
   expect(wrapper.text()).toContain("fileApproval.unlimited");
-  expect(wrapper.find(".file-approval__more").exists()).toBe(false);
+  expect(wrapper.find(".file-approval__session").exists()).toBe(false);
   await wrapper.setProps({ card: { ...wrapper.props("card"), decision: "once", execution: "succeeded" } });
   expect(wrapper.text()).toContain("fileApproval.launched");
   wrapper.unmount();

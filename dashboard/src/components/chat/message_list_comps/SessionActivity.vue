@@ -1,16 +1,23 @@
 <template>
   <div
+    v-if="!rowsOnly || showRows || rowsOnlySummaryVisible"
     class="session-activity"
-    :class="{ 'activity-compact': !expanded && (!multiple || !showRows) }"
+    :class="{
+      'activity-compact': !expanded && (!multiple || !showRows),
+      'activity-rows-only': rowsOnly,
+    }"
   >
     <component
-      :is="expanded || !multiple ? 'div' : 'button'"
-      v-if="multiple || !rows.length || (expanded && detail?.wait)"
+      :is="expanded || !multiple || rowsOnly ? 'div' : 'button'"
+      v-if="
+        (!rowsOnly && (multiple || !rows.length || (expanded && detail?.wait))) ||
+        rowsOnlySummaryVisible
+      "
       class="activity-summary"
-      :class="{ 'activity-toggle': !expanded && multiple }"
-      :type="!expanded && multiple ? 'button' : undefined"
-      :aria-expanded="!expanded && multiple ? showRows : undefined"
-      @click="!expanded && multiple && emit('toggle', !showRows)"
+      :class="{ 'activity-toggle': !rowsOnly && !expanded && multiple }"
+      :type="!rowsOnly && !expanded && multiple ? 'button' : undefined"
+      :aria-expanded="!rowsOnly && !expanded && multiple ? showRows : undefined"
+      @click="!rowsOnly && !expanded && multiple && emit('toggle', !showRows)"
     >
       <span class="activity-heading" :data-state="heading">
         <component
@@ -125,7 +132,7 @@
         </div>
       </div>
     </template>
-    <div v-if="expanded" class="activity-note">
+    <div v-if="expanded && !rowsOnly" class="activity-note">
       {{ tm("delivery.snapshotHint") }}
     </div>
   </div>
@@ -156,6 +163,7 @@ import {
   sessionActivity,
   sessionDestinations,
   sessionTurn,
+  sessionTurnNeedsAttention,
   terminal,
 } from "../sessionActivity";
 
@@ -165,15 +173,17 @@ const props = withDefaults(
     inert?: boolean;
     expanded?: boolean;
     open?: boolean | null;
+    /** Render only the per-session rows; the parent owns the summary toggle. */
+    rowsOnly?: boolean;
   }>(),
-  { open: null },
+  { open: null, rowsOnly: false },
 );
 const emit = defineEmits<{ toggle: [value: boolean] }>();
 const destinations = inject(sessionDestinations, null);
 const { tm } = useModuleI18n("features/chat");
 const updates = inject(latestDeliveries, null);
 const detail = computed(() =>
-  props.expanded ? sessionActivity(props.tools[0]) : null,
+  props.expanded && !props.rowsOnly ? sessionActivity(props.tools[0]) : null,
 );
 const turn = computed(() => {
   if (detail.value)
@@ -255,15 +265,7 @@ const heading = computed(() => {
 const showRows = computed(() => {
   if (props.expanded || !multiple.value) return true;
   if (props.open != null) return props.open;
-  return (
-    turn.value.waitingForMessage ||
-    tasks.value.some(
-      (row) =>
-        row.blocked ||
-        (!["completed", "idle", "created", "accepted"].includes(row.status) &&
-          !(row.quiet && row.status === "queued")),
-    )
-  );
+  return sessionTurnNeedsAttention(turn.value);
 });
 const rows = computed(() =>
   turn.value.groups.map((items) => {
@@ -283,6 +285,16 @@ const rows = computed(() =>
     };
   }),
 );
+
+// In rows-only mode the parent supplies the toggle pill. Keep the status
+// line for non-default states (waiting, attention, timeout snapshots) so a
+// collapsed panel still flags abnormal or pending work; hide the plain
+// "completed" heading because the pill already carries the count.
+const rowsOnlySummaryVisible = computed(() => {
+  if (!props.rowsOnly) return false;
+  if (!(multiple.value || !rows.value.length)) return false;
+  return heading.value !== "collaborationDone";
+});
 </script>
 
 <style scoped>
@@ -503,6 +515,41 @@ button.activity-target:focus-visible {
 }
 .activity-compact .activity-status {
   padding: 2px 7px;
+}
+.session-activity.activity-rows-only {
+  width: 100%;
+  margin: 0 0 10px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
+}
+.activity-rows-only .activity-row {
+  width: 100%;
+  padding: 7px 0;
+  justify-content: flex-start;
+  gap: 6px 12px;
+}
+.activity-rows-only .activity-row + .activity-row {
+  border-top: 1px solid var(--line);
+  padding-top: 7px;
+}
+.activity-rows-only .activity-row:last-child {
+  padding-bottom: 7px;
+}
+.activity-rows-only .activity-states {
+  margin-inline-start: auto;
+  max-width: 60%;
+}
+.session-activity.activity-rows-only .activity-summary {
+  width: 100%;
+  padding: 4px 0;
+  border-radius: 0;
+  background: transparent;
+}
+.activity-rows-only .activity-heading {
+  font-size: 13px;
 }
 @container (max-width: 380px) {
   .activity-row,

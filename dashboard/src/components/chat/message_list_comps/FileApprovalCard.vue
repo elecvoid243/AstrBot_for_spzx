@@ -40,30 +40,23 @@
       <div v-if="pending" class="file-approval__actions">
         <div class="file-approval__allow">
           <button type="button" :disabled="busy" @click="submit('once')">
+            <Check :size="14" aria-hidden="true" />
             {{ tm("fileApproval.allow") }}
           </button>
-          <v-menu v-if="canReuse" location="top end" :offset="5" max-width="310">
-            <template #activator="{ props: menuProps }">
-              <button
-                v-bind="menuProps"
-                type="button"
-                class="file-approval__more"
-                :aria-label="tm('fileApproval.reuse')"
-                :title="tm('fileApproval.reuse')"
-                :disabled="busy"
-              >
-                <ChevronDown :size="14" aria-hidden="true" />
-              </button>
-            </template>
-            <v-list density="compact">
-              <v-list-item :disabled="busy" @click="submit('session')">
-                <strong class="file-approval__option">{{ tm("fileApproval.reuse") }}</strong>
-                <div class="file-approval__hint">{{ reuseHint }}</div>
-              </v-list-item>
-            </v-list>
-          </v-menu>
         </div>
+        <button
+          v-if="canReuse"
+          type="button"
+          class="file-approval__session"
+          :disabled="busy"
+          :title="reuseHint"
+          @click="submit('session')"
+        >
+          <MessagesSquare :size="14" aria-hidden="true" />
+          {{ tm("fileApproval.allowSession") }}
+        </button>
         <button type="button" class="file-approval__reject" :disabled="busy" @click="submit('deny')">
+          <X :size="13" aria-hidden="true" />
           {{ tm("fileApproval.reject") }}
         </button>
       </div>
@@ -117,8 +110,7 @@
 
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { ChevronDown, ShieldAlert } from "@lucide/vue";
-import { VList, VListItem, VMenu } from "vuetify/components";
+import { Check, ChevronDown, MessagesSquare, ShieldAlert, X } from "@lucide/vue";
 import axios from "axios";
 import { useModuleI18n } from "@/i18n/composables";
 import { useFileApprovalStore, type FileApproval } from "@/stores/fileApproval";
@@ -163,11 +155,27 @@ async function submit(decision: "once" | "session" | "deny") {
   line-height: 18px;
   color: var(--sp-text-primary);
   overflow-wrap: anywhere;
+  --approval-allow-bg: rgba(143, 207, 180, 0.18);
+  --approval-allow-border: rgba(120, 185, 160, 0.55);
+  --approval-allow-fg: #1f5a47;
+  --approval-allow-hover: rgba(143, 207, 180, 0.28);
+  --approval-reject-bg: rgba(244, 67, 54, 0.08);
+  --approval-reject-border: rgba(244, 67, 54, 0.25);
+  --approval-reject-fg: #b3343b;
+  --approval-reject-hover: rgba(244, 67, 54, 0.15);
 }
 
 :is(.v-theme--PurpleThemeDark, .v-theme--dark, .is-dark) .file-approval {
   background: #262626;
   box-shadow: none;
+  --approval-allow-bg: rgba(143, 207, 180, 0.14);
+  --approval-allow-border: rgba(143, 207, 180, 0.4);
+  --approval-allow-fg: #d8f3e8;
+  --approval-allow-hover: rgba(143, 207, 180, 0.22);
+  --approval-reject-bg: rgba(244, 67, 54, 0.16);
+  --approval-reject-border: rgba(244, 67, 54, 0.4);
+  --approval-reject-fg: #ff9a9a;
+  --approval-reject-hover: rgba(244, 67, 54, 0.24);
 }
 
 .file-approval.is-pending {
@@ -265,23 +273,31 @@ async function submit(decision: "once" | "session" | "deny") {
 
 .file-approval button {
   flex: none;
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 3px;
-  height: 32px;
-  padding-inline: 14px;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
+  gap: 5px;
+  height: 28px;
+  padding-inline: 9px;
+  border: 1px solid var(--sp-chip-border);
+  border-radius: 8px;
+  background: var(--sp-chip-bg-on-page);
   font: inherit;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
+  line-height: 1;
   color: inherit;
   cursor: pointer;
   transition:
     background-color 0.12s ease,
+    border-color 0.12s ease,
     color 0.12s ease;
+}
+
+.file-approval button:hover:not(:disabled) {
+  background: var(--sp-ghost-hover-bg);
+  border-color: var(--sp-chip-border-strong);
+  color: var(--sp-text-primary);
 }
 
 .file-approval button:focus-visible {
@@ -297,12 +313,16 @@ async function submit(decision: "once" | "session" | "deny") {
 .file-approval .file-approval__toggle {
   height: 28px;
   padding-inline: 9px;
+  border-color: transparent;
+  border-radius: 999px;
+  background: transparent;
   font-size: 12.5px;
   color: var(--sp-text-muted);
 }
 
 .file-approval .file-approval__toggle:hover {
   background: var(--sp-ghost-hover-bg);
+  border-color: transparent;
   color: var(--sp-text-primary);
 }
 
@@ -311,20 +331,15 @@ async function submit(decision: "once" | "session" | "deny") {
 }
 
 .file-approval .file-approval__reject {
-  color: rgb(var(--v-theme-error));
-  background: rgba(var(--v-theme-error), 0.09);
+  color: var(--approval-reject-fg);
+  background: var(--approval-reject-bg);
+  border-color: var(--approval-reject-border);
 }
 
 .file-approval .file-approval__reject:hover {
-  background: rgba(var(--v-theme-error), 0.16);
-}
-
-:is(.v-theme--PurpleThemeDark, .v-theme--dark, .is-dark) .file-approval .file-approval__reject {
-  background: rgba(var(--v-theme-error), 0.16);
-}
-
-:is(.v-theme--PurpleThemeDark, .v-theme--dark, .is-dark) .file-approval .file-approval__reject:hover {
-  background: rgba(var(--v-theme-error), 0.24);
+  background: var(--approval-reject-hover);
+  border-color: var(--approval-reject-border);
+  color: var(--approval-reject-fg);
 }
 
 .file-approval__allow {
@@ -332,36 +347,24 @@ async function submit(decision: "once" | "session" | "deny") {
 }
 
 .file-approval__allow button {
-  color: #102d28;
-  background: var(--sp-composer-action);
+  color: var(--approval-allow-fg);
+  background: var(--approval-allow-bg);
+  border-color: var(--approval-allow-border);
   font-weight: 600;
 }
 
 .file-approval__allow button:hover {
-  background: var(--sp-composer-action-hover);
+  background: var(--approval-allow-hover);
+  border-color: var(--approval-allow-border);
+  color: var(--approval-allow-fg);
 }
 
-.file-approval__allow button:first-child:not(:only-child) {
-  border-start-end-radius: 0;
-  border-end-end-radius: 0;
+.file-approval .file-approval__session {
+  color: var(--sp-text-primary);
 }
 
-.file-approval__allow .file-approval__more {
-  border-start-start-radius: 0;
-  border-end-start-radius: 0;
-  padding-inline: 6px;
-  width: 28px;
-  border-inline-start: 1px solid var(--sp-ghost-divider);
-}
-
-.file-approval__option {
-  font-size: 13px;
-}
-
-.file-approval__hint {
-  font-size: 12px;
-  line-height: 18px;
-  white-space: normal;
+.file-approval .file-approval__session svg {
+  color: var(--approval-allow-fg);
 }
 
 .file-approval__details {

@@ -259,6 +259,31 @@ export function sessionTurn(
   };
 }
 
+/**
+ * Whether a session turn should be expanded without an explicit user choice.
+ *
+ * Args:
+ *   turn: Result of sessionTurn for the current message segments.
+ *
+ * Returns:
+ *   True when a target is waiting, blocked or still in a non-terminal state.
+ */
+export function sessionTurnNeedsAttention(
+  turn: ReturnType<typeof sessionTurn>,
+): boolean {
+  return (
+    turn.waitingForMessage ||
+    turn.groups
+      .flat()
+      .some(
+        (row) =>
+          row.blocked ||
+          (!["completed", "idle", "created", "accepted"].includes(row.status) &&
+            !(row.quiet && row.status === "queued")),
+      )
+  );
+}
+
 /** Rebuild from the same ordered records for streaming, reconnect and history. */
 export function deliveryUpdates(messages: ChatRecord[]) {
   const updates = new Map<string, SessionProgress>();
